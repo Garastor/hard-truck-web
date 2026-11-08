@@ -26,6 +26,7 @@ import { RouteProgress } from './track/raceProgress';
 import { HUD_CYAN, type PixelFont } from './engine/ui/pixelFont';
 import { EVENT_CHECKPOINT, EVENT_DEATH, EVENT_FINISH, EVENT_RAIN, Track, isHorizontalPortal, type Room } from './track/track';
 import { AutoPilot, WayNet } from './engine/vehicle/autopilot';
+import { loadRivalLevel, rivalSkill, type RivalLevel } from './track/rivalLevel';
 import { RoomVisibility } from './track/roomVisibility';
 import { ModelBatch } from './engine/render/modelBatch';
 import { toast } from './engine/ui/mobile';
@@ -390,6 +391,14 @@ function carActive(o: { remote?: { gone: boolean; waiting: boolean } }): boolean
 function isFlipped(t: TruckVehicle): boolean {
   const q = t.body.rotation();
   return 1 - 2 * (q.x * q.x + q.z * q.z) < 0.5;
+}
+
+/** Крен кузова (рад, + — на правий бік): нахил осі «вгору» машини в бік її правого борту. */
+function bodyRoll(t: TruckVehicle, forward: THREE.Vector3): number {
+  const q = t.body.rotation();
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+  return Math.asin(THREE.MathUtils.clamp(up.dot(right), -1, 1));
 }
 
 export class DriveSession {
@@ -1562,6 +1571,9 @@ export class DriveSession {
 
   private handbrakeOn = false;
 
+  /** Рівень суперників (налаштування «Суперники»); новий рівень діє з наступного заїзду. */
+  rivalLevel: RivalLevel = loadRivalLevel();
+
   /** Суперники на стартовій решітці попереду гравця, з різною крейсерською швидкістю. */
   private spawnOpponents(defs: TruckDef[]): void {
     if (!defs.length) return;
@@ -1578,8 +1590,8 @@ export class DriveSession {
       const side = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).multiplyScalar(i % 2 ? 2.5 : -2.5);
       const truck = new TruckVehicle(this.world, def, model, { position: this.groundAt(along.add(side)), forward: fwd });
       this.scene.add(truck.visual);
-      const pilot = new AutoPilot(this.wayNet!);
-      pilot.cruise = 58 + ((i * 7) % 18);
+      const pilot = new AutoPilot(this.wayNet!, rivalSkill(this.rivalLevel, i), i + 1);
+      pilot.knowTruck(truck.tipG);
       const lights = new TruckLights(model.setSwitch, truck.visual, truck.lightGeometry);
       hideLampReflections(model.root);
       const wet = new WetReflections(model.root, () => truck.groundHeight(), (x, y, z) => this.roadBelow(x, y, z), (x, y, z) => this.glossAt(x, y, z), (f, t) => this.lampSeen(f, t));
@@ -1607,7 +1619,8 @@ export class DriveSession {
       }
       const tp = pos;
       const others = all.filter((_, k) => k !== i + 1);
-      const st = o.pilot!.update(pos, o.truck.forward(), o.truck.speedKmh, dt, others);
+      const fwd = o.truck.forward();
+      const st = o.pilot!.update(pos, fwd, o.truck.speedKmh, dt, others, bodyRoll(o.truck, fwd));
       if (!go) {
         st.throttle = 0;
         st.brake = 0;
@@ -1619,7 +1632,7 @@ export class DriveSession {
       o.flippedFor = isFlipped(o.truck) ? o.flippedFor + dt : 0;
       if (o.flippedFor > OPPONENT_RECOVER && this.wayNet) {
         o.flippedFor = 0;
-        const n = this.wayNet.nearest(pos);
+        const n = this.wayNet.nearestMain(pos);
         if (n) {
           const a = n.line.pts[n.seg];
           const b = n.line.pts[n.seg + 1];

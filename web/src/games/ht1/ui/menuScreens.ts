@@ -8,6 +8,7 @@
  */
 import { formatMoney, type Career, type Difficulty } from '../career/career';
 import { localizeBackground, localizeButton } from './menuLocale';
+import { loadRivalLevel, nextRivalLevel, rivalLevelTitle, saveRivalLevel } from '../track/rivalLevel';
 import type { MenuArt } from '../engine/ui/menuArt';
 import type { StorageInfo } from '@shared/gameStore';
 
@@ -383,6 +384,8 @@ export function optionsScreen(art: MenuArt, st: OptionsState, act: OptionsAction
       };
       add('Кермо й педалі', st.swap ? 'навпаки' : 'звичайно', () => ((st.swap = !st.swap), act.setSwap(st.swap), renderRows()));
       add('Кабіна', st.cab === '2d' ? '2D' : '3D', () => ((st.cab = st.cab === '2d' ? '3d' : '2d'), act.setCab(st.cab), renderRows()));
+      // Рівень суперників (власне налаштування порту) — діє з наступного заїзду.
+      add('Суперники', rivalLevelTitle(loadRivalLevel()), () => (saveRivalLevel(nextRivalLevel(loadRivalLevel())), renderRows()));
       add('Кермування нахилом', st.control === 'tilt' ? 'так' : 'ні');
       add('Кермо / геймпад', st.wheel ? 'налаштовано' : 'налаштувати', wheel);
       // Файли гри — тап: імпортувати знову; сховище — чи не очистить браузер дані сам.

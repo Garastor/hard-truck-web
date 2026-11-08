@@ -210,6 +210,11 @@ export class TruckVehicle {
   readonly suspension = SUSPENSION;
   /** roll_lift цієї машини (не нижче TIRE.roll_lift; див. ROLL_MIN_TIP). */
   private autoRollLift: number = TIRE.roll_lift;
+  /**
+   * Статичний поріг перекидання без вантажу за геометрією (половина колії / висота центру мас), g: Iveco й КамАЗ
+   * ≈ 0,5, ЗіЛ ≈ 0,7, решта ≈ 1…1,6. Автопілот суперника за ним обирає, наскільки обережно брати повороти.
+   */
+  tipG = Infinity;
   /** Тягне напівпричіп (Дальнобойщики 2): бічні сили коліс обмежуються навантаженням, а не масою тягача. */
   towing = false;
   /**
@@ -415,6 +420,7 @@ export class TruckVehicle {
     const halfTrack = Math.min(...wheelAt.map((c) => Math.abs(c.x)));
     const comHeight = cy - ground;
     const minTip = ROLL_MIN_TIP_BY_TRUCK[def.prefix.toLowerCase()] ?? ROLL_MIN_TIP;
+    if (comHeight > 0.1) this.tipG = halfTrack / comHeight;
     if (comHeight > 0.1) this.autoRollLift = Math.min(0.8, Math.max(TIRE.roll_lift, 1 - halfTrack / (comHeight * minTip)));
     this.lightGeometry = { groundY: ground, frontZ: box.min.z, backZ: box.max.z, width: size.x };
     const bottom = ground + BUMPER_CLEARANCE;
