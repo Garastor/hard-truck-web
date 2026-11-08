@@ -143,6 +143,15 @@ export function tireGrip(tires: 0 | 1 | 2, rain: boolean, surface: number): numb
   return base > 0 ? TIRE_MU[tires][w][surface - 1] / base : 1;
 }
 
+/**
+ * Зчеплення покриття відносно сухого асфальту для звичайних шин (той самий μ king.exe 0x501fb0): 1 — асфальт, менше —
+ * слизькіше. Модель руху порту бере μ однаковим на всіх покриттях; це — лише для «ваги» керма з віддачею (ffbModel).
+ */
+export function surfaceGrip(surface: number, rain: boolean): number {
+  const mu = TIRE_MU[0][rain ? 1 : 0][surface - 1];
+  return mu === undefined ? 1 : mu / TIRE_MU[0][0][0];
+}
+
 /** Купівля: варіанти одного покращення взаємовиключні (шини), повторно той самий — ні. */
 export function install(owned: readonly string[], u: Upgrade): string[] {
   return [...owned.filter((k) => !k.startsWith(`${u.id}:`)), u.key];

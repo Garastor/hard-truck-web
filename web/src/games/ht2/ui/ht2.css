@@ -1722,3 +1722,49 @@ html:has(.ht2-nui) body {
   mask: var(--ht2-icon) center / contain no-repeat;
   pointer-events: none;
 }
+
+/* Майстер керма (ui/wheelSetup.ts): поверх меню й екранів LOAD.RES; смужки керма й педалей. */
+.career-modal.ht2-wheel {
+  position: fixed;
+  z-index: 2100;
+}
+.ht2-wheel .career-box {
+  max-height: 100%;
+  overflow-y: auto;
+}
+.ht2-wheel-device {
+  opacity: 0.7;
+  word-break: break-all;
+}
+.ht2-wheel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.ht2-wheel-bar[hidden],
+.ht2-wheel-live[hidden],
+.ht2-wheel-ffb[hidden] {
+  display: none;
+}
+.ht2-wheel-bar > span {
+  flex: 0 0 64px;
+}
+.ht2-wheel-bar > span:empty {
+  display: none;
+}
+.ht2-wheel-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  border: 1px solid var(--ht2-tech);
+  background: rgba(0, 0, 0, 0.5);
+}
+.ht2-wheel-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  background: var(--ht2-tech);
+}
