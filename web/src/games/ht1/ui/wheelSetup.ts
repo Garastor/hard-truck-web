@@ -4,6 +4,8 @@
  * газу й гальма наживо. Працює однаково в Chrome / Edge (Windows) і Safari (macOS) — лише Gamepad API.
  */
 import { boxContentWidth, el, pixelText } from '../engine/ui/modal';
+import { FfbModel } from '../engine/input/ffbModel';
+import { ffbSupported, loadFfbSettings, saveFfbSettings, sharedFfb, type WheelFfb } from '../engine/input/ffb';
 import { pickPad, readPedal, readSteer, saveWheelMap, WHEEL_BUTTONS, WheelCalibrator, type CalStep, type WheelMap, loadWheelMaps } from '../engine/input/wheel';
 
 const BUTTON_NAMES = Object.fromEntries(WHEEL_BUTTONS) as Record<string, string>;
@@ -69,8 +71,9 @@ export function wheelSetup(): Promise<boolean> {
     const bBrake = bar('Гальмо');
     live.append(bSteer.el, bGas.el, bBrake.el);
     live.hidden = true;
+    const ffbText = el('div', 'wheel-ffb');
     const actions = el('div', 'career-actions');
-    box.append(head, device, text, progress.el, live, actions);
+    box.append(head, device, text, progress.el, live, ffbText, actions);
     back.append(box);
     host.append(back);
     document.body.append(host);
@@ -80,6 +83,50 @@ export function wheelSetup(): Promise<boolean> {
     let cal: WheelCalibrator | null = null;
     let map: WheelMap | null = null;
     let shown = '';
+    /** Віддача (Chrome / Edge): пристрій, налаштування, стан перевірки напряму. */
+    let ffb: WheelFfb | null = null;
+    const ffbSet = loadFfbSettings();
+    const demo = new FfbModel();
+    let ffbNote = '';
+    let testing = false;
+    const ffbStatus = () => {
+      if (!ffbSupported()) return 'Віддача — лише в Chrome / Edge на ПК (у цьому браузері немає WebHID).';
+      if (!ffb) return ffbNote || 'Віддача: натисніть «Віддача» й виберіть кермо у вікні браузера.';
+      const g = ffbSet.gain ? `${Math.round(ffbSet.gain * 100)} %` : 'вимкнено';
+      return ffbNote || `Віддача: ${ffb.name}, сила ${g}. Кермо має легко повертатися й м'яко тягнутися до центру.`;
+    };
+    // Дозвіл уже дано раніше — одразу вимкнути вбудовану пружину (з нею кермо туге навіть під час калібрування).
+    if (ffbSupported()) void sharedFfb().then((f) => ((ffb = f), (shown = '')));
+
+    /** Перевірка напряму: коротка сила «праворуч» і куди зрушило кермо. */
+    const testDirection = async (p: () => Gamepad | null) => {
+      if (!ffb || !map) return;
+      testing = true;
+      ffbNote = 'Відпустіть кермо — перевіряю напрям віддачі…';
+      shown = '';
+      ffb.invert = false;
+      ffb.gain = 1;
+      await new Promise((r) => setTimeout(r, 800));
+      const read = () => {
+        const g = p();
+        return g ? readSteer(map!.steer, g.axes[map!.steer.axis] ?? 0) : 0;
+      };
+      const before = read();
+      ffb.force(before > 0 ? -0.5 : 0.5);
+      await new Promise((r) => setTimeout(r, 350));
+      const moved = read() - before;
+      ffb.force(0);
+      const push = before > 0 ? -1 : 1;
+      if (Math.abs(moved) < 0.03) ffbNote = 'Кермо не зрушило: віддача не відповідає (утримували кермо? спробуйте ще раз).';
+      else {
+        ffbSet.invert = moved * push < 0;
+        ffbNote = '';
+      }
+      ffb.invert = ffbSet.invert;
+      ffb.gain = ffbSet.gain;
+      testing = false;
+      shown = '';
+    };
 
     const button = (label: string, primary: boolean, fn: () => void) => {
       const b = el('button', primary ? 'hud-btn primary' : 'hud-btn');
@@ -90,6 +137,7 @@ export function wheelSetup(): Promise<boolean> {
     };
     const close = (saved: boolean) => {
       clearInterval(timer);
+      ffb?.idle();
       window.removeEventListener('keydown', onKey, true);
       host.remove();
       resolve(saved);
@@ -107,15 +155,37 @@ export function wheelSetup(): Promise<boolean> {
       if (key === shown) return;
       shown = key;
       text.replaceChildren(pixelText(stepText(s, phase), boxContentWidth()));
+      ffbText.replaceChildren(stage === 'check' ? pixelText(ffbStatus(), boxContentWidth(), 'rgb(200,200,200)') : '');
       actions.replaceChildren();
       progress.el.hidden = stage !== 'cal';
       live.hidden = stage !== 'check';
       if (stage === 'check') {
         button('Зберегти', true, () => {
           saveWheelMap(padId, map);
+          saveFfbSettings(ffbSet);
           close(true);
         });
         button('Ще раз', false, () => start());
+        if (ffbSupported() && !testing) {
+          button(ffb ? 'Напрям' : 'Віддача', false, () => {
+            const pick = () => (navigator.getGamepads?.() ?? []).find((g) => g?.id === padId) ?? null;
+            if (ffb) return void testDirection(pick);
+            // Вікно вибору пристрою — лише в жесті (цей клік).
+            void sharedFfb(true).then((f) => {
+              ffb = f;
+              ffbNote = f ? '' : 'Кермо не вибрано або браузер не дав доступу.';
+              shown = '';
+              if (f) void testDirection(pick);
+            });
+          });
+          if (ffb)
+            button('Сила', false, () => {
+              const steps = [0, 0.25, 0.5, 0.75, 1];
+              ffbSet.gain = steps[(steps.indexOf(ffbSet.gain) + 1) % steps.length];
+              if (ffb) ffb.gain = ffbSet.gain;
+              shown = '';
+            });
+        }
       } else if (stage === 'cal' && cal) {
         if (s === 'gas' || s === 'brake' || typeof s === 'object') button('Пропустити', false, () => cal!.skip());
         if (typeof s === 'object') button('Готово', false, () => cal!.finish());
@@ -161,7 +231,14 @@ export function wheelSetup(): Promise<boolean> {
         bSteer.set(readSteer(map.steer, p.axes[map.steer.axis] ?? 0), true);
         bGas.set(map.gas ? readPedal(map.gas, p.axes[map.gas.axis] ?? map.gas.rest) : 0, false);
         bBrake.set(map.brake ? readPedal(map.brake, p.axes[map.brake.axis] ?? map.brake.rest) : 0, false);
-        render('check', 'check', '');
+        render(`check/${ffbStatus()}/${testing}`, 'check', '');
+        // Проба віддачі: м'яке самоцентрування, як у машини на місці з підсилювачем.
+        if (ffb && !testing) {
+          const st = readSteer(map.steer, p.axes[map.steer.axis] ?? 0);
+          const f = demo.update({ steer: st, kmh: 0, engineOn: true }, 0.016);
+          ffb.force(f.force);
+          ffb.damper(f.damper);
+        }
       }
     };
     // Таймер, а не rAF: у прихованій вкладці rAF зупиняється, а пристрій треба опитувати.

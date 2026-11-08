@@ -155,6 +155,8 @@ export class Input {
   private wheelPrev: boolean[] = [];
   /** Підключено нестандартний пристрій без розкладки (кермо) — підказати налаштувати; раз за заїзд. */
   onWheelUnmapped: ((id: string) => void) | null = null;
+  /** Положення керма з розкладкою (−1…1) для віддачі; null — кермом не кермують. */
+  wheelSteer: number | null = null;
   private unmappedSeen = false;
 
   /** Перечитати розкладки (після майстра налаштування). */
@@ -221,9 +223,11 @@ export class Input {
     let padHandbrake = false;
     const p = pickPad(navigator.getGamepads?.() ?? [], this.wheelMaps);
     const wheel = p && this.wheelMaps[p.id];
+    this.wheelSteer = null;
     if (p && wheel) {
       // Кермо з розкладкою з майстра: кут — прямо з осі (без плавного підведення, як з клавіатури).
       padSteer = readSteer(wheel.steer, p.axes[wheel.steer.axis] ?? wheel.steer.center);
+      this.wheelSteer = padSteer;
       if (wheel.gas) padGas = readPedal(wheel.gas, p.axes[wheel.gas.axis] ?? wheel.gas.rest);
       if (wheel.brake) padBrake = readPedal(wheel.brake, p.axes[wheel.brake.axis] ?? wheel.brake.rest);
       const pressed = p.buttons.map((b) => b.pressed);

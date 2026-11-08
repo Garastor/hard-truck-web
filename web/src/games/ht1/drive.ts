@@ -29,6 +29,8 @@ import { AutoPilot, WayNet } from './engine/vehicle/autopilot';
 import { RoomVisibility } from './track/roomVisibility';
 import { ModelBatch } from './engine/render/modelBatch';
 import { toast } from './engine/ui/mobile';
+import { sharedFfb, type WheelFfb } from './engine/input/ffb';
+import { FfbModel } from './engine/input/ffbModel';
 import { FIRST_RIVAL, FLAG_BRAKE, FLAG_LIGHTS, FLAG_REVERSE, PLAYER_COLORS, RemoteTrack, STATE_RATE, emptyState, packFleet, readFleet, type TruckState } from './net/state';
 
 /** Камера (C): з кабіни, від першої особи (лише прилади Panel), позаду, здалеку. */
@@ -394,6 +396,9 @@ export class DriveSession {
   private world!: RAPIER.World;
   private truck!: TruckVehicle;
   readonly input = new Input();
+  /** Віддача керма (WebHID, Chrome / Edge) і її сили (ffbModel.ts). */
+  private ffb: WheelFfb | null = null;
+  private readonly ffbModel = new FfbModel();
   private wakeLock: { release(): Promise<void> } | null = null;
   private touchUi: HTMLElement | null = null;
   private hud!: HTMLElement;
@@ -1019,6 +1024,8 @@ export class DriveSession {
     };
     s.overlayEl = overlay;
     s.touchUi = s.input.mountTouch(overlay);
+    // Кермо з віддачею, на яке дозвіл уже дано: вимкнути його вбудовану пружину, сили — з updateFfb.
+    s.attachFfb();
     // Не гасити екран під час їзди (Screen Wake Lock, де підтримується).
     const wl = (navigator as Navigator & { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock;
     wl?.request('screen').then((l) => (s.wakeLock = l)).catch(() => {});
@@ -1944,6 +1951,7 @@ export class DriveSession {
     if (on === this.isPaused) return;
     this.isPaused = on;
     this.audio?.setMuted(on);
+    if (on) this.ffb?.idle();
   }
   private isPaused = false;
 
@@ -1963,6 +1971,7 @@ export class DriveSession {
       this.clock += step;
       this.acc -= step;
     }
+    this.updateFfb(dt);
     // Модель між двома останніми кроками фізики — за залишком часу кадру.
     const alpha = this.acc / step;
     this.truck.syncVisual(alpha);
@@ -2190,12 +2199,35 @@ export class DriveSession {
     filterIntersectionPair: () => true,
   };
 
+  /** Підхопити кермо з віддачею (дозвіл дано в майстрі «Кермо / геймпад» — і посеред заїзду). */
+  attachFfb(): void {
+    void sharedFfb().then((f) => (this.ffb = f));
+  }
+
+  /** Віддача керма: підсилювач і поштовхи (ffbModel.ts); кермом не кермують — сил немає. */
+  private updateFfb(dt: number): void {
+    const f = this.ffb;
+    if (!f) return;
+    const steer = this.input.wheelSteer;
+    if (steer === null) return f.idle();
+    const { force, damper } = this.ffbModel.update({ steer, kmh: this.truck.speedKmh, engineOn: this.truck.engineOn }, dt);
+    f.force(force);
+    f.damper(damper);
+  }
+
   /** Удар: різка зміна швидкості за один крок (≫ гальмування чи розгону) — накопичуємо силу. */
   private afterStep(): void {
     const v = this.truck.body.linvel();
     const dv = Math.hypot(v.x - this.prevVel.x, v.y - this.prevVel.y, v.z - this.prevVel.z);
     if (dv > 0.8) this.hits += dv;
     this.impactSound(dv);
+    if (this.ffb && dv > 1.5) {
+      // Бік удару в системі машини: −1 зліва … 1 справа (звідки прийшов, протилежно до зміни швидкості).
+      const fw = this.truck.forward().setY(0).normalize();
+      const from = new THREE.Vector3(this.prevVel.x - v.x, 0, this.prevVel.z - v.z);
+      const len = from.length();
+      if (len > 1e-3) this.ffbModel.hit(dv, new THREE.Vector3().crossVectors(fw, new THREE.Vector3(0, 1, 0)).dot(from) / len);
+    }
     // Вмʼятина — у зоні, звідки прийшов удар (протилежно до зміни швидкості), у системі машини.
     if (dv > DENT_MIN_HIT) {
       const f = this.truck.forward().setY(0).normalize();
@@ -2404,6 +2436,7 @@ export class DriveSession {
   }
 
   dispose(): void {
+    this.ffb?.idle();
     this.roster?.remove();
     for (const b of this.batches) b.dispose();
     this.drop2dCab();

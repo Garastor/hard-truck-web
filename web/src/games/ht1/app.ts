@@ -703,6 +703,7 @@ async function optionsDialog(): Promise<void> {
         async setupWheel() {
           await wheelSetup();
           drive?.input.reloadWheel();
+          drive?.attachFfb();
           return hasWheel();
         },
         setCab(style) {
