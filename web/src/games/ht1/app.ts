@@ -34,6 +34,8 @@ import { FIRST_RIVAL } from './net/state';
 import { parseFon } from './engine/formats/fon';
 import { installDevTools } from './devTools';
 import { loadSwap, motionOnGesture, requestMotionPermission, setSwap } from './engine/input/input';
+import { loadWheelMaps } from './engine/input/wheel';
+import { wheelSetup } from './ui/wheelSetup';
 
 /**
  * Дальнобойщики (перша гра): головне меню й кар'єра (LOAD.RES), їзда, а для розробки — переглядач ресурсів (обліт
@@ -246,6 +248,7 @@ async function startDrive(): Promise<void> {
       document.documentElement.style.removeProperty('--base-group-right');
     }
     drive.input.onTiltDenied = () => toast(TILT_DENIED, 8000);
+    drive.input.onWheelUnmapped = () => toast('Підключено кермо чи нестандартний геймпад: щоб працювали педалі й кнопки, налаштуйте його — «Опції» → «Кермо / геймпад».', 8000);
     if (loadControl() === 'tilt') drive.setTilt(true);
     drive.night = id === 'NIGHT';
     if (!cfg) drive.setWeather(net ? net.rain : weatherSel.value === 'rain');
@@ -654,7 +657,8 @@ function saveControl(c: ControlMode): void {
   }
 }
 
-const OPTION_DEFAULTS: OptionsState = { control: 'buttons', quality: 'balance', fullscreen: false, swap: false, cab: '3d' };
+const OPTION_DEFAULTS: OptionsState = { control: 'buttons', quality: 'balance', fullscreen: false, swap: false, cab: '3d', wheel: false };
+const hasWheel = () => Object.keys(loadWheelMaps()).length > 0;
 
 /** Налаштування (ОПЦИИ) — екран оригіналу з LOAD.RES; без нього — простий діалог. */
 async function optionsDialog(): Promise<void> {
@@ -667,6 +671,7 @@ async function optionsDialog(): Promise<void> {
       fullscreen: isFullscreen(),
       swap: loadSwap(),
       cab: cabStyle(),
+      wheel: hasWheel(),
     };
     await optionsScreen(
       menuArt,
@@ -695,6 +700,11 @@ async function optionsDialog(): Promise<void> {
           return isFullscreen();
         },
         setSwap: setSwap,
+        async setupWheel() {
+          await wheelSetup();
+          drive?.input.reloadWheel();
+          return hasWheel();
+        },
         setCab(style) {
           setCabStyle(style);
           drive?.setCabStyle(style);
@@ -738,7 +748,7 @@ async function optionsDialog(): Promise<void> {
 
 const HELP = [
   'ДАЛЬНОБІЙНИКИ. Ви — водій вантажівки. Заробляйте на перевезеннях і гонках, купуйте кращі машини й запчастини, обійдіть суперників у рейтингу.',
-  'КЕРУВАННЯ. Кермо — кнопки ◀ ▶ (або нахил телефона — «Опції» → «Керування»), газ ▲ і гальмо ▼ праворуч (можна поміняти місцями). Коробка автоматична; щоб поїхати назад — зупиніться й потримайте гальмо ▼. Угорі: «•••» — фари, дзеркало, навігація, двірники й двигун; сигнал, «↺» — відновитися, «👁» — камера. Клавіатура (як в оригіналі): стрілки — газ, гальмо й кермо; Shift — ручне гальмо; пробіл — заглушити чи завести двигун; L — фари; M — дзеркало; W — двірники; Tab — навігація; C — камера; H — сигнал; 0 або R — відновитися; у вікнах Enter — так, Esc — скасувати.',
+  'КЕРУВАННЯ. Кермо — кнопки ◀ ▶ (або нахил телефона — «Опції» → «Керування»), газ ▲ і гальмо ▼ праворуч (можна поміняти місцями). Коробка автоматична; щоб поїхати назад — зупиніться й потримайте гальмо ▼. Угорі: «•••» — фари, дзеркало, навігація, двірники й двигун; сигнал, «↺» — відновитися, «👁» — камера. Клавіатура (як в оригіналі): стрілки — газ, гальмо й кермо; Shift — ручне гальмо; пробіл — заглушити чи завести двигун; L — фари; M — дзеркало; W — двірники; Tab — навігація; C — камера; H — сигнал; 0 або R — відновитися; у вікнах Enter — так, Esc — скасувати. Кермо з педалями (ПК, Mac): «Опції» → «Кермо / геймпад» — майстер запам’ятає осі й кнопки.',
   'БАЗА. Підʼїдьте до секції в залі «Завантаження» — зверху зʼявиться табличка товару й кнопки «+» та «−» (утримуйте). У залі «Автомобілі» — вантажівки на подіумах, у «Запчастинах» — покращення. Ремонт — кнопкою на табло бази. Виїзд на траси — тунелі за вказівником «Выезд»: над кожним видно назву траси й погоду.',
   'ТРАСИ. Кільце й Полігон — гонки на призи за місце (Полігон — між прапорцями за стрілками). Приморськ, Перелісся й Гірський — доставка: вантаж продається на фініші дорожче, ніж куплений; удари бʼють крихкий вантаж. У дощ слизько, але винагорода більша.',
   'СТАН МАШИНИ. Табло гравця (тапніть, щоб згорнути чи розгорнути): гроші, маса й обʼєм вантажу, стан машини, шин і гальм. У режимі «Симулятор» пошкоджена машина слабшає й втрачає передачі, зношені гальма гірше гальмують, лиса гума ковзає. У дорозі можна підремонтуватися до задовільного стану (кнопка «РЕМОНТ», утримувати на місці). Перевернулися — «ВІДНОВИТИСЯ» (платно).',

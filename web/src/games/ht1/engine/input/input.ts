@@ -3,6 +3,7 @@
  * Осі: steer −1..1 (вліво/вправо), throttle 0..1, brake 0..1.
  */
 import { soften } from '../ui/softUi';
+import { loadWheelMaps, pickPad, readPedal, readSteer, type WheelMap } from './wheel';
 
 export interface ControlState {
   steer: number;
@@ -148,6 +149,18 @@ export class Input {
   private readonly onKey = (e: KeyboardEvent) => this.key(e);
   /** Одноразові події (перемкнути камеру, скинути вантажівку). */
   onCommand: ((cmd: Command) => void) | null = null;
+  /** Розкладки керма з майстра (wheel.ts), за Gamepad.id. */
+  private wheelMaps: Record<string, WheelMap> = loadWheelMaps();
+  /** Кнопки керма, натиснуті минулого кадру (команди — по натисканню). */
+  private wheelPrev: boolean[] = [];
+  /** Підключено нестандартний пристрій без розкладки (кермо) — підказати налаштувати; раз за заїзд. */
+  onWheelUnmapped: ((id: string) => void) | null = null;
+  private unmappedSeen = false;
+
+  /** Перечитати розкладки (після майстра налаштування). */
+  reloadWheel(): void {
+    this.wheelMaps = loadWheelMaps();
+  }
 
   constructor(private readonly profile: InputProfile | null = null) {
     window.addEventListener('keydown', this.onKey);
@@ -202,16 +215,34 @@ export class Input {
   /** Оновлює осі; кермо плавно повертається, як у грі з клавіатури. */
   update(dt: number): ControlState {
     const target = (this.held.has('right') ? 1 : 0) - (this.held.has('left') ? 1 : 0);
-    const pads = navigator.getGamepads?.() ?? [];
     let padSteer = 0;
     let padGas = 0;
     let padBrake = 0;
-    for (const p of pads) {
-      if (!p) continue;
+    let padHandbrake = false;
+    const p = pickPad(navigator.getGamepads?.() ?? [], this.wheelMaps);
+    const wheel = p && this.wheelMaps[p.id];
+    if (p && wheel) {
+      // Кермо з розкладкою з майстра: кут — прямо з осі (без плавного підведення, як з клавіатури).
+      padSteer = readSteer(wheel.steer, p.axes[wheel.steer.axis] ?? wheel.steer.center);
+      if (wheel.gas) padGas = readPedal(wheel.gas, p.axes[wheel.gas.axis] ?? wheel.gas.rest);
+      if (wheel.brake) padBrake = readPedal(wheel.brake, p.axes[wheel.brake.axis] ?? wheel.brake.rest);
+      const pressed = p.buttons.map((b) => b.pressed);
+      for (const [cmd, i] of Object.entries(wheel.buttons) as [string, number][]) {
+        if (cmd === 'handbrake') padHandbrake = !!pressed[i];
+        else if (pressed[i] && !this.wheelPrev[i]) this.onCommand?.(cmd as Command);
+      }
+      this.wheelPrev = pressed;
+    } else if (p) {
+      // Геймпад зі стандартною розкладкою (Xbox / PlayStation): лівий стік і курки. Нестандартний без розкладки —
+      // лише вісь 0 (кермо), педалі невідомі: підказати майстер.
       padSteer = Math.abs(p.axes[0] ?? 0) > 0.12 ? p.axes[0] : 0;
-      padGas = p.buttons[7]?.value ?? 0;
-      padBrake = p.buttons[6]?.value ?? 0;
-      break;
+      if (p.mapping === 'standard') {
+        padGas = p.buttons[7]?.value ?? 0;
+        padBrake = p.buttons[6]?.value ?? 0;
+      } else if (!this.unmappedSeen) {
+        this.unmappedSeen = true;
+        this.onWheelUnmapped?.(p.id);
+      }
     }
     const sharp = this.held.has('sharp') || this.sharpLatched;
     if (this.profile) this.steerProfile(dt, target, sharp, this.profile);
@@ -254,7 +285,7 @@ export class Input {
     this.state.steer = padSteer || (this.tiltEnabled && this.tilt !== null && target === 0 ? this.tilt : this.steerSmooth);
     this.state.throttle = Math.max(this.held.has('gas') ? 1 : 0, padGas);
     this.state.brake = Math.max(this.held.has('brake') ? 1 : 0, padBrake);
-    this.state.handbrake = this.held.has('handbrake');
+    this.state.handbrake = this.held.has('handbrake') || padHandbrake;
     this.state.sharp = sharp;
     return this.state;
   }

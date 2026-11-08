@@ -1451,3 +1451,36 @@ canvas.pixel {
   box-shadow: none;
   background: none;
 }
+
+/* Майстер керма (HT1, ui/wheelSetup.ts): смужки керма й педалей. */
+.wheel-device {
+  margin: 4px 0 8px;
+  opacity: 0.8;
+}
+.wheel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.wheel-bar[hidden] {
+  display: none;
+}
+.wheel-bar > :first-child {
+  flex: 0 0 90px;
+}
+.wheel-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  border: 1px solid #8c8c8c;
+  background: rgba(0, 0, 0, 0.5);
+}
+.wheel-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  background: rgb(123, 255, 255);
+}

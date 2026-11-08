@@ -261,6 +261,8 @@ export interface OptionsState {
   swap: boolean;
   /** Кабіна: 3D-модель чи 2D-растр (як у програмному режимі оригіналу). */
   cab: '3d' | '2d';
+  /** Є розкладка керма з педалями (майстер «Кермо / геймпад»). */
+  wheel: boolean;
 }
 
 export interface OptionsActions {
@@ -270,6 +272,8 @@ export interface OptionsActions {
   setFullscreen(on: boolean): Promise<boolean>;
   setSwap(on: boolean): void;
   setCab(style: '3d' | '2d'): void;
+  /** Майстер керма з педалями; повертає, чи є тепер розкладка. */
+  setupWheel(): Promise<boolean>;
   /** Стан файлів гри на пристрої (рядки «Файли гри», «Сховище»). */
   storage(): Promise<StorageInfo>;
   /** Повторний імпорт файлів гри (ZIP / тека). */
@@ -302,7 +306,7 @@ const KEY_ROWS: [string, string][] = [
 ];
 
 /**
- * «Опции» (o/back_opt): таблиця налаштувань і клавіш; «Управление» — кнопки / нахил / геймпад (немає),
+ * «Опции» (o/back_opt): таблиця налаштувань і клавіш; «Управление» — кнопки / нахил / джойстик (майстер керма),
  * «Разрешение» — якість графіки, «Видеорежим» — вікно / екран (прискорювач — завжди, набір *2.B3D).
  * Рамки кнопок: стовпчики x = 27, 150, 273; рядки y = 368, 399, 430; «По умолчанию» (27, 328), ОК (397, 343).
  */
@@ -316,7 +320,8 @@ export function optionsScreen(art: MenuArt, st: OptionsState, act: OptionsAction
     };
     const col = (k: number) => 27 + 123 * k;
     const row = (k: number) => 368 + 31 * k;
-    buttons.push(maskButton(scr, art, 'o/joyst', col(0), row(0), () => {}, { disabled: true }));
+    const wheel = () => void act.setupWheel().then((on) => ((st.wheel = on), refresh()));
+    buttons.push(maskButton(scr, art, 'o/joyst', col(0), row(0), wheel, { selected: () => st.wheel }));
     buttons.push(
       maskButton(scr, art, 'o/mouse', col(0), row(1), () => void act.setControl('tilt').then((c) => ((st.control = c), refresh())), {
         selected: () => st.control === 'tilt',
@@ -379,6 +384,7 @@ export function optionsScreen(art: MenuArt, st: OptionsState, act: OptionsAction
       add('Кермо й педалі', st.swap ? 'навпаки' : 'звичайно', () => ((st.swap = !st.swap), act.setSwap(st.swap), renderRows()));
       add('Кабіна', st.cab === '2d' ? '2D' : '3D', () => ((st.cab = st.cab === '2d' ? '3d' : '2d'), act.setCab(st.cab), renderRows()));
       add('Кермування нахилом', st.control === 'tilt' ? 'так' : 'ні');
+      add('Кермо / геймпад', st.wheel ? 'налаштовано' : 'налаштувати', wheel);
       // Файли гри — тап: імпортувати знову; сховище — чи не очистить браузер дані сам.
       add('Файли гри (імпорт)', filesText(info), () => void act.reimport().then(loadInfo));
       add('Сховище', !info || info.persisted === null ? '—' : info.persisted ? 'захищене' : 'браузер може очистити');
