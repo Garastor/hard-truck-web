@@ -2223,7 +2223,10 @@ export class DriveSession {
     if (!f) return;
     const steer = this.input.wheelSteer;
     if (steer === null) return f.idle();
-    const { force, damper } = this.ffbModel.update({ steer, kmh: this.truck.speedKmh, engineOn: this.truck.engineOn }, dt);
+    const { force, damper } = this.ffbModel.update(
+      { steer, kmh: this.truck.speedKmh, engineOn: this.truck.engineOn, surface: this.surface, grounded: this.surfaceHeight < 2.5 },
+      dt,
+    );
     f.force(force);
     f.damper(damper);
   }

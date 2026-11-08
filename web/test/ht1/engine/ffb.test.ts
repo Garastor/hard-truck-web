@@ -49,6 +49,33 @@ describe('віддача: сили першої гри (власні — в ор
     expect(off.damper).toBeGreaterThan(on.damper * 3);
   });
 
+  it('покриття: гравій легко вібрує, узбіччя сильніше, брід найсильніше; на асфальті й у повітрі — тихо', () => {
+    const swing = (surface: 'asphalt' | 'gravel' | 'dirt' | 'water', grounded = true) => {
+      const m = new FfbModel();
+      let lo = 0;
+      let hi = 0;
+      for (let k = 0; k < 120; k++) {
+        const f = m.update({ steer: 0, kmh: 60, engineOn: true, surface, grounded }, 1 / 60).force;
+        lo = Math.min(lo, f);
+        hi = Math.max(hi, f);
+      }
+      return hi - lo;
+    };
+    expect(swing('asphalt')).toBe(0);
+    expect(swing('water', false)).toBe(0);
+    expect(swing('gravel')).toBeGreaterThan(0.04);
+    expect(swing('dirt')).toBeGreaterThan(swing('gravel') * 1.2);
+    expect(swing('water')).toBeGreaterThan(swing('dirt') * 1.2);
+  });
+
+  it('болото: кермо значно легше', () => {
+    const m = new FfbModel();
+    const road = m.update({ steer: 1, kmh: 20, engineOn: true, surface: 'asphalt' }, 0.016);
+    const swamp = new FfbModel().update({ steer: 1, kmh: 20, engineOn: true, surface: 'swamp' }, 0.016);
+    expect(Math.abs(swamp.force)).toBeLessThan(Math.abs(road.force) * 0.5);
+    expect(swamp.damper).toBeLessThan(road.damper * 0.5);
+  });
+
   it('удар справа смикає кермо ліворуч і згасає', () => {
     const m = new FfbModel();
     m.hit(5, 1);
