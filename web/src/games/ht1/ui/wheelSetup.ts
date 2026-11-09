@@ -190,7 +190,7 @@ export function wheelSetup(): Promise<boolean> {
         if (s === 'gas' || s === 'brake' || typeof s === 'object') button('Пропустити', false, () => cal!.skip());
         if (typeof s === 'object') button('Готово', false, () => cal!.finish());
       }
-      if (stage === 'cal' && s === 'right' && phase === '' && loadWheelMaps()[padId])
+      if (((stage === 'cal' && s === 'right' && phase === '') || stage === 'check') && loadWheelMaps()[padId])
         button('Скинути', false, () => {
           saveWheelMap(padId, null);
           close(true);
@@ -216,7 +216,13 @@ export function wheelSetup(): Promise<boolean> {
       if (!padId) {
         padId = p.id;
         device.replaceChildren(pixelText(p.id, boxContentWidth(), 'rgb(200,200,200)'));
-        start();
+        // Кермо вже налаштоване — одразу перевірка зі збереженою розкладкою (калібрування — «Ще раз»).
+        const saved = loadWheelMaps()[padId];
+        if (saved) {
+          map = saved;
+          stage = 'check';
+          shown = '';
+        } else start();
       }
       const t = performance.now() / 1000;
       if (stage === 'cal' && cal) {
