@@ -414,6 +414,13 @@ export class TruckVehicle {
    * (аналог «сили удару» пробою king.exe [ph+0x3be8+4i]; забирає drive.vehicleSounds і обнуляє).
    */
   suspHit = 0;
+  /** Те саме для віддачі керма (drive.updateFfb забирає й обнуляє окремо від звуку). */
+  ffbHit = 0;
+
+  /** Нерівність дороги під передніми колесами (roadBump): висота лівого мінус правого, м — для віддачі керма. */
+  frontBump(): number {
+    return (this.bumps[0]?.h ?? 0) - (this.bumps[1]?.h ?? 0);
+  }
 
   /** Гальма тягнуть повітря (king.exe 0x538370, «пшш»): педаль гальма > 0,1 або ручник. */
   airBrakeOn(): boolean {
@@ -931,8 +938,10 @@ export class TruckVehicle {
     // кут колеса = 0,684 × кермо; внутрішнє колесо повертається більше (Аккерман, cot o − cot i = 0,208).
     // З напівпричепом кермо на швидкості ще менше (гіпотеза порту): інакше повне кермо на 25 км/год дає радіус,
     // менший за базу причепа, і зчіпка складається.
-    const tow = this.towing ? 1 / (1 + TOW_STEER_B * Math.abs(v)) : 1;
-    const limit = (this.steerLimit ? this.steerLimit(Math.abs(v)) : Math.min(STEER_MAX, STEER_A / (1 + STEER_B * Math.abs(v)))) * tow * this.surfaceSteer;
+    // Кермо з керма (input.direct) — 1 : 1, межа як на місці (без зменшення зі швидкістю).
+    const vs = input.direct ? 0 : Math.abs(v);
+    const tow = this.towing ? 1 / (1 + TOW_STEER_B * vs) : 1;
+    const limit = (this.steerLimit ? this.steerLimit(vs) : Math.min(STEER_MAX, STEER_A / (1 + STEER_B * vs))) * tow * this.surfaceSteer;
     const steer = this.steerPower === 1 ? input.steer : Math.sign(input.steer) * Math.abs(input.steer) ** this.steerPower;
     this.steerAngle = -steer * limit * STEER_TO_WHEEL;
     const inner = Math.abs(this.steerAngle);
@@ -954,19 +963,19 @@ export class TruckVehicle {
     const brake = this.reverseMode ? input.throttle : input.brake;
 
     const eng = this.engine;
-    eng.update(dt, gas, brake, v, this.reverseMode, !!input.sharp);
+    eng.update(dt, gas, brake, v, this.reverseMode, !!input.sharp, !!input.direct);
     this.rpm = this.engineOn ? eng.rpm : Math.max(0, this.rpm - 3000 * dt);
     this.gear = eng.displayGear === GEAR_R ? -1 : eng.displayGear - 1;
 
-    // Гальмо з клавіатури наростає як t/(t + 1) (поле [0x33a] оригіналу; телеметрія s6).
+    // Гальмо з клавіатури наростає як t/(t + 1) (поле [0x33a] оригіналу; телеметрія s6); педаль керма — як є.
     this.brakeTime = brake > 0 ? this.brakeTime + dt : 0;
     const bp = this.brakeProfile;
-    const brakePedal = brake > 0 ? brake * (bp ? bp.pedal(this.brakeTime, !!input.sharp) : this.brakeTime / (this.brakeTime + 1)) : 0;
+    const brakePedal = brake > 0 ? (input.direct ? brake : brake * (bp ? bp.pedal(this.brakeTime, !!input.sharp) : this.brakeTime / (this.brakeTime + 1))) : 0;
     this.pedalNow = brakePedal;
     this.handbrakeNow = !!input.handbrake;
     if (this.king) {
       this.hits.begin(dt);
-      this.updateKing(dt, input.steer, brakePedal, !!input.handbrake, !!input.sharp);
+      this.updateKing(dt, input.steer, brakePedal, !!input.handbrake, !!input.sharp, !!input.direct);
       this.hits.end();
       return;
     }
@@ -1019,7 +1028,7 @@ export class TruckVehicle {
    * Уздовж ґрунту швидкість задаємо самі: v += (½·g_дот + ΣF/M)·dt, потім — уздовж курсу; поворот — кутова швидкість
    * v·sin δ / L навколо нормалі ґрунту. Усі колеса в повітрі — рух лише Rapier (балістика).
    */
-  private updateKing(dt: number, steer: number, pedal: number, handbrake: boolean, sharp = false): void {
+  private updateKing(dt: number, steer: number, pedal: number, handbrake: boolean, sharp = false, direct = false): void {
     const K = this.king!;
     const ctrl = this.ctrl;
     for (let i = 0; i < this.wheels; i++) {
@@ -1039,12 +1048,15 @@ export class TruckVehicle {
     const vAlong = lv0.x * fwd.x + lv0.y * fwd.y + lv0.z * fwd.z;
     this.sharpBlend = sharp ? Math.min(1, this.sharpBlend + SHARP_BLEND_ON * dt) : Math.max(0, this.sharpBlend - SHARP_BLEND_OFF * dt);
     const normLim = steerLimit(vAlong, mu, this.base, K.steerK * (K.arcade && K.tires ? ARCADE.steerK : 1));
-    const lim = normLim + (1 - normLim) * this.sharpBlend;
+    // Кермо з керма (direct) — 1 : 1, як з постійно затиснутим Ctrl, але одразу, без плавного зняття межі: колеса
+    // повертаються рівно настільки, наскільки гравець повернув кермо (вимога користувача).
+    const lock = direct ? 1 : this.sharpBlend;
+    const lim = normLim + (1 - normLim) * lock;
     const shaped = Math.sign(steer) * K.steerScale * Math.abs(steer) ** K.steerPower;
     // Аварійний поворот (SHARP_*): наскільки кермо понад звичайною межею; зчеплення — за швидкістю.
     const pastLim = normLim < 1 ? Math.max(0, Math.min(1, (Math.min(Math.abs(shaped), lim) - normLim) / (1 - normLim))) : 0;
     const x = Math.max(0, Math.min(1, (Math.abs(vAlong) * 3.6 - SHARP_GRIP_KMH) / (SHARP_SLIDE_KMH - SHARP_GRIP_KMH)));
-    this.sharpTurn = K.tires ? pastLim * this.sharpBlend : 0;
+    this.sharpTurn = K.tires ? pastLim * lock : 0;
     this.sharpGrip = 1 - (1 - SHARP_SLIDE_GRIP) * x * x * (3 - 2 * x);
     const delta = KING.steerMax * Math.max(-lim, Math.min(lim, shaped));
     // Колеса на моделі: + — ліворуч; внутрішнє повертається більше (Аккерман — лише вигляд).
@@ -1126,7 +1138,8 @@ export class TruckVehicle {
     // машинам без режиму шин (трафік). Ctrl («різко», [0x2714] = 2) обмеження оминає — колеса можна зірвати.
     // Задній хід — так само (0x4ff660 має окрему гілку для задньої передачі [0x1c1c] = 0): раніше обрізалась лише
     // тяга вперед, і Scania задом буксувала.
-    if ((this.tractionControl || K.tires) && drive !== 0 && !sharp) {
+    // Педаль керма (direct) — аналоговий газ king.exe ([0x270c]): обмежує лише покращення ABS.
+    if ((this.tractionControl || (K.tires && !direct)) && drive !== 0 && !sharp) {
       let grip = 0;
       for (const w of wheels) if (w.ground && w.driven) grip += w.mu * w.load;
       drive = Math.sign(drive) * Math.min(Math.abs(drive), 0.81 * grip);
@@ -1521,6 +1534,7 @@ export class TruckVehicle {
       hit += force / this.mass;
     }
     this.suspHit = Math.max(this.suspHit, hit);
+    this.ffbHit = Math.max(this.ffbHit, hit);
   }
 
 

@@ -1,6 +1,8 @@
 import { screen, texButton, type Ht2MenuArt, type RoundKey } from './menu';
 import type { Ht2Settings } from './settings';
 import { DEFAULT_KEYS, type Action, type Command } from '../engine/input/input';
+import { loadWheelMaps, pickPad } from '../engine/input/wheel';
+import { ffbSupported } from '../engine/input/ffb';
 
 /**
  * Екрани меню LOAD.RES «Графіка», «Керування», «Водії», «Відеоплеєр» — розклад king.exe (re/notes/ht2/menu-screens.md;
@@ -259,11 +261,15 @@ export interface ControlsScreen {
   onChange(keys: Partial<Record<Bind, string>>): void;
   onCancel(): void;
   onRound(key: RoundKey): void;
+  /** Відкрити майстер керма (ui/wheelSetup.ts); екран чекає, доки його закриють. */
+  onWheel?(): Promise<unknown>;
 }
 
 /**
  * Керування (`c/backCtrl`, 0x513b30): пристрій, таблиця дій, «за замовчуванням». Рядок дії — чекати на клавішу
  * (Esc — скасувати); клавіша іншої дії — обмін (та дія дістає попередню клавішу цієї).
+ * Пристрій (стрілки `aleft`/`aright`; в оригіналі — вбудовані схеми клавіатури, джойстиків і керм): «Клавіатура» —
+ * таблиця клавіш; «Кермо / геймпад» — стан пристрою й «Налаштувати» (майстер, ui/wheelSetup.ts).
  */
 export function ht2ControlsScreen(art: Ht2MenuArt, o: ControlsScreen): () => void {
   const sc = screen(art, 'c/backctrl.txr', o.onRound);
@@ -291,14 +297,64 @@ export function ht2ControlsScreen(art: Ht2MenuArt, o: ControlsScreen): () => voi
     paint();
   };
   window.addEventListener('keydown', onKey, true);
-  texButton(art, stage, 'aleft', 259, 157, 'Попередній пристрій', { ext: '.msk', disabled: true, action: () => {} });
-  texButton(art, stage, 'aright', 514, 157, 'Наступний пристрій', { ext: '.msk', disabled: true, action: () => {} });
-  text(stage, 'Клавіатура', 299, 178, { width: 204, size: 14 });
+  // Пристрій: 0 — клавіатура (таблиця клавіш), 1 — кермо / геймпад.
+  let page = 0;
+  const keyEls: HTMLElement[] = [];
+  const wheelEls: HTMLElement[] = [];
+  const devName = text(stage, 'Клавіатура', 299, 178, { width: 204, size: 14 });
+  // Рядки — у клітинках таблиці (крок 20 від y = 194), між пристроєм і станом — порожній.
+  const wheelLines = [0, 1, 3, 4].map((k) => text(stage, '', 220, 194 + 20 * k + 15, { width: 360, size: 10, color: k ? undefined : '#fff' }));
+  wheelEls.push(...wheelLines);
+  const setup = document.createElement('button');
+  setup.className = 'menu-abs';
+  setup.style.cssText += 'background:rgba(0,0,0,0.35);border:1px solid #f0e896;padding:0;cursor:pointer;';
+  Object.assign(setup.style, { left: '300px', top: '314px', width: '200px', height: '20px' });
+  setup.setAttribute('aria-label', 'Налаштувати кермо');
+  const setupLabel = text(stage, 'Налаштувати', 300, 329, { width: 200, size: 12, color: '#fff' });
+  setupLabel.style.pointerEvents = 'none';
+  wheelEls.push(setup, setupLabel);
+  let wizard = false;
+  setup.addEventListener('click', () => {
+    if (wizard || !o.onWheel) return;
+    wizard = true;
+    void o.onWheel().finally(() => {
+      wizard = false;
+      paintWheel();
+    });
+  });
+  stage.append(setup);
+  const short = (t: string) => (t.length > 46 ? `${t.slice(0, 44)}…` : t);
+  const paintWheel = () => {
+    const pad = pickPad(navigator.getGamepads?.() ?? [], loadWheelMaps());
+    const mapped = !!pad && !!loadWheelMaps()[pad.id];
+    const lines = [
+      pad ? short(pad.id) : 'Не підключено',
+      pad ? (mapped ? 'Розкладку налаштовано' : 'Розкладку не налаштовано') : 'Підключіть кермо й натисніть на ньому кнопку',
+      'Кермо на колеса 1 : 1 на будь-якій швидкості',
+      ffbSupported() ? 'Віддача: сила — Esc → Керування → Віддача' : 'Віддача — лише в Chrome / Edge на ПК',
+    ];
+    wheelLines.forEach((l, k) => (l.textContent = lines[k].toUpperCase()));
+  };
+  const wheelTimer = setInterval(() => page === 1 && paintWheel(), 500);
+  const showPage = () => {
+    devName.textContent = (page ? 'Кермо / геймпад' : 'Клавіатура').toUpperCase();
+    for (const e of keyEls) e.hidden = page !== 0;
+    for (const e of wheelEls) e.hidden = page !== 1;
+    if (waiting) ((waiting = null), paint());
+    if (page) paintWheel();
+  };
+  const flip = () => {
+    page = 1 - page;
+    showPage();
+  };
+  texButton(art, stage, 'aleft', 259, 157, 'Попередній пристрій', { ext: '.msk', action: flip });
+  texButton(art, stage, 'aright', 514, 157, 'Наступний пристрій', { ext: '.msk', action: flip });
   ACTIONS.forEach(([name, bind], n) => {
     const col = Math.floor(n / 11);
     const y = 194 + 20 * (n % 11) + 15;
-    text(stage, name, 222 + 180 * col, y, { size: 10 });
+    keyEls.push(text(stage, name, 222 + 180 * col, y, { size: 10 }));
     const cell = text(stage, '—', 221 + 107 + 180 * col, y, { size: 10, color: '#fff' });
+    keyEls.push(cell);
     if (!bind) return;
     cells.push([bind, cell]);
     // Рядок — зона дотику: чекати на клавішу.
@@ -314,11 +370,14 @@ export function ht2ControlsScreen(art: Ht2MenuArt, o: ControlsScreen): () => voi
       waiting = waiting === bind ? null : bind;
       paint();
     });
+    keyEls.push(row);
     stage.append(row);
   });
   paint();
+  showPage();
   texButton(art, stage, 'c/def', 350, 443, 'За замовчуванням', {
     action: () => {
+      if (page) return;
       keys = {};
       waiting = null;
       o.onChange({});
@@ -332,6 +391,7 @@ export function ht2ControlsScreen(art: Ht2MenuArt, o: ControlsScreen): () => voi
     },
   });
   return () => {
+    clearInterval(wheelTimer);
     window.removeEventListener('keydown', onKey, true);
     sc.close();
   };

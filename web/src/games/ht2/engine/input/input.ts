@@ -1,4 +1,5 @@
 import { icon } from '../ui/icons';
+import { HELD_BUTTONS, loadWheelMaps, pickPad, readPedal, readSteer, type WheelMap } from './wheel';
 /**
  * Єдиний стан керування з різних джерел: клавіатура, сенсорні кнопки, геймпад.
  * Осі: steer −1..1 (вліво/вправо), throttle 0..1, brake 0..1.
@@ -11,6 +12,12 @@ export interface ControlState {
   handbrake: boolean;
   /** «Різко» (Ctrl у Дальнобойщиках 2): кермо до упору швидше й газ вище (див. InputProfile, engine.ts). */
   sharp?: boolean;
+  /**
+   * Кермо з педалями з розкладкою майстра (wheel.ts): кут коліс 1 : 1 з положенням керма — без межі від швидкості,
+   * як з постійно затиснутим Ctrl (вимога користувача); педалі — аналогові, без наростання клавіш; газ без антибукса
+   * (як аналоговий газ king.exe — обмежує лише покращення ABS). TruckVehicle.update.
+   */
+  direct?: boolean;
 }
 
 /**
@@ -165,6 +172,20 @@ export class Input {
   private readonly onKey = (e: KeyboardEvent) => this.key(e);
   /** Одноразові події (перемкнути камеру, скинути вантажівку). */
   onCommand: ((cmd: Command) => void) | null = null;
+  /** Розкладки керма з майстра (wheel.ts), за Gamepad.id. */
+  private wheelMaps: Record<string, WheelMap> = loadWheelMaps();
+  /** Кнопки керма, натиснуті минулого кадру (команди — по натисканню). */
+  private wheelPrev: boolean[] = [];
+  /** Підключено нестандартний пристрій без розкладки (кермо) — підказати налаштувати; раз за заїзд. */
+  onWheelUnmapped: ((id: string) => void) | null = null;
+  private unmappedSeen = false;
+  /** Положення керма з розкладкою (−1…1) для віддачі; null — кермом не кермують. */
+  wheelSteer: number | null = null;
+
+  /** Перечитати розкладки (після майстра налаштування). */
+  reloadWheel(): void {
+    this.wheelMaps = loadWheelMaps();
+  }
 
   constructor(private readonly profile: InputProfile | null = null) {
     window.addEventListener('keydown', this.onKey);
@@ -218,18 +239,38 @@ export class Input {
   /** Оновлює осі; кермо плавно повертається, як у грі з клавіатури. */
   update(dt: number): ControlState {
     const target = (this.held.has('right') ? 1 : 0) - (this.held.has('left') ? 1 : 0);
-    const pads = navigator.getGamepads?.() ?? [];
     let padSteer = 0;
     let padGas = 0;
     let padBrake = 0;
-    for (const p of pads) {
-      if (!p) continue;
+    let padHeld = { handbrake: false, sharp: false };
+    const p = pickPad(navigator.getGamepads?.() ?? [], this.wheelMaps);
+    const wheel = p && this.wheelMaps[p.id];
+    this.wheelSteer = null;
+    if (p && wheel) {
+      // Кермо з розкладкою з майстра: кут — прямо з осі, 1 : 1 (state.direct), педалі — аналогові.
+      padSteer = readSteer(wheel.steer, p.axes[wheel.steer.axis] ?? wheel.steer.center);
+      this.wheelSteer = padSteer;
+      if (wheel.gas) padGas = readPedal(wheel.gas, p.axes[wheel.gas.axis] ?? wheel.gas.rest);
+      if (wheel.brake) padBrake = readPedal(wheel.brake, p.axes[wheel.brake.axis] ?? wheel.brake.rest);
+      const pressed = p.buttons.map((b) => b.pressed);
+      for (const [b, i] of Object.entries(wheel.buttons) as [keyof typeof wheel.buttons, number][]) {
+        if (HELD_BUTTONS.has(b)) padHeld = { ...padHeld, [b]: !!pressed[i] };
+        else if (pressed[i] && !this.wheelPrev[i]) this.onCommand?.(b as Command);
+      }
+      this.wheelPrev = pressed;
+    } else if (p) {
+      // Геймпад зі стандартною розкладкою (Xbox / PlayStation): лівий стік і курки. Нестандартний без розкладки —
+      // лише вісь 0 (кермо), педалі невідомі: підказати майстер.
       padSteer = Math.abs(p.axes[0] ?? 0) > 0.12 ? p.axes[0] : 0;
-      padGas = p.buttons[7]?.value ?? 0;
-      padBrake = p.buttons[6]?.value ?? 0;
-      break;
+      if (p.mapping === 'standard') {
+        padGas = p.buttons[7]?.value ?? 0;
+        padBrake = p.buttons[6]?.value ?? 0;
+      } else if (!this.unmappedSeen) {
+        this.unmappedSeen = true;
+        this.onWheelUnmapped?.(p.id);
+      }
     }
-    const sharp = this.held.has('sharp') || this.touchSharp.size > 0;
+    const sharp = this.held.has('sharp') || this.touchSharp.size > 0 || padHeld.sharp;
     if (this.profile) this.steerProfile(dt, target, sharp, this.profile);
     // Кермо з клавіатури як в оригіналі (телеметрія s6, поля [0x22f]/[0x230]): при утриманні — плавна
     // S-крива від 0 до повного за 1,1 с; відпустив — експоненційно до нуля (≈ 4,3 1/с).
@@ -267,11 +308,15 @@ export class Input {
       this.steerSmooth *= Math.exp(-STEER_RETURN * dt);
       if (Math.abs(this.steerSmooth) < 1e-3) this.steerSmooth = 0;
     }
-    this.state.steer = padSteer || (this.tiltEnabled && this.tilt !== null && target === 0 ? this.tilt : this.steerSmooth);
+    // Кермо з розкладкою — завжди з керма (і в центрі: інакше клавіатурне «доганяло» б нуль керма).
+    const keysOn = target !== 0 || this.held.has('gas') || this.held.has('brake');
+    const direct = this.wheelSteer !== null && !keysOn;
+    this.state.steer = direct ? padSteer : padSteer || (this.tiltEnabled && this.tilt !== null && target === 0 ? this.tilt : this.steerSmooth);
     this.state.throttle = Math.max(this.held.has('gas') ? 1 : 0, padGas);
     this.state.brake = Math.max(this.held.has('brake') ? 1 : 0, padBrake);
-    this.state.handbrake = this.held.has('handbrake');
+    this.state.handbrake = this.held.has('handbrake') || padHeld.handbrake;
     this.state.sharp = sharp;
+    this.state.direct = direct;
     return this.state;
   }
 

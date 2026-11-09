@@ -14,6 +14,8 @@ import { Input, applyPedalsLeft } from './engine/input/input';
 import { setFx } from './ui/effects';
 import { ht2ControlsScreen, ht2DriversScreen, ht2GraphicsScreen, ht2RecordsScreen } from './ui/menuScreens';
 import { loadSettings, pedalsLeft, saveSettings, type Ht2Settings } from './ui/settings';
+import { wheelSetup } from './ui/wheelSetup';
+import { setFfbGain } from './engine/input/ffb';
 import { parseIni } from './engine/formats/ini';
 import { decodeCp1251 } from './engine/formats/binary';
 import { WorldViewer } from './ui/viewer';
@@ -212,6 +214,7 @@ export async function runHt2(ctx: Ht2Context): Promise<void> {
   const ini = await source.read('TRUCK.INI').then((b) => parseIni(decodeCp1251(b))).catch(() => null);
   let settings: Ht2Settings = loadSettings(ini);
   Input.bind(settings.keys);
+  setFfbGain(settings.force);
   // Розкладка сенсорних кнопок HT2 (типово кермо праворуч) — замість спільного ht.swapControls оболонки.
   applyPedalsLeft(pedalsLeft(settings));
   setFx(settings.effects, settings.detail);
@@ -287,6 +290,14 @@ export async function runHt2(ctx: Ht2Context): Promise<void> {
                 saveSettings(settings);
                 Input.bind(keys);
               },
+              // Кермо з педалями: майстер; кнопка «Сила» в ньому — той самий повзунок «віддача», що й у меню Esc.
+              onWheel: () =>
+                wheelSetup({
+                  onGain: (force) => {
+                    settings = { ...settings, force };
+                    saveSettings(settings);
+                  },
+                }),
             });
           else if (key === 'recor') close = ht2RecordsScreen(art, common);
           else {

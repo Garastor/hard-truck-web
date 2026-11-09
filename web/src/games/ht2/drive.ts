@@ -3,6 +3,8 @@ import { HT2_ENGINE, HT2_INPUT, HT2_KING, HT2_KING_BRAKE, HT2_KING_ENGINE, HT2_R
 import * as THREE from 'three';
 import type { FileSource } from '@shared/source';
 import { LoadScreen } from './ui/loadScreen';
+import { setFfbGain, sharedFfb, type WheelFfb } from './engine/input/ffb';
+import { FfbModel } from './engine/input/ffbModel';
 import { EngineAudio, LIGHT_ENGINE_MASS } from './engine/audio/engineAudio';
 import { instanceCollision, levelCollision, openPortals, roomGround, roomPosts } from './engine/physics/collision';
 import { RoomBounds } from './engine/physics/roomBounds';
@@ -67,7 +69,7 @@ import { disposePool, drapePool, makePool, setPlayerLamps, setPoolFade, setPoolL
 import { AITRUCK, Truckers, truckerKinds, truckerNames } from './traffic/truckers';
 // Точки вздовж машини у світі — для трафіку й ботів (навколо кожної півдовжина 2,5 м).
 import { alongPoints } from './traffic/botDriver';
-import { parseUpgrades, tireGrip, tuning, type Tuning } from './career/upgrades';
+import { parseUpgrades, surfaceGrip, tireGrip, tuning, type Tuning } from './career/upgrades';
 import { parseServices, parseTowns } from './career/economy';
 import { Music } from './ui/music';
 import { SceneAssembler, setStaticSwitch } from './engine/render/sceneBuilder';
@@ -677,6 +679,8 @@ export class Ht2Drive {
   set paused(on: boolean) {
     // Вікно зʼявилось — сенсорні кнопки керування відпустити (під вікном pointerup губився, газ і кермо залипали).
     if (on && !this.pausedFlag) this.input?.releaseTouch();
+    // Пауза — сили керма прибрати (вбудовану пружину не повертаємо — кермо лишається легким).
+    if (on) this.ffb?.idle();
     this.pausedFlag = on;
   }
   private pausedFlag = false;
@@ -1168,6 +1172,10 @@ export class Ht2Drive {
     this.input.setOrbitAvailable(this.camMode !== 'cockpit');
     // Межа керма за зчепленням для клавіатури (king.exe 0x500850) — від поточної вантажівки.
     this.input.steerLimit = () => this.truck.steerLimitNow();
+    // Кермо без розкладки (нестандартний пристрій) — підказати майстер; кермо з віддачею, на яке дозвіл уже дано, —
+    // вимкнути його вбудовану пружину (сили — updateFfb).
+    this.input.onWheelUnmapped = () => this.say('Кермо не налаштоване: головне меню → Керування → Кермо / геймпад', 8);
+    this.attachFfb();
     this.hud.className = 'ht2-hud';
     const back = document.createElement('button');
     back.innerHTML = icon('exit');
@@ -3531,6 +3539,8 @@ export class Ht2Drive {
     this.music?.setVolume((s.music * s.sfx) / SFX_REF);
     this.input.steerSpeed = steerGain(s.steerSpeed);
     this.input.steerCenter = steerGain(s.steerCenter);
+    // Віддача — сила керма з віддачею (WebHID, engine/input/ffb.ts), як [EFFECTS] force king.exe.
+    setFfbGain(s.force);
     if (save) saveSettings(s);
   }
 
@@ -4049,6 +4059,7 @@ export class Ht2Drive {
     // (гіпотеза порту: одне покриття на всю машину, в оригіналі — на кожне колесо).
     const hit = this.rapier.castRayAndGetNormal(new RAPIER.Ray({ x: p.x, y: p.y + 1, z: p.z }, { x: 0, y: -1, z: 0 }), 6, true, undefined, GROUND_RAY, undefined, this.truck.body);
     let s = hit ? surfaceAt(hit.collider, hit.featureId) : 0;
+    this.groundY = hit ? p.y + 1 - hit.timeOfImpact : null;
     // Без даних (рельєф aa — heightfield) — за дорогою WAY: далі від осі, ніж половина ширини W, — узбіччя (ґрунт 2).
     if (!(s >= 1 && s <= 11)) s = this.roads.offRoad(p) ? 2 : 1;
     this.surface = s;
@@ -4061,6 +4072,8 @@ export class Ht2Drive {
 
   /** Покриття під машиною 1…13 (налагодження). */
   surface = 1;
+  /** Висота ґрунту під центром машини (промінь покриття), null — не знайдено. */
+  private groundY: number | null = null;
 
   /** Машина поза дорогою (для тестів). */
   offRoad = false;
@@ -4170,6 +4183,7 @@ export class Ht2Drive {
       this.truck.totalMass <= LIGHT_ENGINE_MASS,
     );
     this.vehicleSounds(dt);
+    this.updateFfb(dt);
     this.trackSafe(dt);
     this.updateDayTime(dt);
     this.updateCamera(dt);
@@ -4614,7 +4628,69 @@ export class Ht2Drive {
     if (this.camReach < 1) cam.copy(from).addScaledVector(dir, dist * this.camReach);
   }
 
+  /** Віддача керма (WebHID, Chrome / Edge) і її сили (engine/input/ffbModel.ts). */
+  ffb: WheelFfb | null = null;
+  private readonly ffbModel = new FfbModel();
+  /** Глибина води під машиною для віддачі (брід), м, і таймер її перевірки. */
+  private ffbWade = 0;
+  private ffbWadeTimer = 0;
+
+  /** Підхопити кермо з віддачею, на яке дозвіл уже дано (без жесту), — на старті й після майстра. */
+  attachFfb(): void {
+    void sharedFfb().then((f) => {
+      if (this.disposed) return void f?.idle();
+      this.ffb = f;
+    });
+  }
+
+  /**
+   * Віддача керма щокадру: підсилювач, покриття (номер king.exe і його μ), нерівності передніх коліс (roadBump),
+   * брід, удари й пробій підвіски — усе з даних руху HT2; кермують не кермом — сил немає.
+   */
+  private updateFfb(dt: number): void {
+    const f = this.ffb;
+    const truck = this.truck;
+    const thud = truck.ffbHit;
+    truck.ffbHit = 0;
+    const steer = this.input.wheelSteer;
+    if (!f) return;
+    if (steer === null || this.autopilot) return f.idle();
+    if (thud > 0) this.ffbModel.thud(thud);
+    // Удар (та сама зміна швидкості, що й пошкодження, detectHits): бік — проєкція на «праворуч» машини.
+    const dv = this.hitDv.clone().setY(0);
+    const len = dv.length();
+    if (len > 1.5) {
+      const fw = truck.forward().setY(0).normalize();
+      const right = new THREE.Vector3().crossVectors(fw, new THREE.Vector3(0, 1, 0));
+      // dv — куди штовхнуло кузов; удар прийшов з протилежного боку.
+      this.ffbModel.hit(len, -right.dot(dv) / len);
+    }
+    if ((this.ffbWadeTimer -= dt) <= 0) {
+      this.ffbWadeTimer = 0.25;
+      const level = this.water.levelAt(truck.visual.position, this.truckRoom());
+      this.ffbWade = level !== null && this.groundY !== null ? Math.max(0, level - this.groundY) : 0;
+    }
+    const grounded = truck.ctrl.wheelIsInContact(0) || truck.ctrl.wheelIsInContact(1);
+    const { force, damper } = this.ffbModel.update(
+      {
+        steer,
+        kmh: truck.speedKmh,
+        engineOn: truck.engineOn,
+        surface: this.surface,
+        // Аркада вимикає вплив покриття (як і на рух).
+        grip: this.arcade ? 1 : surfaceGrip(this.surface, this.raining),
+        grounded,
+        bump: truck.frontBump(),
+        wade: this.ffbWade,
+      },
+      dt,
+    );
+    f.force(force);
+    f.damper(damper);
+  }
+
   dispose(): void {
+    this.ffb?.idle();
     if (this.careerMode) {
       if (!this.noSave) this.careerMode.persist();
       else if (this.checkpoint) restoreCareer(this.checkpoint.id, this.checkpoint.raw);

@@ -158,12 +158,13 @@ export class Engine {
 
   /**
    * Крок. gas/brake — входи 0…1 (клавіатура — 0/1); wheelSpeed — лінійна швидкість ведучих коліс, м/с
-   * (+ уперед); wantReverse — гравець просить задній хід (стоїть і тримає гальмо); sharp — «різко» (профіль).
+   * (+ уперед); wantReverse — гравець просить задній хід (стоїть і тримає гальмо); sharp — «різко» (профіль);
+   * analog — педаль керма з педалями (без наростання газу).
    */
-  update(dt: number, gas: number, brake: number, wheelSpeed: number, wantReverse = false, sharp = false): void {
-    // Газ наростає поступово, як у грі з клавіатури.
+  update(dt: number, gas: number, brake: number, wheelSpeed: number, wantReverse = false, sharp = false, analog = false): void {
+    // Газ наростає поступово, як у грі з клавіатури; педаль керма (analog) — як є.
     this.gasTime = gas > 0 ? this.gasTime + dt : 0;
-    const curve = this.profile.throttle ? this.profile.throttle(this.gasTime, sharp) : this.gasTime / (this.gasTime + THROTTLE_RAMP);
+    const curve = analog ? 1 : this.profile.throttle ? this.profile.throttle(this.gasTime, sharp) : this.gasTime / (this.gasTime + THROTTLE_RAMP);
     this.throttle = gas > 0 ? gas * curve : 0;
     const stopped = Math.abs(wheelSpeed) < 0.3;
 
