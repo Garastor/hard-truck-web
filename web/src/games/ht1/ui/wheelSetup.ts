@@ -30,7 +30,10 @@ const stepKey = (s: CalStep | 'connect' | 'check') => (typeof s === 'object' ? `
 /** Смужка −1…1 (кермо) чи 0…1 (педаль). */
 function bar(label: string): { el: HTMLElement; set(v: number, signed: boolean): void } {
   const row = el('div', 'wheel-bar');
-  row.append(pixelText(label, 90));
+  // Підпис — у комірці 90 px: саме полотно тексту не розтягувати (піксельний шрифт ставав широким).
+  const name = el('div');
+  name.append(pixelText(label, 90));
+  row.append(name);
   const track = el('div', 'wheel-track');
   const fill = el('div', 'wheel-fill');
   track.append(fill);
