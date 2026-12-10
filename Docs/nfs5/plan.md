@@ -13,11 +13,11 @@
 | координація `nfs5-stage0` | 5180 | `app.ts`, `ui/menu.ts`, оболонка (`web/src/app/`), `Docs/nfs5/` |
 | «Їзда» `nfs5-drive` | 5181 | `drive.ts`, `physics/`, `race/`, `audio/`, `input/`, `NFS5_DRIVE_FILES` у `files.ts` |
 | «Вигляд» `nfs5-look` | 5182 | `render/`, `ui/viewer.ts`, `formats/` (нові формати вигляду), `NFS5_LOOK_FILES` |
-| «Меню оригіналу» `nfs5-fe` | 5183 | `fe/`, `NFS5_MENU_FILES` |
+| «Меню оригіналу» `nfs5-fe` | 5183 | `fe/` (вхід `runFrontEnd`, адреса `?mode=fe`), нові формати меню у `formats/`, `NFS5_MENU_FILES`, `selectArt` в `index.ts` |
 
 Контракти між частинами: `DriveOptions`/`runDrive` (`drive.ts`) — меню запускає їзду; `buildTrack`/`buildCar`
 (`render/crpScene.ts`) — їзда бере сцену в «Вигляду» (зміни сигнатур — лише сумісні, додаванням полів).
-Документи пише лише координація (звіти сесій → `formats.md`, `progress.md`, цей план).
+Файли меню — `FEData/…` (dev-сервер: `/game5/FEData/`, решта — `GameData`). Документи пише лише координація (звіти сесій → `formats.md`, `progress.md`, цей план).
 
 ## Етапи
 - [x] **0. Перевірка здійсненності** (2026-12-11): RefPack, VIV, FSH, CRP, `.tpg`; переглядач трас і машин;
