@@ -21,6 +21,10 @@
 | Телеметрія оригіналу | `tools/re/procmem.py` (читання памʼяті) | `tools/re/ht1/`, дані `re/telemetry/*` | `tools/re/ht2/`, дані `re/telemetry/ht2/`, скіл `ht2-telemetry` |
 | Збереження (localStorage) | `ht.swapControls` (діє лише в HT1), `ht.quality` | `ht.careers.v1`, `ht.*` | `ht2.save.<id>` (збереження), `ht2.drivers.v1`, `ht2.settings.v1` (зокрема розкладка кнопок `pedalsLeft`), `ht2.netcar.v1` (машина мережевої гри), `ht2.netsave.v1` (вибране збереження мережевої кар'єри) |
 
+- **Третя гра — Need for Speed: Porsche Unleashed (NFS5, 2000)**, у роботі в гілці `nfs5-stage0`: код
+  `web/src/games/nfs5/`, тести `web/test/nfs5/`, оригінал (лише читати) `D:/Games/Need For Speed - Porsche Unleashed`
+  (`Porsche.exe` — розпакований, для Ghidra), dev-файли `/game5/` (GameData) і `/game5/FEData/`, вхід `/nfs5/`; план,
+  журнал і формати — `Docs/nfs5/`, реверс — `re/notes/nfs5/`; збереження — `nfs5.menu.v1`, `nfs5.fe.v1`.
 - `web/src/app/` — оболонка: вибір гри (`registry.ts`, `select.ts`), імпорт файлів, рендерер, PWA (`platform/`). Гра
   для оболонки — `games/<гра>/index.ts` (GameModule: набір файлів, dev-сервер, `selectArt()` — фон і шрифти екрана
   вибору, `run(GameContext)`). Форматів ігор оболонка не читає.
