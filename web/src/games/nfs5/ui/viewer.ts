@@ -6,13 +6,17 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
-import { NFS5_CARS, NFS5_CAR_SHARED, NFS5_TRACKS } from '../files';
+import { NFS5_CARS, NFS5_CAR_SHARED, NFS5_SKY, NFS5_TRACKS } from '../files';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
 import { parseClr } from '../formats/clr';
 import { buildCar, buildTrack } from '../render/crpScene';
 import { useScreenColors } from '../render/screenColors';
+import { parseSkyTxt } from '../formats/skyTxt';
+import { parseSkyBin } from '../formats/skyBin';
+import { trackSlices } from '../formats/slices';
+import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
 
 const STYLE = `
 .nfs5-hud { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px;
@@ -84,12 +88,14 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   let current: THREE.Object3D | null = null;
   /** Анімація поточної сцени (вода, небо). */
   let animate: ((camera: THREE.Camera, dt: number) => void) | null = null;
+  /** Небо й туман траси (render/sky.ts); `&sky=0` — без них. */
+  let atmosphere: TrackAtmosphere | null = null;
   let road: THREE.Vector3[] = [];
   let roadAt = 0;
   let tpg: Tpg | null = null;
   /** Спільні текстури машин (ключ — ім'я файлу малими літерами, як у `.tpg`). */
   let shared: Map<string, Fsh> | null = null;
-  const state = { scene, camera, controls, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[] };
+  const state = { scene, camera, controls, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null };
   (window as unknown as { nfs5: unknown }).nfs5 = state;
 
   const setObject = (o: THREE.Object3D) => {
@@ -131,15 +137,37 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     try {
       if (kind === 'track') {
         const [crpRaw, fshRaw] = await Promise.all([source.read(`Track/${name}.crp`), source.read(`Track/${name}.fsh`)]);
-        const t = buildTrack(parseCrp(crpRaw), parseFsh(fshRaw));
+        const crp = parseCrp(crpRaw);
+        const t = buildTrack(crp, parseFsh(fshRaw));
+        const skyNames = NFS5_SKY[name];
+        atmosphere = null;
+        if (skyNames && new URLSearchParams(location.search).get('sky') !== '0') {
+          try {
+            const [txt, skyFsh, bin] = await Promise.all([
+              source.read(`Track/Sky/${skyNames.txt}`),
+              source.read(`Track/Sky/${skyNames.fsh}`),
+              source.read(`Track/Sky/${skyNames.bin}`),
+            ]);
+            atmosphere = buildAtmosphere({
+              levels: parseSkyTxt(new TextDecoder('latin1').decode(txt)),
+              fsh: parseFsh(skyFsh),
+              bin: parseSkyBin(bin),
+              slices: trackSlices(crp),
+            });
+          } catch (e) {
+            console.warn('Небо траси не завантажено', e);
+          }
+        }
+        state.atmosphere = atmosphere;
         setObject(t.group);
         road = state.road = chainRoad(t.road);
         animate = t.update;
         styleSel.hidden = true;
         prev.hidden = next.hidden = !road.length;
-        scene.background = new THREE.Color(0x8fb4d8);
+        scene.background = atmosphere ? null : new THREE.Color(0x8fb4d8);
+        scene.fog = atmosphere?.fog ?? null;
         camera.near = 0.5;
-        camera.far = 20000;
+        camera.far = atmosphere && new URLSearchParams(location.search).get('cam') !== 'high' ? atmosphere.viewDistance : 20000;
         camera.updateProjectionMatrix();
         info.dataset.base = `${name}: трикутників ${t.triangles}, матеріалів ${t.group.children.length}`;
         lookRoad(Number(new URLSearchParams(location.search).get('at') ?? 0));
@@ -164,6 +192,8 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         const c = buildCar(crp, tpg, st, shared, { paint: colors[colorIndex] ? { section: colors[colorIndex] } : null });
         setObject(c.group);
         animate = null;
+        atmosphere = state.atmosphere = null;
+        scene.fog = null;
         road = [];
         prev.hidden = next.hidden = true;
         scene.background = new THREE.Color(0x30343a);
@@ -203,7 +233,10 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     const dt = Math.min(clock.getDelta(), 0.1);
     controls.update();
     animate?.(camera, dt);
-    renderer.render(scene, camera);
+    if (atmosphere) {
+      atmosphere.update(camera, dt);
+      atmosphere.render(renderer, scene, camera);
+    } else renderer.render(scene, camera);
   });
 
   const params = new URLSearchParams(location.search);
