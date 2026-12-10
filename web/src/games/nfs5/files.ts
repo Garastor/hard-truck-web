@@ -23,10 +23,25 @@ export const NFS5_CARS = [
 /** Спільні текстури машин (`.tpg`: `fileN=shadow.fsh` з `global=`) — тіні коліс, скло салону, водій, верх кабріолета. */
 export const NFS5_CAR_SHARED = ['Shadow.fsh', 'INTGLASS.FSH', 'Head.fsh', 'Suit.fsh', 'Cabrio.fsh'];
 
+/**
+ * Файли вигляду (небо, фарба `.clr`, розстановка об'єктів…) — список сесії «Вигляд» (гілка nfs5-look). Шляхи від
+ * `GameData/`. Окремі списки — щоб паралельні гілки не правили ті самі рядки.
+ */
+export const NFS5_LOOK_FILES: string[] = [];
+
+/** Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive). */
+export const NFS5_DRIVE_FILES: string[] = [];
+
+/** Файли меню (FEData…) — список сесії «Меню оригіналу»; шляхи від кореня гри відносно `GameData/`. */
+export const NFS5_MENU_FILES: string[] = [];
+
 export const NFS5_REQUIRED: string[] = [
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.crp`, `Track/${t}.fsh`]),
   ...NFS5_CARS.flatMap((c) => [`CarModel/${c}.crp`, `CarModel/${c}.tpg`]),
   ...NFS5_CAR_SHARED.map((f) => `CarModel/${f}`),
+  ...NFS5_LOOK_FILES,
+  ...NFS5_DRIVE_FILES,
+  ...NFS5_MENU_FILES,
 ];
 
 export const NFS5_FILES: FileSet<'nfs5'> = {
