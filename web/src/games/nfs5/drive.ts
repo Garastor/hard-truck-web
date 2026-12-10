@@ -9,7 +9,14 @@
 import * as THREE from 'three';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
-import { NFS5_CAR_SHARED } from './files';
+import { NFS5_CAR_SHARED, NFS5_SKY } from './files';
+import { parseClr } from './formats/clr';
+import { parseCarDb } from './formats/carDb';
+import { parseSkyTxt } from './formats/skyTxt';
+import { parseSkyBin } from './formats/skyBin';
+import { trackSlices } from './formats/slices';
+import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
+import { useScreenColors } from './render/screenColors';
 import { parseCrp } from './formats/crp';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseTpg } from './formats/tpg';
@@ -19,7 +26,7 @@ import { buildCar, buildTrack } from './render/crpScene';
 import { Car, STEP } from './physics/car';
 import { Ground, Walls } from './physics/ground';
 import { carSpec, type CarGeometry } from './physics/params';
-import { simPath } from './physics/carSpecs';
+import { pickCar, simPath } from './physics/carSpecs';
 import { DriveInput, type DriveCommand } from './input/controls';
 import { Path, SliceDriver, type PathPoint } from './race/driver';
 import { buildRoute } from './race/route';
@@ -36,6 +43,16 @@ export interface DriveOptions {
   reverse: boolean;
   /** Кількість суперників (0 — вільна їзда). */
   opponents: number;
+  /** Номер машини в базі `nfs5.car` (точний запис: фізика, звук); без нього — за `car` і `style`. */
+  carId?: number;
+  /** Коробка: 0 — автомат (типово), 1 — ручна. */
+  transmission?: number;
+  /** ABS і антибукс: 1 — увімкнено (типово обидва ввімкнені). */
+  abs?: number;
+  traction?: number;
+  /** Складність суперників 0…2 і пошкодження (поки не використовуються). */
+  difficulty?: number;
+  damage?: number;
   /** Повернутися до меню. */
   onExit: () => void;
 }
@@ -154,6 +171,8 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
 
 export async function runDrive(ctx: GameContext, source: FileSource, opts: DriveOptions): Promise<void> {
   const { renderer } = ctx;
+  // Кольори «як Direct3D» — до створення матеріалів (render/screenColors.ts).
+  useScreenColors(renderer);
   const params = new URLSearchParams(location.search);
   const t = opts.track;
   ctx.setStatus(`Завантаження траси ${t}…`);
@@ -168,6 +187,26 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   ]);
   const crp = parseCrp(crpRaw);
   const trackScene = buildTrack(crp, parseFsh(fshRaw));
+  // Небо й туман траси (render/sky.ts); `&sky=0` — без них.
+  let atmosphere: TrackAtmosphere | null = null;
+  const skyNames = NFS5_SKY[t];
+  if (skyNames && params.get('sky') !== '0') {
+    try {
+      const [txt, skyFsh, bin] = await Promise.all([
+        source.read(`Track/Sky/${skyNames.txt}`),
+        source.read(`Track/Sky/${skyNames.fsh}`),
+        source.read(`Track/Sky/${skyNames.bin}`),
+      ]);
+      atmosphere = buildAtmosphere({
+        levels: parseSkyTxt(new TextDecoder('latin1').decode(txt)),
+        fsh: parseFsh(skyFsh),
+        bin: parseSkyBin(bin),
+        slices: trackSlices(crp),
+      });
+    } catch (e) {
+      console.warn('Небо траси не завантажено', e);
+    }
+  }
   const ground = new Ground(crp);
   const walls = edgRaw ? new Walls(parseEdges(edgRaw)) : null;
   const { slices, branches } = parseSlices(crp);
@@ -183,24 +222,36 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const path = routePath(slices, route.slices, route.loop);
 
   ctx.setStatus(`Завантаження машини ${opts.car}…`);
-  const [carRaw, tpgRaw, simRaw, ...sharedRaw] = await Promise.all([
+  // Запис машини в базі меню: файл фізики й звуку (без бази — `default.sim`).
+  const db = await source.read('FEData/Data/nfs5.car').then(parseCarDb).catch(() => []);
+  const record = pickCar(db, opts.car, opts.style, opts.carId);
+  const [carRaw, tpgRaw, simRaw, clrRaw, ...sharedRaw] = await Promise.all([
     source.read(`CarModel/${opts.car}.crp`),
     source.read(`CarModel/${opts.car}.tpg`),
-    source.read(`Simulation/${simPath(opts.car)}`),
+    source.read(simPath(record?.sim)),
+    source.read(`CarModel/${opts.car}.clr`).catch(() => null),
     ...NFS5_CAR_SHARED.map((f) => source.read(`CarModel/${f}`)),
   ]);
   const shared = new Map<string, Fsh>(NFS5_CAR_SHARED.map((f, i) => [f.toLowerCase(), parseFsh(sharedRaw[i])]));
   const tpg = parseTpg(tpgRaw);
-  const carScene = buildCar(parseCrp(carRaw), tpg, tpg.styles[opts.style] ?? null, shared);
+  // Стиль поза межами `.tpg` — перший (меню могло передати стиль іншої моделі).
+  const carStyle = tpg.styles[opts.style] ?? tpg.styles[0] ?? null;
+  // Фарба: секція `.clr` з 0; файла немає — без фарби.
+  const colors = clrRaw ? parseClr(clrRaw) : [];
+  const paint = colors.length ? colors[Math.max(0, Math.min(colors.length - 1, opts.color))] : null;
+  const carScene = buildCar(parseCrp(carRaw), tpg, carStyle, shared, { paint: paint ? { section: paint } : null });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
   const sim = parseSim(simRaw);
   const car = new Car(carSpec(sim, geo));
+  car.automatic = opts.transmission !== 1;
+  car.abs = opts.abs !== 0;
+  car.traction = opts.traction !== 0;
   const centerOfMass = Car.wheelCenter(geo);
 
   // Сцена.
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x9fbfdc);
-  scene.fog = new THREE.Fog(0x9fbfdc, 300, 2500);
+  scene.background = atmosphere ? null : new THREE.Color(0x9fbfdc);
+  scene.fog = atmosphere?.fog ?? new THREE.Fog(0x9fbfdc, 300, 2500);
   scene.add(trackScene.group);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x556655, 1.5));
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -210,7 +261,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   carScene.group.position.set(-centerOfMass[0], -centerOfMass[1], -centerOfMass[2]);
   carRoot.add(carScene.group);
   scene.add(carRoot);
-  const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 5000);
+  const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, atmosphere?.viewDistance ?? 5000);
 
   // Старт: середина лінії старту, назад на 6 м; без сцени — перший зріз.
   const sliceDir = (i: number) => {
@@ -401,6 +452,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   window.addEventListener('resize', resize);
   resize();
 
+  /** Кадр: вода й анімації траси, небо (купол за камерою, туман), світ. */
+  const draw = (dt: number) => {
+    trackScene.update?.(camera, dt);
+    if (atmosphere) {
+      atmosphere.update(camera, dt);
+      atmosphere.render(renderer, scene, camera);
+    } else renderer.render(scene, camera);
+  };
   let acc = 0;
   let last = performance.now();
   renderer.setAnimationLoop((now: number) => {
@@ -416,7 +475,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateVisuals(paused ? 1 : acc / STEP);
     updateCamera(dt);
     updateHud();
-    renderer.render(scene, camera);
+    draw(dt);
   });
 
   // Налагодження.
@@ -429,6 +488,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     path,
     scene,
     camera,
+    atmosphere,
+    record,
     /** Прогнати симуляцію sec секунд синхронно (керування — override або з input). */
     run(sec: number, controls?: typeof override | 'auto') {
       const wasAuto = autopilot;
@@ -441,7 +502,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       updateVisuals();
       updateCamera(1);
       updateHud();
-      renderer.render(scene, camera);
+      draw(0);
       return api.info();
     },
     teleport(i: number) {

@@ -1,44 +1,43 @@
 /**
- * Яка фізика (`Simulation/CarData/<sim>.sim`) і який звук двигуна (`Sounds/<банк>.viv`) у моделі машини — витяг із
- * `FEData/Data/nfs5.car` (formats/carList.ts; перший запис моделі, купе — якщо є). Таблиця тут, бо dev-сервер віддає
- * лише `GameData/` (FEData — у сесії «Меню»); тест `drive.test.ts` звіряє її з файлом. Машини без запису (`cop356`,
- * `postship`, трафік) — `default.sim`.
+ * Яка фізика (`Simulation/CarData/<sim>.sim`) і який звук двигуна (`Sounds/<банк>.viv`) у машини — із запису бази
+ * меню `FEData/Data/nfs5.car` (formats/carDb.ts). Тут — лише список файлів `.sim` (щоб знати, що вантажити наперед)
+ * і вибір запису: модель `.crp` + стиль кузова (один `.crp` — кілька машин: купе, кабріолет…).
  */
-export const CAR_SPECS: Record<string, [sim: string, sound: string]> = {
-  '356_1': ['356coupe11', 'sd1b'],
-  '356a': ['356Acoupe13', 'sd1b'],
-  '356b': ['356Bcoupe16', 'sd1a'],
-  '901': ['901coupe20', 'sd4b'],
-  '914': ['914coupe17', 'sd1c'],
-  cop930: ['930Tcoupe30', 'sd4b'],
-  '930': ['930Tcoupe33', 'sd4b'],
-  '944': ['944coupe25', 'sd8c'],
-  '964': ['964coupe436', 'sd4a'],
-  '993': ['993coupe36', 'sd3a'],
-  boxster: ['Boxster25', 'sd7b'],
-  '996': ['996coupe34', 'sd7b'],
-  '550': ['550Arace', 'sd2'],
-  '935': ['935race', 'sd6a'],
-  gt1: ['GT1race', 'sd6b'],
-  cop930_german: ['930Tcoupe30', 'sd4b'],
-  '959': ['959coupe29', 'sd4a'],
-  '928': ['928coupeGTS54', 'sd9'],
-  gt2: ['GT2race', 'sd6a'],
-  gt3: ['GT3race', 'sd6b'],
-  cop993: ['993Tcoupe36', 'sd5'],
-  cop993_german: ['993Tcoupe36', 'sd5'],
-  fboxster: ['Boxster25', 'sd7b'],
-  f901: ['901carreraRS27', 'sd4b'],
-  f996: ['996Tcoupe36', 'sd7a'],
-};
+import type { CarRecord } from '../formats/carDb';
 
-/** Файл фізики машини (шлях від GameData/). */
-export function simPath(model: string): string {
-  const s = CAR_SPECS[model]?.[0];
-  return `CarData/${s || 'default'}.sim`;
+/** Усі `Simulation/CarData/*.sim` гри (регістр — як на диску; тест звіряє з текою). */
+export const NFS5_SIMS = [
+  '356Acabrio13', '356Acabrio16', '356AcabrioS13', '356AcabrioS16', '356Aconv16', '356AconvS16', '356Acoupe13',
+  '356Acoupe16', '356AcoupeS13', '356AcoupeS16', '356Aspeed16', '356AspeedS16', '356Bcabrio16', '356BcabrioS16',
+  '356BcabrioS9016', '356Bcoupe16', '356BcoupeGS20', '356BcoupeS16', '356BcoupeS9016', '356Bhard16', '356BhardS16',
+  '356BhardS9016', '356Broad16', '356BroadS16', '356BroadS9016', '356cabrio11', '356cabrio13', '356cabrio15',
+  '356cabrioS13', '356cabrioS15', '356coupe11', '356coupe13', '356coupe15', '356coupeS13', '356coupeS15', '550Arace',
+  '901carreraRS27', '901coupe20', '901coupe24', '901coupeS20', '901targa20', '901targaS20', '901targaS24', '914coupe17',
+  '914coupe18', '914coupe20', '928coupeGTS54', '930Tcoupe30', '930Tcoupe33', '935race', '944Tcabrio25', '944Tcoupe25',
+  '944TcoupeS25', '944cabrioS230', '944coupe25', '944coupeS25', '959coupe29', '964cabrio36', '964cabrio436',
+  '964coupe36', '964coupe436', '964targa36', '964targa436', '965Tcoupe33', '965Tcoupe36', '9936coupe36',
+  '9936coupe436', '993Tcoupe36', '993cabrio36', '993cabrio436', '993coupe36', '993coupe436', '993coupe4S36',
+  '993coupeS36', '993targa36', '996Tcoupe36', '996cabrio34', '996cabrio434', '996coupe34', '996coupe434', 'GT1race',
+  'GT2race', 'GT3race', 'boxster25', 'boxsterS32', 'default',
+] as const;
+
+const SIM_BY_LOWER = new Map<string, string>(NFS5_SIMS.map((s) => [s.toLowerCase(), s]));
+
+/** Шлях `.sim` за іменем з бази (регістр — як у файлі; невідомий — `default.sim`, як робить гра). */
+export function simPath(sim: string | null | undefined): string {
+  const name = (sim && SIM_BY_LOWER.get(sim.toLowerCase())) ?? 'default';
+  return `Simulation/CarData/${name}.sim`;
 }
 
-/** Банк звуку двигуна (ім'я без `.viv`) або null. */
-export function soundBank(model: string): string | null {
-  return CAR_SPECS[model]?.[1] ?? null;
+/**
+ * Запис машини: за номером (якщо меню його дало), інакше — модель `.crp` і стиль кузова `.tpg`; далі перший запис
+ * моделі. Машини без запису (міліція, трафік) — null (фізика `default.sim`).
+ */
+export function pickCar(db: CarRecord[], crp: string, style: number, id?: number): CarRecord | null {
+  if (id !== undefined) {
+    const r = db.find((c) => c.id === id);
+    if (r) return r;
+  }
+  const model = db.filter((c) => c.crp.toLowerCase() === crp.toLowerCase());
+  return model.find((c) => c.style === style && c.name.startsWith("'")) ?? model.find((c) => c.style === style) ?? model[0] ?? null;
 }

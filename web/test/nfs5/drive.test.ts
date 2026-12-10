@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { parseCrp } from '@nfs5/formats/crp';
 import { parseEdges, parseScn, parseSlices, parseStart } from '@nfs5/formats/trackData';
 import { parseSim, SIM_SIZE } from '@nfs5/formats/sim';
-import { parseCarList } from '@nfs5/formats/carList';
-import { CAR_SPECS } from '@nfs5/physics/carSpecs';
+import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
+import { NFS5_SIMS, pickCar, simPath } from '@nfs5/physics/carSpecs';
 import { NFS5_DRIVE_FILES, NFS5_TRACKS } from '@nfs5/files';
 import { Ground, Walls } from '@nfs5/physics/ground';
 import { Car, STEP } from '@nfs5/physics/car';
@@ -124,18 +124,21 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     expect(s.redline).toBe(5500);
   });
 
-  it('nfs5.car: таблиця моделей → фізика й звук збігається з файлом', () => {
+  it('nfs5.car → .sim: у кожної машини гравця є свій файл фізики, список .sim — як у теці', () => {
+    const sims = readdirSync(join(GAME, 'Simulation/CarData')).filter((f) => /\.sim$/i.test(f)).map((f) => f.slice(0, -4));
+    expect([...NFS5_SIMS].sort()).toEqual(sims.sort());
     const car = join(NFS5_DIR, 'FEData/Data/nfs5.car');
     if (!existsSync(car)) return;
-    const list = parseCarList(new Uint8Array(readFileSync(car)));
-    expect(list.length).toBe(109);
-    expect(list[1]).toMatchObject({ model: '356_1', sim: '356coupe11', sound: 'sd1b' });
-    for (const [model, [sim, sound]] of Object.entries(CAR_SPECS)) {
-      const recs = list.filter((r) => r.model.toLowerCase() === model);
-      expect(recs.length, model).toBeGreaterThan(0);
-      expect(recs.some((r) => r.sim === sim && r.sound === sound), model).toBe(true);
-      expect(existsSync(join(GAME, `Simulation/CarData/${sim}.sim`)), sim).toBe(true);
+    const db = parseCarDb(new Uint8Array(readFileSync(car)));
+    // Файлу немає — гра бере `default.sim` (так у даних оригіналу).
+    const missing: string[] = [];
+    for (const c of playerCars(db)) {
+      if (simPath(c.sim) === 'Simulation/CarData/default.sim') missing.push(c.sim);
+      expect(pickCar(db, c.crp, c.style, c.id)).toBe(c);
     }
+    expect(missing.length, missing.join(' ')).toBeLessThan(4);
+    expect(pickCar(db, '356_1', 0)?.sim).toBe('356coupe11');
+    expect(pickCar(db, '959', 99)?.crp.toLowerCase()).toBe('959');
   });
 
   it('список файлів їзди: усе є в грі', () => {
