@@ -64,6 +64,30 @@ export const NFS5_DRIVE_FILES: string[] = [
 ];
 
 /**
+ * Тексти машин гравця `FEData/Locale/<nfs5.car locFile>.loc` (як `festrings.loc`): технічні дані — рядок 12 потужність,
+ * 14 крутний момент, 16 розгін 0–60 миль/год (с), 18 максимальна швидкість (миль/год), 24 маса (кг). Екран порівняння.
+ */
+export const NFS5_CAR_LOCALE: string[] = [
+  '1950356Cabrio11', '1950356Coupe11', '1951356Cabrio13', '1951356Coupe13', '1952356Cabrio15', '1952356Coupe15',
+  '1953356Cabrio15s', '1953356Coupe15s', '1954356Cabrio13s', '1954356Coupe13s', '1956356ACabrio13',
+  '1956356ACabrio13S', '1956356ACabrio16', '1956356ACabrio16S', '1956356ACoupe13', '1956356ACoupe13S',
+  '1956356ACoupe16', '1956356ACoupe16S', '1956356ASpeedster16', '1956356ASpeedster16S', '1956550ASpyder',
+  '1959356AConvertibleD16', '1959356AConvertibleD16s', '1960356BCabrio16', '1960356BCabrio16s',
+  '1960356BCabrio16s90', '1960356BCoupe16', '1960356BCoupe16S', '1960356BCoupe16s90', '1960356BHardtop16',
+  '1960356BHardtop16s', '1960356BHardtop16s90', '1960356BRoadster16', '1960356BRoadster16s', '1960356BRoadster16s90',
+  '1962356B2000gs', '1967901Coupe20', '1967901Targa20', '1967901sCoupe20', '1967901sTarga20', '197091417',
+  '1972901sCoupe24', '1972901sTarga24', '1973901CarreraRS', '197391420', '197491418', '1975930TurboCoupe30',
+  '1978930TurboCoupe33', '1978935', '1982944Coupe25', '1987944sCoupe25s', '1987959Coupe29', '1988944TurboSCoupe25',
+  '1989944s2Cabriolet30', '1989964Cabrio36', '1989964Carrera436', '1989964Targa36', '1990964Carrera2Cabrio36',
+  '1990964Carrera2Coupe36', '1990964Carrera2Targa36', '1991944TurboCabriolet25T', '1991965TurboCoupe33',
+  '1992928GTS54', '1993965TurboCoupe36', '1994993CarreraCabrio36', '1994993CarreraCoupe36', '1995911GT2',
+  '1995993Carrera4Cabrio36', '1995993Carrera4Coupe36', '1995993TurboCoupe36', '1996993Carrera4Coupe36',
+  '1996993Carrera4SCoupe36', '1996993CarreraCoupe36', '1996993CarreraTarga36', '1997993CarreraSCoupe',
+  '1997Boxster25', '1998911GT1', '1998996CarreraCabrio34', '1998996CarreraCoupe34', '1999996Carrera4Cabrio34',
+  '1999996Carrera4Coupe34', '2000911GT3Cup', '2000996TurboCoupe36', '2000Boxster32S',
+];
+
+/**
  * Файли меню (FEData…) — список сесії «Меню оригіналу». Шляхи `FEData/…` (dev-сервер: `/game5/FEData/`), імена — як
  * на диску (макети пишуть їх у довільному регістрі; fe/assets.ts шукає тут без урахування регістру). Плюс кольори
  * фарби `CarModel/*.clr` (GameData) — для вибору кольору.
@@ -75,7 +99,7 @@ export const NFS5_MENU_FILES: string[] = [
     'Univers24b.ffn', 'Univers45b.FFN', 'Univers7b.ffn', 'Univers8b.ffn', 'UniversC11b.ffn', 'UniversC11m.ffn',
     'UniversC12b.ffn'].map((f) => `FEData/Art/${f}`),
   ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
-    'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar'].map((f) => `FEData/Layouts/${f}.lay`),
+    'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare'].map((f) => `FEData/Layouts/${f}.lay`),
   'FEData/Locale/festrings.loc',
   'FEData/Data/nfs5.car',
   'FEData/Data/nfs5.trk',
@@ -83,6 +107,7 @@ export const NFS5_MENU_FILES: string[] = [
     'coastalSp', 'farmSp', 'foothiSp', 'forestSp', 'industsp'].map((f) => `FEData/TrackArt/${f}.fsh`),
   ...['356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'gt1',
     'gt2', 'gt3'].map((c) => `CarModel/${c}.clr`),
+  ...NFS5_CAR_LOCALE.map((f) => `FEData/Locale/${f}.loc`),
 ];
 
 /** Усі потрібні файли (списки сесій можуть перетинатися — напр., `.clr` у вигляду й меню, тож без повторів). */

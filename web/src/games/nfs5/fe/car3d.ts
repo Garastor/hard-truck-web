@@ -22,6 +22,8 @@ export class Car3d {
   private wanted = '';
   /** Прямокутник поля в CSS-пікселях (null — сховано). */
   rect: { x: number; y: number; w: number; h: number } | null = null;
+  /** Тло прямокутника машини (0xRRGGBB). */
+  background = 0x000000;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -72,7 +74,8 @@ export class Car3d {
     this.rect = null;
   }
 
-  render(time: number): void {
+  /** clear=false — не стирати кадр (друга машина на тому ж екрані, carcompare). */
+  render(time: number, clear = true): void {
     const r = this.rect;
     const gl = this.renderer;
     const w = window.innerWidth;
@@ -80,16 +83,21 @@ export class Car3d {
     const size = gl.getSize(new THREE.Vector2());
     if (size.x !== w || size.y !== h) gl.setSize(w, h, false);
     gl.setScissorTest(false);
-    gl.setClearColor(0x000000, 1);
-    gl.clear();
+    if (clear) {
+      gl.setClearColor(0x000000, 1);
+      gl.clear();
+    }
     if (!r || !this.current) return;
     this.holder.rotation.y = time * 0.35;
     this.camera.aspect = r.w / r.h;
+    // Кадр підібрано під широке поле швидких перегонів (≈2.3 : 1); у вужчому — відсуваємо (менший zoom).
+    this.camera.zoom = Math.min(1, this.camera.aspect / 2.1);
     this.camera.updateProjectionMatrix();
     const y = h - r.y - r.h;
     gl.setViewport(r.x, y, r.w, r.h);
     gl.setScissor(r.x, y, r.w, r.h);
     gl.setScissorTest(true);
+    gl.setClearColor(this.background, 1);
     gl.render(this.scene, this.camera);
     gl.setScissorTest(false);
     gl.setViewport(0, 0, w, h);

@@ -35,6 +35,8 @@ export interface Bindings {
   /** Варіанти списку для `accessor` (ComboBoxSlider, ColorBox). */
   choice?(accessor: string): Choice | null;
   select?(accessor: string, index: number): void;
+  /** Значення смужки `GouraudIndicatorBar` за її `othersource`, 0…1 (null — не малювати). */
+  level?(source: string): number | null;
   /** Текст `AccessorWatch`. */
   watch?(accessor: string): string;
   /** Натиснуто кнопку переходу чи нижньої панелі. */
@@ -237,7 +239,32 @@ export class ScreenPainter {
       case 'NFS5.AccessorWatch': {
         const f = this.font(it.props.get('fontPathName'), FONT_SMALL);
         const t = this.bind.watch?.(it.props.get('accessor') ?? '') ?? '';
-        f.draw(g, t, x, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
+        const align = layNum(it, 'align', 0);
+        const tx = align === 1 ? x - f.measure(t) / 2 : align === 2 ? x - f.measure(t) : x;
+        f.draw(g, t, tx, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
+        break;
+      }
+      case 'NFS5.GouraudIndicatorBar': {
+        // Смужка-показник (carcompare): градієнт c0 → c50 → c100 уздовж смуги, заповнена частка — значення
+        // `othersource`; goingleft=1 — росте від правого краю.
+        const v = this.bind.level?.(it.props.get('othersource') ?? '');
+        if (v == null) break;
+        const [w, h] = layPair(it, 'size') ?? [100, 6];
+        const fw = Math.round(w * Math.max(0, Math.min(1, v)));
+        const fx = layNum(it, 'goingleft', 0) ? x + w - fw : x;
+        g.fillStyle = 'rgba(0,0,0,0.25)';
+        g.fillRect(x, y, w, h);
+        if (fw <= 0) break;
+        if (layNum(it, 'hasshadow', 0)) {
+          g.fillStyle = 'rgba(0,0,0,0.6)';
+          g.fillRect(fx + 1, y + 1, fw, h);
+        }
+        const grad = g.createLinearGradient(x, 0, x + w, 0);
+        grad.addColorStop(0, argbCss(layNum(it, 'c0', 0) >>> 0));
+        grad.addColorStop(0.5, argbCss(layNum(it, 'c50', 0) >>> 0));
+        grad.addColorStop(1, argbCss(layNum(it, 'c100', 0) >>> 0));
+        g.fillStyle = grad;
+        g.fillRect(fx, y, fw, h);
         break;
       }
       case 'NFS5.HEADER': {
