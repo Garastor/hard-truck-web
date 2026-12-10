@@ -41,3 +41,23 @@ export function pickCar(db: CarRecord[], crp: string, style: number, id?: number
   const model = db.filter((c) => c.crp.toLowerCase() === crp.toLowerCase());
   return model.find((c) => c.style === style && c.name.startsWith("'")) ?? model.find((c) => c.style === style) ?? model[0] ?? null;
 }
+
+/** Усі `Simulation/AICarData/*.ais` (характер суперника для моделі; регістр — як на диску). */
+export const NFS5_AIS = [
+  '356', '356A', '356B', '550a', '901', '914', '928', '930t', '935', '944', '959', '964', '965t', '993', '993t', '996',
+  '996t', 'Gt1', 'Gt2', 'Gt3', 'boxster', 'default',
+] as const;
+
+/**
+ * `.ais` для машини: за іменем `.sim` (турбо `…T…` → `930t`/`965t`/`993t`/`996t`), моделлю `.crp` чи сімейством
+ * (ГІПОТЕЗА: в оригіналі ім'я — `cfg+0x2a8`, джерело не розібрано); невідоме — `default.ais`.
+ */
+export function aisPath(crp: string, sim?: string | null, family?: string | null): string {
+  const has = (n: string) => NFS5_AIS.find((a) => a.toLowerCase() === n.toLowerCase());
+  const s = (sim ?? '').toLowerCase();
+  const turbo = /^(930|965|993|996)t/.exec(s);
+  const base = crp.toLowerCase().replace(/_\d+$/, '');
+  const name =
+    (turbo && has(`${turbo[1]}t`)) || has(base) || has(`${base}a`) || (family && has(family)) || (s && has(s.slice(0, 3))) || 'default';
+  return `Simulation/AICarData/${name}.ais`;
+}

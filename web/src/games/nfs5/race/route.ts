@@ -9,6 +9,7 @@
  *
  * Координати — як у файлах гри (z не дзеркалено).
  */
+import { Path, type PathPoint } from './driver';
 import type { TrackSlice, Vec3 } from '../formats/trackData';
 
 /** Найбільша відстань між кінцем сегмента й зрізом, на який він переходить, м; з середини сегмента — JOIN_MID. */
@@ -22,6 +23,37 @@ export interface Route {
   loop: boolean;
   /** Дійшли до фінішу (для заїзду з точки в точку). */
   finished: boolean;
+  /** Скільки зрізів на початку — «позаду старту» (решітка; маршрут подовжено назад, `withRunUp`). */
+  start?: number;
+}
+
+/**
+ * Подовжити маршрут з точки в точку назад від старту на ~len м зрізами того самого сегмента (місце для решітки).
+ * Кола не чіпаємо (решітка — на кінці кола).
+ */
+export function withRunUp(route: Route, slices: TrackSlice[], segments: number[], len = 70): Route {
+  if (route.loop || route.slices.length < 2) return { ...route, start: 0 };
+  let k = 0;
+  const lo: number[] = [], hi: number[] = [];
+  segments.forEach((n) => {
+    lo.push(k);
+    hi.push(k + n - 1);
+    k += n;
+  });
+  const seg = (i: number) => lo.findIndex((a, s) => i >= a && i <= hi[s]);
+  const a = route.slices[0], b = route.slices[1];
+  const sa = seg(a);
+  if (sa !== seg(b) || Math.abs(b - a) !== 1) return { ...route, start: 0 };
+  const step = b - a;
+  const back: number[] = [];
+  let d = 0;
+  for (let i = a - step; i >= lo[sa] && i <= hi[sa] && d < len; i -= step) {
+    const prev = back.length ? back[back.length - 1] : a;
+    d += dist(slices[i].pos, slices[prev].pos);
+    back.push(i);
+  }
+  back.reverse();
+  return { ...route, slices: [...back, ...route.slices], start: back.length };
 }
 
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -261,4 +293,25 @@ function shortestRoute(
   const out: number[] = [];
   for (let st = goal; st >= 0; st = prev[st]) out.push(st >> 1);
   return out.reverse();
+}
+
+/**
+ * Шлях для водіїв і прогресу гонки з маршруту зрізів: точки в координатах сцени (z дзеркально), «праворуч» —
+ * відносно напрямку проїзду.
+ */
+export function routePath(slices: TrackSlice[], route: number[], loop: boolean): Path {
+  const pts: PathPoint[] = route.map((i, k) => {
+    const s = slices[i];
+    // Напрямок проїзду через зріз: до наступного (на останньому — від попереднього); «праворуч» — відносно нього.
+    const a = slices[route[Math.max(0, k - 1)]], b = slices[route[Math.min(route.length - 1, k + 1)]];
+    const tx = b.pos.x - a.pos.x, tz = b.pos.z - a.pos.z;
+    const sign = tx * s.forward.x + tz * s.forward.z < 0 ? -1 : 1;
+    const l = Math.hypot(s.side.x, s.side.z) || 1;
+    return {
+      x: s.pos.x, y: s.pos.y, z: -s.pos.z,
+      sx: (sign * s.side.x) / l, sz: (-sign * s.side.z) / l,
+      half: Math.max(s.widths[0], s.widths[1]),
+    };
+  });
+  return new Path(pts, loop);
 }
