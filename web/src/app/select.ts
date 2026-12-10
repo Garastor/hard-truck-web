@@ -22,7 +22,10 @@ const CARD_H = 297;
 const CARD_Y = 66;
 /** Під карткою — назва (+14) і підпис (+40); у портреті наступна картка — ще на 30 нижче. */
 const LABELS_H = 60;
-/** Розмір сцени (далі масштабується під екран): дві картки — 860×460 / 440×850, більше — ширша чи вища сцена. */
+/**
+ * Розмір сцени: дві картки — 860×460 / 440×850, більше — ширша (ландшафт) чи вища (портрет) сцена. Масштаб завжди
+ * рахується від сцени на дві картки, тож нові картки не зменшують наявних — до них прокручують.
+ */
 const layout = (n: number, portrait: boolean) =>
   portrait ? { w: 440, h: Math.max(850, CARD_Y + n * (CARD_H + LABELS_H + 30) + 10) } : { w: Math.max(860, n * CARD_W + (n + 1) * 22), h: 460 };
 const GOLD = 'rgb(240,220,138)';
@@ -50,9 +53,11 @@ export function gameSelectScreen(cards: GameCard[], fonts: { small: TextFont | n
       // технічну панель першої гри).
       resolve(cards[i].meta.id);
     };
-    const setFocus = (i: number) => {
+    /** scroll — довести картку до видимої частини (клавіатура, перший показ), не під час наведення мишею. */
+    const setFocus = (i: number, scroll = false) => {
       focus = i;
       buttons.forEach((b, j) => b.classList.toggle('picked', j === i));
+      if (scroll) buttons[i]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     };
 
     /** Сцена під орієнтацію екрана: картки рядом (ландшафт) чи стовпчиком (портрет). */
@@ -117,7 +122,7 @@ export function gameSelectScreen(cards: GameCard[], fonts: { small: TextFont | n
     const onKey = (e: KeyboardEvent) => {
       const next = e.key === 'ArrowRight' || e.key === 'ArrowDown';
       if (next || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-        setFocus((focus + (next ? 1 : cards.length - 1)) % cards.length);
+        setFocus((focus + (next ? 1 : cards.length - 1)) % cards.length, true);
         e.preventDefault();
       } else if (e.key === 'Enter') {
         e.preventDefault();
@@ -128,6 +133,10 @@ export function gameSelectScreen(cards: GameCard[], fonts: { small: TextFont | n
     const safe = document.createElement('div');
     safe.className = 'game-select-safe';
     root.append(safe);
+    // Розпірка: задає прокручувану область, коли сцена ширша (вища) за екран.
+    const spacer = document.createElement('div');
+    spacer.className = 'game-select-spacer';
+    root.append(spacer);
     const fit = () => {
       // Розміри — самого екрана вибору, не window.inner*: застосунок з головного екрана iPhone після повороту в
       // портрет віддає innerHeight, менший на висоту рядка стану (797 замість 844), і сцена зʼїжджала вгору.
@@ -145,9 +154,15 @@ export function gameSelectScreen(cards: GameCard[], fonts: { small: TextFont | n
       const right = parseFloat(cs.paddingRight) || 0;
       const aw = Math.max(1, rw - left - right);
       const ah = Math.max(1, rh - top - bottom);
-      const s = Math.min(aw / W, ah / H);
-      stage.style.left = `${left + aw / 2}px`;
-      stage.style.top = `${top + ah / 2}px`;
+      const base = layout(2, !!portrait);
+      const s = Math.min(aw / base.w, ah / base.h);
+      const sw = W * s;
+      const sh = H * s;
+      // Вміщається — по центру; ні — від краю безпечної зони, решту видно прокручуванням.
+      stage.style.left = `${sw <= aw ? left + aw / 2 : left + sw / 2}px`;
+      stage.style.top = `${sh <= ah ? top + ah / 2 : top + sh / 2}px`;
+      spacer.style.width = `${sw <= aw ? 1 : left + sw + right}px`;
+      spacer.style.height = `${sh <= ah ? 1 : top + sh + bottom}px`;
       stage.style.transform = `translate(-50%, -50%) scale(${s})`;
     };
     // iOS повідомляє нові розміри після повороту із запізненням — перевпорядкувати ще раз трохи згодом.
@@ -160,6 +175,7 @@ export function gameSelectScreen(cards: GameCard[], fonts: { small: TextFont | n
     window.addEventListener('orientationchange', refit);
     document.body.append(root);
     fit();
+    setFocus(focus, true);
     document.body.classList.add('in-menu');
   });
 }

@@ -38,7 +38,7 @@ export const GAMES: Record<GameId, GameMeta> = {
   nfs5: {
     id: 'nfs5',
     title: 'Porsche Unleashed',
-    subtitle: '2000, Need for Speed — переглядач',
+    subtitle: '2000, Need for Speed',
     devPrefix: '/game5/',
     devProbe: 'Track/alps.crp',
     menuBackground: '',

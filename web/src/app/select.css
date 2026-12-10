@@ -56,3 +56,17 @@
   padding: max(8px, env(safe-area-inset-top)) max(8px, var(--sar)) max(8px, env(safe-area-inset-bottom))
     max(8px, var(--sal));
 }
+
+/* Карток більше, ніж уміщується: екран вибору прокручується (select.ts — розпірка й позиція сцени). */
+.menu-screen.game-select {
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+}
+
+.game-select-spacer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
