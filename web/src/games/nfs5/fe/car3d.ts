@@ -11,6 +11,7 @@ import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
 import { buildCar } from '../render/crpScene';
+import { loadCarPaint } from '../render/carPaint';
 
 export class Car3d {
   private scene = new THREE.Scene();
@@ -36,22 +37,23 @@ export class Car3d {
     this.scene.add(back);
   }
 
-  /** Показати машину (crp — модель, style — номер стилю з 0). Повторний виклик з тим самим — нічого. */
-  async show(crp: string, style: number): Promise<void> {
-    const key = `${crp}#${style}`;
+  /** Показати машину (crp — модель, style — номер стилю з 0, color — секція `.clr` з 0). Повторний виклик з тим самим — нічого. */
+  async show(crp: string, style: number, color = 0): Promise<void> {
+    const key = `${crp}#${style}#${color}`;
     if (key === this.wanted) return;
     this.wanted = key;
     this.shared ??= Promise.all(
       NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await this.source.read(`CarModel/${f}`))] as const),
     ).then((e) => new Map(e));
-    const [raw, tpgRaw, shared] = await Promise.all([
+    const [raw, tpgRaw, shared, paint] = await Promise.all([
       this.source.read(`CarModel/${crp}.crp`),
       this.source.read(`CarModel/${crp}.tpg`),
       this.shared,
+      loadCarPaint(this.source, crp, color),
     ]);
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
-    const car = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared).group;
+    const car = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint }).group;
     const box = new THREE.Box3().setFromObject(car);
     const c = box.getCenter(new THREE.Vector3());
     car.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));
