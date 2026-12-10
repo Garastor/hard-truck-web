@@ -1,0 +1,445 @@
+/**
+ * Екран меню NFS5 з макета `.lay`: малює елементи в координатах 640×480 (оригінал) і збирає зони натискання.
+ * Порядок малювання — від останньої секції до першої (у `bottombar.lay` чорна смуга — остання секція, кнопки — над
+ * нею; *висновок з макетів*): спершу підкладка екрана (`screen=`), потім сам екран. Екран з 3D-кімнатою (`3DCAR`)
+ * прозорий — під ним рендерер гри малює машину, напівпрозорі шари меню лягають зверху.
+ *
+ * Що звідки:
+ * - `PICTURE` — картинка FSH (`shapePathName`, `shapeIndex`), `flip` біт 1 — дзеркально по x, 2 — по y, `pos` —
+ *   лівий верхній кут (перевірено на рамці `ScreenMovieOval.lay`: дзеркальні половини сходяться в 320);
+ * - `GOTOBUTTON` — текст кольором `maincolor`, під пальцем/мишею — `hovercolor`; `glintybox` 2 — текст праворуч
+ *   (ліві «сходи» над овалом), 1 — ліворуч (*гіпотеза*);
+ * - `ComboBoxSlider`/`ColorBox` — підпис і значення; торкання — список варіантів (`selectionboxmaxheight`), краї —
+ *   ±1;
+ * - `GOURAUDBOX` — кути `cUL/cUR/cBL/cBR` (ARGB), `GLINTYLINE`, `Rectangle`, `OutlineRectangle`, `GlintyRectangle`;
+ * - `BOTTOMBARBUTTON` — значок з кадрів (`startframe…endframe`, під пальцем — `hoverstartframe…`), `posx/posy`,
+ *   `picoffy`, `align` (1 — від правого краю), текст `stringID` поряд через `space`.
+ */
+import { argbCss, layNum, layPair, type LayItem, type Layout } from '../formats/lay';
+import type { FeAssets, FeShapes } from './assets';
+import type { FeFont } from './font';
+import type { FeStrings } from './strings';
+
+export const W = 640;
+export const H = 480;
+
+export interface Choice {
+  labels: string[];
+  index: number;
+  /** Колір-зразок для кожного варіанта (ColorBox). */
+  swatches?: string[];
+}
+
+/** Що екран знає про гру: значення `accessor`, дії кнопок, власні тексти. */
+export interface Bindings {
+  /** Варіанти списку для `accessor` (ComboBoxSlider, ColorBox). */
+  choice?(accessor: string): Choice | null;
+  select?(accessor: string, index: number): void;
+  /** Текст `AccessorWatch`. */
+  watch?(accessor: string): string;
+  /** Натиснуто кнопку переходу чи нижньої панелі. */
+  press(item: LayItem): void;
+  /** Чи доступна кнопка (недоступна — `disabledcolor`, без натискання). */
+  enabled?(item: LayItem): boolean;
+  /** Перекрити текст елемента (власні пункти, «скоро»). */
+  text?(item: LayItem): string | null;
+  /** Чи показувати елемент. */
+  visible?(item: LayItem): boolean;
+  /** Підкладка під овалом/машиною: прямокутник у координатах 640×480. */
+  underlay?(g: CanvasRenderingContext2D, item: LayItem, x: number, y: number, w: number, h: number): void;
+  /** Додаткове малювання поверх (картинки трас тощо). */
+  overlay?(g: CanvasRenderingContext2D, time: number): void;
+}
+
+export interface Hit {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  item: LayItem;
+  /** Частка ширини: <0 — ліва стрілка, >0 — права, 0 — середина. */
+  run(part: number): void;
+  help: string;
+}
+
+/** Ресурси, потрібні для малювання макета (завантажуються наперед, малювання — синхронне). */
+export interface Prepared {
+  layouts: Layout[];
+  shapes: Map<string, FeShapes>;
+  fonts: Map<string, FeFont>;
+}
+
+/** Підкладка екрана за `screen=` секції 0. */
+const SCREEN_LAYOUT: Record<string, string> = {
+  ID_MOVIEOVAL: 'ScreenMovieOval',
+  ID_SCREEN: 'screenempty',
+  ID_FULLOVAL: 'ScreenFullOval',
+  ID_OPTIONOVAL: 'ScreenOptionOval',
+  ID_DARKOVAL: 'ScreenDarkOval',
+};
+
+/** Шрифти за замовчуванням (у макетах не вказані; *гіпотеза* за рядками `Porsche.exe`). */
+export const FONT_BUTTON = 'Univers11b.ffn';
+export const FONT_SMALL = 'Univers8b.ffn';
+export const FONT_HEADER = 'Univers17b.ffn';
+export const FONT_HELP = 'Univers8b.ffn';
+
+/** Усі макети, картинки й шрифти, потрібні для екрана (з підкладкою й нижньою панеллю). */
+export async function prepare(assets: FeAssets, layout: Layout, extraLayouts: string[] = []): Promise<Prepared> {
+  const layouts = [layout];
+  const under = SCREEN_LAYOUT[layout.screen.props.get('screen') ?? ''];
+  if (under) layouts.push(await assets.layout(under));
+  for (const n of extraLayouts) layouts.push(await assets.layout(n));
+  const shapeNames = new Set<string>(['BackButton.fsh', 'racebutton.fsh']);
+  const fontNames = new Set<string>([FONT_BUTTON, FONT_SMALL, FONT_HEADER, FONT_HELP]);
+  for (const l of layouts)
+    for (const it of l.items) {
+      const s = it.props.get('shapePathName');
+      if (s) shapeNames.add(s);
+      const f = it.props.get('fontPathName');
+      if (f) fontNames.add(f);
+    }
+  const shapes = new Map<string, FeShapes>();
+  const fonts = new Map<string, FeFont>();
+  await Promise.all([
+    ...[...shapeNames].map(async (n) => shapes.set(n.toLowerCase(), await assets.shapes(n))),
+    ...[...fontNames].map(async (n) => fonts.set(n.toLowerCase(), await assets.font(n))),
+  ]);
+  return { layouts, shapes, fonts };
+}
+
+export interface DrawState {
+  time: number;
+  /** Елемент під пальцем/мишею. */
+  hover: LayItem | null;
+  /** Натиснутий зараз. */
+  down: LayItem | null;
+}
+
+/** Малює екран і повертає зони натискання. */
+export class ScreenPainter {
+  private gouraud = new Map<LayItem, HTMLCanvasElement>();
+
+  constructor(
+    private prep: Prepared,
+    private strings: FeStrings,
+    private bind: Bindings,
+  ) {}
+
+  font(name: string | undefined, fallback = FONT_BUTTON): FeFont {
+    return this.prep.fonts.get((name ?? fallback).toLowerCase()) ?? this.prep.fonts.get(fallback.toLowerCase())!;
+  }
+
+  private shapes(name: string): FeShapes | null {
+    return this.prep.shapes.get(name.toLowerCase()) ?? null;
+  }
+
+  private str(item: LayItem): string {
+    const own = this.bind.text?.(item);
+    if (own != null) return own;
+    const id = layNum(item, 'stringID', 0);
+    return id ? this.strings.get(id) : '';
+  }
+
+  private help(item: LayItem): string {
+    const id = layNum(item, 'helptext', 0);
+    return id ? this.strings.get(id) : '';
+  }
+
+  draw(g: CanvasRenderingContext2D, st: DrawState): Hit[] {
+    const hits: Hit[] = [];
+    const [main, ...under] = this.prep.layouts;
+    if (main.items.some((it) => it.id === 'NFS5.3DCAR')) g.clearRect(0, 0, W, H);
+    else {
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, W, H);
+    }
+    for (const l of under) for (let k = l.items.length - 1; k >= 0; k--) this.item(g, l.items[k], st, hits);
+    for (let k = main.items.length - 1; k >= 0; k--) this.item(g, main.items[k], st, hits);
+    this.bind.overlay?.(g, st.time);
+    // Підказка до елемента під пальцем — над нижньою панеллю.
+    const h = st.hover && hits.find((x) => x.item === st.hover)?.help;
+    if (h) {
+      const f = this.font(FONT_HELP);
+      const w = f.measure(h);
+      g.fillStyle = 'rgba(0,0,0,0.55)';
+      g.fillRect(320 - w / 2 - 6, 440, w + 12, f.height + 3);
+      f.draw(g, h, Math.round(320 - w / 2), 441, '#e8e8e8');
+    }
+    return hits;
+  }
+
+  private item(g: CanvasRenderingContext2D, it: LayItem, st: DrawState, hits: Hit[]): void {
+    if (this.bind.visible && !this.bind.visible(it)) return;
+    const pos = layPair(it, 'pos') ?? [0, 0];
+    const [x, y] = pos;
+    switch (it.id) {
+      case 'NFS5.PICTURE':
+      case 'NFS5.AnimatingPicture': {
+        const sh = this.shapes(it.props.get('shapePathName') ?? '');
+        const s = sh?.get(layNum(it, 'shapeIndex', 0));
+        if (s) drawFlipped(g, s.canvas, x, y, layNum(it, 'flip', 0));
+        break;
+      }
+      case 'NFS5.MOVIECIRCLE':
+      case 'NFS5.3DCAR': {
+        const [w, h] = layPair(it, 'size') ?? [W, H];
+        this.bind.underlay?.(g, it, x, y, w, h);
+        break;
+      }
+      case 'NFS5.Rectangle': {
+        const [w, h] = layPair(it, 'size') ?? [0, 0];
+        g.fillStyle = argbCss(layNum(it, 'color', 0) >>> 0);
+        g.fillRect(x, y, w || 1, h || 1);
+        break;
+      }
+      case 'NFS5.OutlineRectangle': {
+        const [w, h] = layPair(it, 'size') ?? [0, 0];
+        g.strokeStyle = argbCss(layNum(it, 'color', 0) >>> 0);
+        g.lineWidth = 1;
+        g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+        break;
+      }
+      case 'NFS5.GlintyRectangle': {
+        const w = layNum(it, 'width', 0);
+        const h = layNum(it, 'height', 0);
+        g.strokeStyle = 'rgba(255,255,255,0.18)';
+        g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+        glint(g, x, y, w, 1, st.time, it.index);
+        break;
+      }
+      case 'NFS5.GLINTYLINE': {
+        const [w, h] = layPair(it, 'size') ?? [1, 1];
+        g.fillStyle = argbCss(layNum(it, 'color', 0) >>> 0);
+        g.fillRect(x, y, w, h);
+        glint(g, x, y, w, h, st.time, it.index);
+        break;
+      }
+      case 'NFS5.GOURAUDBOX': {
+        const [w, h] = layPair(it, 'size') ?? [0, 0];
+        if (w > 0 && h > 0) g.drawImage(this.gouraudCanvas(it, w, h), x, y);
+        break;
+      }
+      case 'REAL.LABEL':
+      case 'NFS5.NonLocalizedLabel': {
+        const f = this.font(it.props.get('fontPathName'), FONT_SMALL);
+        const t = this.str(it);
+        const align = layNum(it, 'align', 0);
+        // align 1 — по центру (підписи в carcompare на x 321), 2 — правим краєм до x (locationQK: 429 перед значенням на 435).
+        const tx = align === 1 ? x - f.measure(t) / 2 : align === 2 ? x - f.measure(t) : x;
+        f.draw(g, t, tx, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
+        break;
+      }
+      case 'NFS5.AccessorWatch': {
+        const f = this.font(it.props.get('fontPathName'), FONT_SMALL);
+        const t = this.bind.watch?.(it.props.get('accessor') ?? '') ?? '';
+        f.draw(g, t, x, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
+        break;
+      }
+      case 'NFS5.HEADER': {
+        const f = this.font(FONT_HEADER);
+        const t = this.str(it);
+        const w = f.measure(t);
+        f.draw(g, t, Math.round(320 - w / 2) + 1, 13, 'rgba(0,0,0,0.8)');
+        f.draw(g, t, Math.round(320 - w / 2), 12, '#f0f0f0');
+        break;
+      }
+      case 'NFS5.GOTOBUTTON':
+        this.button(g, it, x, y, st, hits);
+        break;
+      case 'NFS5.ComboBoxSlider':
+      case 'NFS5.ColorBox':
+        this.combo(g, it, x, y, st, hits);
+        break;
+      case 'NFS5.BOTTOMBARBUTTON':
+        this.bottomButton(g, it, st, hits);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private gouraudCanvas(it: LayItem, w: number, h: number): HTMLCanvasElement {
+    let c = this.gouraud.get(it);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const gg = c.getContext('2d')!;
+    const img = gg.createImageData(w, h);
+    const col = (k: string) => {
+      const v = layNum(it, k, 0) >>> 0;
+      return [(v >>> 16) & 255, (v >>> 8) & 255, v & 255, (v >>> 24) & 255];
+    };
+    const [ul, ur, bl, br] = [col('cUL'), col('cUR'), col('cBL'), col('cBR')];
+    for (let yy = 0; yy < h; yy++) {
+      const v = h > 1 ? yy / (h - 1) : 0;
+      for (let xx = 0; xx < w; xx++) {
+        const u = w > 1 ? xx / (w - 1) : 0;
+        const o = (yy * w + xx) * 4;
+        for (let k = 0; k < 4; k++)
+          img.data[o + k] = (ul[k] * (1 - u) + ur[k] * u) * (1 - v) + (bl[k] * (1 - u) + br[k] * u) * v;
+      }
+    }
+    gg.putImageData(img, 0, 0);
+    this.gouraud.set(it, c);
+    return c;
+  }
+
+  private button(g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, st: DrawState, hits: Hit[]): void {
+    const w = layNum(it, 'width', 152);
+    const h = layNum(it, 'height', 18);
+    const f = this.font(it.props.get('fontPathName'));
+    const t = this.str(it);
+    const on = this.bind.enabled ? this.bind.enabled(it) : true;
+    const hot = st.hover === it && on;
+    const color = !on
+      ? argbCss((layNum(it, 'disabledcolor', 0x30ff0000) >>> 0) | 0x60000000)
+      : hot
+        ? argbCss(layNum(it, 'hovercolor', 0xffffbb00) >>> 0)
+        : argbCss(layNum(it, 'maincolor', 0xffbc0000) >>> 0);
+    const box = layNum(it, 'glintybox', 0);
+    const tw = f.measure(t);
+    const tx = box === 2 ? x + w - tw - 4 : box === 1 ? x + 4 : x + (w - tw) / 2;
+    const ty = y + Math.round((h - f.height) / 2);
+    if (hot) {
+      g.fillStyle = 'rgba(255,190,0,0.10)';
+      g.fillRect(x, y, w, h);
+      glint(g, x, y + h - 1, w, 1, st.time, it.index);
+    }
+    f.draw(g, t, Math.round(tx) + 1, ty + 1, 'rgba(0,0,0,0.85)');
+    f.draw(g, t, Math.round(tx), ty, color);
+    if (on) hits.push({ x, y, w, h, item: it, help: this.help(it), run: () => this.bind.press(it) });
+  }
+
+  private combo(g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, st: DrawState, hits: Hit[]): void {
+    const w = layNum(it, 'width', 152);
+    const h = layNum(it, 'height', 18);
+    const acc = it.props.get('accessor') ?? '';
+    const ch = this.bind.choice?.(acc) ?? null;
+    const label = this.str(it);
+    const small = this.font(FONT_SMALL);
+    const big = this.font(FONT_BUTTON);
+    const hot = st.hover === it;
+    // Рамка поля.
+    g.fillStyle = hot ? 'rgba(255,190,0,0.14)' : 'rgba(0,0,0,0.45)';
+    g.fillRect(x, y, w, h);
+    g.strokeStyle = hot ? 'rgba(255,187,0,0.8)' : 'rgba(255,255,255,0.22)';
+    g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    if (hot) glint(g, x, y, w, 1, st.time, it.index);
+    // Підпис — ліворуч у полі (дрібно, червоним), значення — праворуч.
+    const ly = y + Math.round((h - small.height) / 2);
+    small.draw(g, label, x + 10, ly + 1, 'rgba(0,0,0,0.85)');
+    const lEnd = small.draw(g, label, x + 10, ly, '#d01010');
+    const value = ch ? ch.labels[ch.index] ?? '' : '';
+    const sw = ch?.swatches?.[ch.index];
+    const right = x + w - 10;
+    let vx0 = lEnd + 6;
+    if (sw) {
+      g.fillStyle = sw;
+      g.fillRect(right - 26, y + 4, 26, h - 8);
+      g.strokeStyle = 'rgba(255,255,255,0.6)';
+      g.strokeRect(right - 25.5, y + 4.5, 25, h - 9);
+      vx0 = right + 1;
+    }
+    const maxW = (sw ? right - 30 : right) - vx0;
+    let shown = value;
+    while (shown.length > 1 && big.measure(shown) > maxW) shown = shown.slice(0, -1);
+    if (shown !== value) shown = shown.slice(0, -1) + '…';
+    const vx = (sw ? right - 30 : right) - big.measure(shown);
+    const ty = y + Math.round((h - big.height) / 2);
+    if (maxW > 4) {
+      big.draw(g, shown, vx + 1, ty + 1, 'rgba(0,0,0,0.85)');
+      big.draw(g, shown, vx, ty, hot ? '#ffbb00' : '#ffffff');
+    }
+    // Стрілки ±1 по краях.
+    const arrow = hot ? '#ffbb00' : 'rgba(255,255,255,0.7)';
+    tri(g, x + 4, y + h / 2, -1, arrow);
+    tri(g, x + w - 4, y + h / 2, 1, arrow);
+    if (ch && ch.labels.length > 0)
+      hits.push({
+        x, y, w, h, item: it, help: this.help(it),
+        run: (part) => {
+          if (part !== 0) this.bind.select?.(acc, (ch.index + part + ch.labels.length) % ch.labels.length);
+          else this.bind.press(it);
+        },
+      });
+  }
+
+  private bottomButton(g: CanvasRenderingContext2D, it: LayItem, st: DrawState, hits: Hit[]): void {
+    const sh = this.shapes(it.props.get('shapePathName') ?? '');
+    if (!sh) return;
+    const hot = st.hover === it;
+    const pressed = st.down === it;
+    const k = pressed ? 'hovermousedown' : hot ? 'hover' : '';
+    const a = layNum(it, `${k}startframe`, 0);
+    const b = layNum(it, `${k}endframe`, a);
+    const ticks = layNum(it, `${k}totalticks`, 0);
+    // Тіки — *гіпотеза*: 60 за секунду; кадри по колу.
+    const n = b - a + 1;
+    const frame = n > 1 && ticks > 0 ? a + (Math.floor((st.time * 60) / Math.max(1, ticks / n)) % n) : a;
+    const s = sh.get(frame) ?? sh.get(a);
+    if (!s) return;
+    const px = layNum(it, 'posx', 0);
+    const py = layNum(it, 'posy', 0) + layNum(it, 'picoffy', 0);
+    const align = layNum(it, 'align', 0);
+    const t = this.str(it);
+    const f = this.font(FONT_SMALL);
+    const space = layNum(it, 'space', 0);
+    const tw = t ? f.measure(t) : 0;
+    const iw = s.image.width;
+    const ih = s.image.height;
+    // align 0 — значок від posx, текст праворуч; 1 — від правого краю: текст, потім значок.
+    const ix = align === 1 ? px - iw : px;
+    drawFlipped(g, s.canvas, ix, py - (sh === this.shapes('racebutton.fsh') ? 0 : Math.round(ih / 2) - 4), layNum(it, 'flip', 0));
+    const iy = py - (sh === this.shapes('racebutton.fsh') ? 0 : Math.round(ih / 2) - 4);
+    let x0 = ix;
+    let x1 = ix + iw;
+    if (t) {
+      const tx = align === 1 ? ix - space - tw : ix + iw + space;
+      f.draw(g, t, tx, iy + Math.round((ih - f.height) / 2), hot ? '#ffbb00' : '#d8d8d8');
+      x0 = Math.min(x0, tx);
+      x1 = Math.max(x1, tx + tw);
+    }
+    hits.push({ x: x0, y: iy, w: x1 - x0, h: ih, item: it, help: this.help(it), run: () => this.bind.press(it) });
+  }
+}
+
+/** Картинка з віддзеркаленням (`flip`: 1 — x, 2 — y). */
+export function drawFlipped(g: CanvasRenderingContext2D, c: CanvasImageSource & { width: number; height: number }, x: number, y: number, flip: number): void {
+  if (!flip) {
+    g.drawImage(c, x, y);
+    return;
+  }
+  g.save();
+  g.translate(x + (flip & 1 ? c.width : 0), y + (flip & 2 ? c.height : 0));
+  g.scale(flip & 1 ? -1 : 1, flip & 2 ? -1 : 1);
+  g.drawImage(c, 0, 0);
+  g.restore();
+}
+
+/** Відблиск, що біжить уздовж лінії (у оригіналі — «glinty»; швидкість і вигляд — *гіпотеза*). */
+function glint(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, time: number, seed: number): void {
+  const horizontal = w >= h;
+  const len = horizontal ? w : h;
+  if (len < 8) return;
+  const period = 2.4 + (seed % 5) * 0.37;
+  const p = ((time + seed * 0.61) % period) / period;
+  const c = p * (len + 60) - 30;
+  const grad = horizontal ? g.createLinearGradient(x + c - 30, 0, x + c + 30, 0) : g.createLinearGradient(0, y + c - 30, 0, y + c + 30);
+  grad.addColorStop(0, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(x, y, Math.max(1, w), Math.max(1, h));
+}
+
+function tri(g: CanvasRenderingContext2D, x: number, y: number, dir: number, color: string): void {
+  g.fillStyle = color;
+  g.beginPath();
+  g.moveTo(x + dir * 2.5, y);
+  g.lineTo(x - dir * 1.5, y - 3.5);
+  g.lineTo(x - dir * 1.5, y + 3.5);
+  g.closePath();
+  g.fill();
+}

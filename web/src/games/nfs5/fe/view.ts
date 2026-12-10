@@ -1,0 +1,277 @@
+/**
+ * Вікно меню: canvas поверх рендерера, сцена 640×480 масштабується під екран (ціла картинка, по центру; поля —
+ * чорні), дотик і миша переводяться в координати оригіналу. Зони натискання на телефоні розширено (найближча кнопка
+ * в межах кількох пікселів). Список варіантів (ComboBox) — модальне вікно з прокручуванням пальцем.
+ */
+import type { LayItem } from '../formats/lay';
+import type { FeFont } from './font';
+import { H, W, type DrawState, type Hit } from './screen';
+
+export interface Painter {
+  draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
+}
+
+interface ListState {
+  title: string;
+  labels: string[];
+  swatches?: string[];
+  index: number;
+  scroll: number;
+  pick(i: number): void;
+}
+
+/** Висота рядка списку: 16 — як у меню на ПК; на телефоні (грубий вказівник чи низький екран) — під палець. */
+const rowHeight = (): number =>
+  matchMedia('(pointer: coarse)').matches || innerHeight < 500 ? 24 : 16;
+const LIST = { x: 150, y: 60, w: 340, h: 352 };
+
+export class FeView {
+  readonly canvas: HTMLCanvasElement;
+  private g: CanvasRenderingContext2D;
+  private frame: HTMLCanvasElement;
+  private fg: CanvasRenderingContext2D;
+  private painter: Painter | null = null;
+  private hits: Hit[] = [];
+  private hover: LayItem | null = null;
+  private down: { hit: Hit; part: number } | null = null;
+  private list: ListState | null = null;
+  private listDrag: { y: number; scroll: number; moved: boolean } | null = null;
+  private raf = 0;
+  private t0 = performance.now();
+  /** Прямокутник сцени на екрані (CSS-пікселі). */
+  rect = { x: 0, y: 0, s: 1 };
+  /** Після малювання кадру (3D-машина). */
+  onFrame: ((time: number) => void) | null = null;
+  /** Escape / системне «назад». */
+  onBack: (() => void) | null = null;
+
+  constructor(
+    parent: HTMLElement,
+    private listFont: () => FeFont,
+  ) {
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'nfs5-fe';
+    Object.assign(this.canvas.style, {
+      position: 'fixed', inset: '0', width: '100vw', height: '100dvh', zIndex: '20', touchAction: 'none',
+      userSelect: 'none', webkitUserSelect: 'none', pointerEvents: 'auto',
+    } as Partial<CSSStyleDeclaration>);
+    parent.append(this.canvas);
+    this.g = this.canvas.getContext('2d')!;
+    this.frame = document.createElement('canvas');
+    this.frame.width = W;
+    this.frame.height = H;
+    this.fg = this.frame.getContext('2d')!;
+    this.canvas.addEventListener('pointerdown', this.onDown);
+    this.canvas.addEventListener('pointermove', this.onMove);
+    this.canvas.addEventListener('pointerup', this.onUp);
+    this.canvas.addEventListener('pointercancel', () => (this.down = null));
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('keydown', this.onKey);
+    const loop = () => {
+      this.raf = requestAnimationFrame(loop);
+      this.render();
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  setPainter(p: Painter): void {
+    this.painter = p;
+    this.hover = null;
+    this.down = null;
+    this.list = null;
+  }
+
+  /** Відкрити список варіантів. */
+  openList(title: string, labels: string[], index: number, pick: (i: number) => void, swatches?: string[]): void {
+    const visible = Math.floor((LIST.h - 24) / rowHeight());
+    this.list = { title, labels, swatches, index, scroll: Math.max(0, Math.min(index - (visible >> 1), labels.length - visible)), pick };
+  }
+
+  destroy(): void {
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('keydown', this.onKey);
+    this.canvas.remove();
+  }
+
+  private resize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const cw = this.canvas.clientWidth;
+    const ch = this.canvas.clientHeight;
+    if (this.canvas.width !== Math.round(cw * dpr) || this.canvas.height !== Math.round(ch * dpr)) {
+      this.canvas.width = Math.round(cw * dpr);
+      this.canvas.height = Math.round(ch * dpr);
+    }
+    const s = Math.min(cw / W, ch / H);
+    this.rect = { x: (cw - W * s) / 2, y: (ch - H * s) / 2, s };
+  }
+
+  private render(): void {
+    this.resize();
+    const time = (performance.now() - this.t0) / 1000;
+    const fg = this.fg;
+    fg.clearRect(0, 0, W, H);
+    if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null });
+    if (this.list) this.drawList(fg);
+    const g = this.g;
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const { x, y, s } = this.rect;
+    // Підкладка 3D (машина) прозора в кадрі: чорне поле лише поза сценою.
+    g.clearRect(Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
+    g.imageSmoothingEnabled = s * dpr < 1.5 || Math.abs(s * dpr - Math.round(s * dpr)) > 0.01;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(this.frame, Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
+    this.onFrame?.(time);
+  }
+
+  private toLogical(e: PointerEvent | WheelEvent): [number, number] {
+    const r = this.canvas.getBoundingClientRect();
+    return [(e.clientX - r.left - this.rect.x) / this.rect.s, (e.clientY - r.top - this.rect.y) / this.rect.s];
+  }
+
+  /** Найближча зона: точне влучання, інакше в межах допуску (на телефоні кнопки дрібні). */
+  private hitAt(x: number, y: number, touch: boolean): { hit: Hit; part: number } | null {
+    const slack = touch ? 10 : 2;
+    let best: Hit | null = null;
+    let bestD = Infinity;
+    for (const h of this.hits) {
+      const dx = x < h.x ? h.x - x : x > h.x + h.w ? x - h.x - h.w : 0;
+      const dy = y < h.y ? h.y - y : y > h.y + h.h ? y - h.y - h.h : 0;
+      const d = Math.hypot(dx, dy);
+      if (d <= slack && d < bestD) {
+        best = h;
+        bestD = d;
+      }
+    }
+    if (!best) return null;
+    const edge = Math.min(22, best.w / 4);
+    const part = best.item.id.endsWith('ComboBoxSlider') || best.item.id.endsWith('ColorBox')
+      ? x < best.x + edge ? -1 : x > best.x + best.w - edge ? 1 : 0
+      : 0;
+    return { hit: best, part };
+  }
+
+  private onDown = (e: PointerEvent): void => {
+    e.preventDefault();
+    const [x, y] = this.toLogical(e);
+    if (this.list) {
+      this.listDrag = { y, scroll: this.list.scroll, moved: false };
+      this.canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    const h = this.hitAt(x, y, e.pointerType !== 'mouse');
+    this.down = h;
+    this.hover = h?.hit.item ?? null;
+  };
+
+  private onMove = (e: PointerEvent): void => {
+    const [x, y] = this.toLogical(e);
+    if (this.list && this.listDrag) {
+      const dy = y - this.listDrag.y;
+      if (Math.abs(dy) > 4) this.listDrag.moved = true;
+      this.list.scroll = this.clampScroll(this.listDrag.scroll - dy / rowHeight());
+      return;
+    }
+    if (e.pointerType === 'mouse' && !this.list) this.hover = this.hitAt(x, y, false)?.hit.item ?? null;
+  };
+
+  private onUp = (e: PointerEvent): void => {
+    const [x, y] = this.toLogical(e);
+    if (this.list) {
+      const drag = this.listDrag;
+      this.listDrag = null;
+      if (drag?.moved) return;
+      this.listTap(x, y);
+      return;
+    }
+    const d = this.down;
+    this.down = null;
+    if (!d) return;
+    const h = this.hitAt(x, y, e.pointerType !== 'mouse');
+    if (h && h.hit.item === d.hit.item) h.hit.run(d.part);
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.list) return;
+    e.preventDefault();
+    this.list.scroll = this.clampScroll(this.list.scroll + Math.sign(e.deltaY) * 3);
+  };
+
+  private onKey = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' && e.key !== 'Backspace') return;
+    if (this.list) this.list = null;
+    else this.onBack?.();
+  };
+
+  private visibleRows(): number {
+    return Math.floor((LIST.h - 24) / rowHeight());
+  }
+
+  private clampScroll(s: number): number {
+    if (!this.list) return 0;
+    return Math.max(0, Math.min(s, Math.max(0, this.list.labels.length - this.visibleRows())));
+  }
+
+  private listTap(x: number, y: number): void {
+    const l = this.list!;
+    if (x < LIST.x || x > LIST.x + LIST.w || y < LIST.y || y > LIST.y + LIST.h) {
+      this.list = null;
+      return;
+    }
+    const row = Math.floor((y - LIST.y - 22) / rowHeight() + l.scroll);
+    if (y > LIST.y + 22 && row >= 0 && row < l.labels.length) {
+      this.list = null;
+      l.pick(row);
+    }
+  }
+
+  private drawList(g: CanvasRenderingContext2D): void {
+    const l = this.list!;
+    const f = this.listFont();
+    g.fillStyle = 'rgba(0,0,0,0.6)';
+    g.fillRect(0, 0, W, H);
+    const grad = g.createLinearGradient(0, LIST.y, 0, LIST.y + LIST.h);
+    grad.addColorStop(0, 'rgba(40,40,44,0.96)');
+    grad.addColorStop(1, 'rgba(12,12,14,0.96)');
+    g.fillStyle = grad;
+    g.fillRect(LIST.x, LIST.y, LIST.w, LIST.h);
+    g.strokeStyle = 'rgba(255,255,255,0.35)';
+    g.strokeRect(LIST.x + 0.5, LIST.y + 0.5, LIST.w - 1, LIST.h - 1);
+    f.draw(g, l.title, LIST.x + 8, LIST.y + 4, '#bc0000');
+    g.fillStyle = 'rgba(188,0,0,0.9)';
+    g.fillRect(LIST.x + 4, LIST.y + 20, LIST.w - 8, 1);
+    g.save();
+    g.beginPath();
+    g.rect(LIST.x, LIST.y + 22, LIST.w, LIST.h - 24);
+    g.clip();
+    const first = Math.floor(l.scroll);
+    const rows = this.visibleRows() + 1;
+    for (let k = first; k < Math.min(l.labels.length, first + rows); k++) {
+      const ry = LIST.y + 22 + (k - l.scroll) * rowHeight();
+      if (k === l.index) {
+        g.fillStyle = 'rgba(255,187,0,0.18)';
+        g.fillRect(LIST.x + 2, ry, LIST.w - 4, rowHeight());
+      }
+      let tx = LIST.x + 10;
+      const sw = l.swatches?.[k];
+      if (sw) {
+        g.fillStyle = sw;
+        g.fillRect(tx, ry + 3, 24, rowHeight() - 6);
+        tx += 30;
+      }
+      f.draw(g, l.labels[k], tx, ry + Math.round((rowHeight() - f.height) / 2), k === l.index ? '#ffbb00' : '#ffffff');
+    }
+    g.restore();
+    // Смуга прокручування.
+    const vis = this.visibleRows();
+    if (l.labels.length > vis) {
+      const th = Math.max(16, ((LIST.h - 24) * vis) / l.labels.length);
+      const ty = LIST.y + 22 + ((LIST.h - 24 - th) * l.scroll) / (l.labels.length - vis);
+      g.fillStyle = 'rgba(255,255,255,0.35)';
+      g.fillRect(LIST.x + LIST.w - 5, ty, 3, th);
+    }
+  }
+}

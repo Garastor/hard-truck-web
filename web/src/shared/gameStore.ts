@@ -46,14 +46,17 @@ export interface FileSet<G extends string = string> {
   extras?: string[];
 }
 
-/** Зіставлення за останніми сегментами шляху (без урахування регістру): «ENV/aa.b3d» чи «LOAD.RES». */
+/**
+ * Зіставлення за останніми сегментами шляху (без урахування регістру): «ENV/aa.b3d», «LOAD.RES» чи
+ * «FEData/Art/porsche.fsh» — порівнюється стільки останніх сегментів, скільки їх у зразку.
+ */
 export function matchRequired(required: string[], path: string): string | null {
-  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean);
-  const last = parts[parts.length - 1]?.toUpperCase();
-  const parent = parts[parts.length - 2]?.toUpperCase();
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean).map((p) => p.toUpperCase());
   for (const req of required) {
-    const [a, b] = req.split('/');
-    if (b === undefined ? last === a.toUpperCase() : last === b.toUpperCase() && parent === a.toUpperCase()) return req;
+    const rp = req.split('/');
+    if (rp.length > parts.length) continue;
+    const off = parts.length - rp.length;
+    if (rp.every((s, i) => parts[off + i] === s.toUpperCase())) return req;
   }
   return null;
 }

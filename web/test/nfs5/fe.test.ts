@@ -1,0 +1,118 @@
+/**
+ * Golden-тести форматів меню NFS5 (FEData: FSH меню, шрифти .ffn, макети .lay, рядки .loc, бази nfs5.car/.trk) на
+ * файлах гри (test/gameDirs.ts — NFS5_DIR). Без гри — пропускаються.
+ */
+import { describe, expect, it } from 'vitest';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseFsh } from '@nfs5/formats/fsh';
+import { parseFfn } from '@nfs5/formats/ffn';
+import { layNum, layPair, parseLay } from '@nfs5/formats/lay';
+import { parseLoc } from '@nfs5/formats/loc';
+import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
+import { parseTrackDb } from '@nfs5/formats/trackDb';
+import { NFS5_CARS, NFS5_TRACKS } from '@nfs5/files';
+import { NFS5_DIR } from '../gameDirs';
+
+const GAME = NFS5_DIR;
+const has = existsSync(join(GAME, 'FEData'));
+const read = (p: string) => new Uint8Array(readFileSync(join(GAME, p)));
+
+function files(dir: string, ext: RegExp): string[] {
+  return readdirSync(join(GAME, dir)).flatMap((n) => {
+    const p = `${dir}/${n}`;
+    return statSync(join(GAME, p)).isDirectory() ? files(p, ext) : ext.test(n) ? [p] : [];
+  });
+}
+
+describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
+  it('FSH: усі картинки меню (стиснені 0xF8/0xFB/0xED, палітра 0x29) читаються', () => {
+    const list = files('FEData', /\.fsh$/i);
+    expect(list.length).toBeGreaterThan(200);
+    let images = 0;
+    for (const p of list) {
+      const fsh = parseFsh(read(p));
+      for (const im of fsh.images) expect(im.rgba.length).toBe(im.width * im.height * 4);
+      images += fsh.images.length;
+    }
+    expect(images).toBe(4380);
+    // Фон ери: 20 шматків 128×128/96 складаються в 640×480.
+    const m1 = parseFsh(read('FEData/Art/M1.fsh'));
+    expect(m1.images.length).toBe(20);
+    expect(Math.max(...m1.images.map((i) => i.x + i.width))).toBe(640);
+    expect(Math.max(...m1.images.map((i) => i.y + i.height))).toBe(480);
+    // Палітра 565: перший шматок не порожній і непрозорий.
+    const drv = parseFsh(read('FEData/Art/ALLdrivr.fsh')).images[0];
+    expect(drv.rgba[3]).toBe(255);
+  });
+
+  it('FFN: усі шрифти — символи в межах атласу, кирилиця cp1251', () => {
+    const list = files('FEData/Art', /\.ffn$/i);
+    expect(list.length).toBe(12);
+    for (const p of list) {
+      const f = parseFfn(read(p));
+      expect(f.glyphs.get(0x41)).toBeTruthy(); // A
+      expect(f.glyphs.get(0xc0)).toBeTruthy(); // А (cp1251)
+      expect(f.width).toBe(240);
+      expect(f.lineHeight).toBeGreaterThan(4);
+    }
+    const u17 = parseFfn(read('FEData/Art/Univers17b.ffn'));
+    expect(u17.version).toBe(100);
+    expect(u17.glyphs.size).toBe(159);
+    expect(u17.glyphs.get(0x21)).toMatchObject({ w: 4, h: 15, x: 110, y: 90, advance: 7, dx: 2, dy: 2 });
+  });
+
+  it('LAY: усі макети розбираються; головне меню — 8 кнопок над овалом', () => {
+    const list = files('FEData/Layouts', /\.lay$/i);
+    expect(list.length).toBe(98);
+    for (const p of list) {
+      const lay = parseLay(read(p));
+      expect(lay.screen.id).toBe('REAL.BLACK_640x480');
+    }
+    const main = parseLay(read('FEData/Layouts/GameSetup.lay'));
+    expect(main.screen.props.get('screen')).toBe('ID_MOVIEOVAL');
+    const buttons = main.items.filter((i) => i.id === 'NFS5.GOTOBUTTON');
+    expect(buttons.length).toBe(8);
+    expect(buttons.map((b) => layNum(b, 'stringID')).sort()).toEqual(
+      [12402, 12403, 12404, 12405, 12406, 12407, 12409, 12413],
+    );
+    expect(layPair(buttons.find((b) => b.props.get('destination') === 'singleplayer')!, 'pos')).toEqual([152, 47]);
+  });
+
+  it('LOC: 7 мов, рядки меню', () => {
+    const loc = parseLoc(read('FEData/Locale/festrings.loc'));
+    expect(loc.languages).toBe(7);
+    expect(loc.ids().length).toBe(2845); // 2846 записів, один номер повторюється
+    expect(loc.get(12400)).toBe('main menu');
+    expect(loc.get(12402, 2)).toBe('Einzelspieler');
+    expect(loc.get(303)).toBe("Côte d'Azur");
+    expect(loc.get(999999)).toBeNull();
+  });
+
+  it('nfs5.car: 109 машин; модель, стиль кузова й рік', () => {
+    const cars = parseCarDb(read('FEData/Data/nfs5.car'));
+    expect(cars.length).toBe(109);
+    expect(cars[0]).toMatchObject({
+      id: 76, name: "'50 356 1100 Cabriolet", crp: '356_1', body: 'Cabrio', open: true, style: 1, year: 1950,
+      price: 11000, showcase: '356-14',
+    });
+    const players = playerCars(cars);
+    expect(players.length).toBe(84);
+    const models = new Set(NFS5_CARS.map((c) => c.toLowerCase()));
+    for (const c of players) expect(models.has(c.crp.toLowerCase()), c.crp).toBe(true);
+    // Стиль — номер секції [styleN] у .tpg мінус 1 (356 A 1600 Super Coupé → style10 «16SuperCoupe»).
+    expect(cars.find((c) => c.name === "'56 356 A 1600 Super Coupé")?.style).toBe(9);
+  });
+
+  it('nfs5.trk: 15 трас, файли й картинки на місці', () => {
+    const tracks = parseTrackDb(read('FEData/Data/nfs5.trk'));
+    expect(tracks.length).toBe(15);
+    expect(new Set(tracks.map((t) => t.file))).toEqual(new Set(NFS5_TRACKS));
+    const art = new Set(readdirSync(join(GAME, 'FEData/TrackArt')).map((n) => n.toLowerCase()));
+    for (const t of tracks) {
+      expect(art.has(`${t.art.toLowerCase()}.fsh`), t.art).toBe(true);
+      expect(art.has(`${t.artSmall.toLowerCase()}.fsh`), t.artSmall).toBe(true);
+    }
+    expect(tracks.find((t) => t.file === 'alps')?.nameId).toBe(305);
+  });
+});

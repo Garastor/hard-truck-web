@@ -1,0 +1,111 @@
+/**
+ * 3D-машина в полі `NFS5.3DCAR` макета (швидкі перегони): модель з `CarModel/<crp>.crp` у стилі кузова з
+ * `nfs5.car`, повільно обертається. Малюється спільним рендерером гри в прямокутнику поля (ножиці WebGL), меню над
+ * нею прозоре в цьому місці. Збирання моделі — `render/crpScene.ts` (сесія «Вигляд»), тут лише сцена й камера.
+ * У оригіналі машина стоїть у 3D-гаражі (`room=ID_GARAGE`, `FEData/Models/garage.crp`) — *ще не відтворено*.
+ */
+import * as THREE from 'three';
+import type { FileSource } from '@shared/source';
+import { NFS5_CAR_SHARED } from '../files';
+import { parseCrp } from '../formats/crp';
+import { parseFsh, type Fsh } from '../formats/fsh';
+import { parseTpg } from '../formats/tpg';
+import { buildCar } from '../render/crpScene';
+
+export class Car3d {
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(30, 2, 0.1, 100);
+  private holder = new THREE.Group();
+  private current: THREE.Group | null = null;
+  private shared: Promise<Map<string, Fsh>> | null = null;
+  private wanted = '';
+  /** Прямокутник поля в CSS-пікселях (null — сховано). */
+  rect: { x: number; y: number; w: number; h: number } | null = null;
+
+  constructor(
+    private renderer: THREE.WebGLRenderer,
+    private source: FileSource,
+  ) {
+    this.scene.add(this.holder);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    sun.position.set(3, 5, 4);
+    this.scene.add(sun);
+    const back = new THREE.DirectionalLight(0xb0c0ff, 0.6);
+    back.position.set(-4, 2, -3);
+    this.scene.add(back);
+  }
+
+  /** Показати машину (crp — модель, style — номер стилю з 0). Повторний виклик з тим самим — нічого. */
+  async show(crp: string, style: number): Promise<void> {
+    const key = `${crp}#${style}`;
+    if (key === this.wanted) return;
+    this.wanted = key;
+    this.shared ??= Promise.all(
+      NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await this.source.read(`CarModel/${f}`))] as const),
+    ).then((e) => new Map(e));
+    const [raw, tpgRaw, shared] = await Promise.all([
+      this.source.read(`CarModel/${crp}.crp`),
+      this.source.read(`CarModel/${crp}.tpg`),
+      this.shared,
+    ]);
+    if (key !== this.wanted) return;
+    const tpg = parseTpg(tpgRaw);
+    const car = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared).group;
+    const box = new THREE.Box3().setFromObject(car);
+    const c = box.getCenter(new THREE.Vector3());
+    car.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));
+    if (this.current) {
+      this.holder.remove(this.current);
+      dispose(this.current);
+    }
+    this.current = car;
+    this.holder.add(car);
+    const size = box.getSize(new THREE.Vector3());
+    const r = Math.max(size.x, size.z) * 0.62;
+    this.camera.position.set(0, size.y * 0.9 + r * 0.2, r * 1.75);
+    this.camera.lookAt(0, size.y * 0.35, 0);
+  }
+
+  hide(): void {
+    this.rect = null;
+  }
+
+  render(time: number): void {
+    const r = this.rect;
+    const gl = this.renderer;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const size = gl.getSize(new THREE.Vector2());
+    if (size.x !== w || size.y !== h) gl.setSize(w, h, false);
+    gl.setScissorTest(false);
+    gl.setClearColor(0x000000, 1);
+    gl.clear();
+    if (!r || !this.current) return;
+    this.holder.rotation.y = time * 0.35;
+    this.camera.aspect = r.w / r.h;
+    this.camera.updateProjectionMatrix();
+    const y = h - r.y - r.h;
+    gl.setViewport(r.x, y, r.w, r.h);
+    gl.setScissor(r.x, y, r.w, r.h);
+    gl.setScissorTest(true);
+    gl.render(this.scene, this.camera);
+    gl.setScissorTest(false);
+    gl.setViewport(0, 0, w, h);
+  }
+
+  destroy(): void {
+    if (this.current) dispose(this.current);
+    this.current = null;
+    this.renderer.setScissorTest(false);
+  }
+}
+
+function dispose(o: THREE.Object3D): void {
+  o.traverse((n) => {
+    if (n instanceof THREE.Mesh) {
+      n.geometry.dispose();
+      for (const m of Array.isArray(n.material) ? n.material : [n.material]) m.dispose();
+    }
+  });
+}
