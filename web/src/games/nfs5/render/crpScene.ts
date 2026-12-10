@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
+import { paintPixels, type CarPaint } from './carPaint';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
 export function fshTexture(im: FshImage): THREE.DataTexture {
@@ -189,11 +190,53 @@ export function buildTrack(crp: Crp, fsh: Fsh): TrackScene {
   return { group, road, triangles, update };
 }
 
+/** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */
+export interface CarLook {
+  /** Машина в меню оригіналу (`frontend=1` у секціях `.tpg`); у грі — false. */
+  frontend?: boolean;
+  /** Тест-драйв (`testdrive=1`). */
+  testdrive?: boolean;
+  /** Перегони — показувати номер (`racedecal=1`). */
+  race?: boolean;
+  /** Вибраний варіант для «слотів» `textureN=<слот>` секцій `.tpg` (13 — диски коліс…); без запису — 0. */
+  options?: Map<number, number>;
+  /** Фарба: секція `.clr` (render/carPaint.ts). */
+  paint?: CarPaint | null;
+}
+
 /**
- * Сторінки текстур машини: шматки вбудованих FSH (чи спільних — `global` у `.tpg`, за іменем файлу) на своїх місцях,
- * дзеркальні сторінки — віддзеркалені копії.
+ * Чи малювати зображення `name` файлу `file` (з 0) на сторінці. Секція `.tpg` `[file<N>.<ім'я>]` описує умови:
+ * `frontend`/`testdrive` — лише в меню чи тест-драйві (0 — лише поза ними), `racedecal=1` — лише в перегонах,
+ * `geometryK`+`typeK` — деталь цього стилю (купе: дах `top`, кабріолет: `top1`), `textureK`+`typeK` — варіант
+ * «слота» (13 — диски коліс `whg`…`whg4`). Зображення без секції — завжди. Кілька зображень на тому самому місці
+ * сторінки (дах купе й кабріолета) розводять саме ці умови — інакше останнє перекривало попереднє.
  */
-export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>): (THREE.Texture | null)[] {
+export function imageShown(tpg: Tpg, file: number, name: string, style: TpgStyle | null, look: CarLook = {}): boolean {
+  const sec = tpg.ini.get(`file${file + 1}.${name.trim().toLowerCase()}`);
+  if (!sec) return true;
+  const flag = (k: string) => (sec.has(k) ? Number(sec.get(k)) : null);
+  const fe = flag('frontend');
+  if (fe !== null && fe !== (look.frontend ? 1 : 0)) return false;
+  const td = flag('testdrive');
+  if (td !== null && td !== (look.testdrive ? 1 : 0)) return false;
+  if (flag('racedecal') === 1 && !look.race) return false;
+  const count = flag('count') ?? 0;
+  if (!count) return true;
+  for (let j = 1; j <= count; j++) {
+    const type = flag(`type${j}`) ?? 0;
+    const geometry = flag(`geometry${j}`);
+    const slot = flag(`texture${j}`);
+    if (geometry !== null && (style?.types.get(geometry) ?? 0) === type) return true;
+    if (slot !== null && (look.options?.get(slot) ?? 0) === type) return true;
+  }
+  return false;
+}
+
+/**
+ * Сторінки текстур машини: шматки вбудованих FSH (чи спільних — `global` у `.tpg`, за іменем файлу) на своїх місцях
+ * (лише зображення, які показує `imageShown`), пофарбовані за `look.paint`; дзеркальні сторінки — віддзеркалені копії.
+ */
+export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null = null, look: CarLook = {}): (THREE.Texture | null)[] {
   const canvases = tpg.pages.map((p) => {
     const c = document.createElement('canvas');
     c.width = p.width;
@@ -207,8 +250,13 @@ export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>): (THREE.T
     const page = canvases[f.page];
     if (!fsh || !page) return;
     const g = page.getContext('2d')!;
+    // Фарбуємо лише зовнішні текстури кузова (exterior.fsh); салон має свої рівні альфи (50, 205) — гіпотеза: не фарба.
+    const paintable = f.name.toLowerCase() === 'exterior.fsh' && look.paint ? look.paint : null;
     for (const im of fsh.images) {
-      g.putImageData(new ImageData(new Uint8ClampedArray(im.rgba), im.width, im.height), im.x, im.y);
+      if (!imageShown(tpg, i, im.name, style, look)) continue;
+      const px = new Uint8ClampedArray(im.rgba);
+      if (paintable) paintPixels(px, paintable);
+      g.putImageData(new ImageData(px, im.width, im.height), im.x, im.y);
     }
     filled[f.page] = true;
   });
@@ -245,8 +293,8 @@ export interface CarScene {
 }
 
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
-export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>): CarScene {
-  const pages = carPages(crp, tpg, shared);
+export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>, look: CarLook = {}): CarScene {
+  const pages = carPages(crp, tpg, shared, style, look);
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
   const materialFor = (mi: number) => {
@@ -254,7 +302,17 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const tex = def ? pages[def.page] ?? null : null;
-      m = new THREE.MeshLambertMaterial({ map: tex, color: tex ? 0xffffff : 0x888888, alphaTest: 0.5, side: THREE.FrontSide });
+      // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
+      // напівпрозоре змішування.
+      const glass = def?.name === 'CarWindow';
+      m = new THREE.MeshLambertMaterial({
+        map: tex,
+        color: tex ? 0xffffff : 0x888888,
+        alphaTest: glass ? 0 : 0.03,
+        transparent: glass,
+        depthWrite: !glass,
+        side: THREE.FrontSide,
+      });
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       materials.set(mi, m);
     }

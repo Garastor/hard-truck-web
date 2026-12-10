@@ -27,7 +27,14 @@ export const NFS5_CAR_SHARED = ['Shadow.fsh', 'INTGLASS.FSH', 'Head.fsh', 'Suit.
  * Файли вигляду (небо, фарба `.clr`, розстановка об'єктів…) — список сесії «Вигляд» (гілка nfs5-look). Шляхи від
  * `GameData/`. Окремі списки — щоб паралельні гілки не правили ті самі рядки.
  */
-export const NFS5_LOOK_FILES: string[] = [];
+export const NFS5_LOOK_FILES: string[] = [
+  // Фарба (`.clr` є не в усіх машин: без нього — текстура як є).
+  ...[
+    '356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'cop356',
+    'cop930', 'cop930_german', 'cop993', 'cop993_german', 'eas3', 'eden2', 'f901', 'f996', 'fboxster', 'gt1', 'gt2',
+    'gt3', 'postship',
+  ].map((c) => `CarModel/${c}.clr`),
+];
 
 /** Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive). */
 export const NFS5_DRIVE_FILES: string[] = [];

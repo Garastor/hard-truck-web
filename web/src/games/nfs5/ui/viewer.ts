@@ -10,6 +10,7 @@ import { NFS5_CARS, NFS5_CAR_SHARED, NFS5_TRACKS } from '../files';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
+import { parseClr } from '../formats/clr';
 import { buildCar, buildTrack } from '../render/crpScene';
 import { useScreenColors } from '../render/screenColors';
 
@@ -143,7 +144,13 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         info.dataset.base = `${name}: трикутників ${t.triangles}, матеріалів ${t.group.children.length}`;
         lookRoad(Number(new URLSearchParams(location.search).get('at') ?? 0));
       } else {
-        const [crpRaw, tpgRaw] = await Promise.all([source.read(`CarModel/${name}.crp`), source.read(`CarModel/${name}.tpg`)]);
+        const [crpRaw, tpgRaw, clrRaw] = await Promise.all([
+          source.read(`CarModel/${name}.crp`),
+          source.read(`CarModel/${name}.tpg`),
+          source.read(`CarModel/${name}.clr`).catch(() => null),
+        ]);
+        const colors = clrRaw ? parseClr(clrRaw) : [];
+        const colorIndex = Math.min(Number(new URLSearchParams(location.search).get('color') ?? 1), colors.length) - 1;
         const crp = parseCrp(crpRaw);
         tpg = parseTpg(tpgRaw);
         const st = tpg.styles[styleIndex] ?? null;
@@ -154,7 +161,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         shared ??= new Map(
           await Promise.all(NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await source.read(`CarModel/${f}`))] as const)),
         );
-        const c = buildCar(crp, tpg, st, shared);
+        const c = buildCar(crp, tpg, st, shared, { paint: colors[colorIndex] ? { section: colors[colorIndex] } : null });
         setObject(c.group);
         animate = null;
         road = [];
@@ -169,7 +176,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         controls.target.copy(center);
         camera.position.copy(center).add(new THREE.Vector3(size * 0.6, size * 0.3, size * 0.7));
         controls.update();
-        info.dataset.base = `${name}: трикутників ${c.triangles}, деталей ${c.shown.length}`;
+        info.dataset.base = `${name}: трикутників ${c.triangles}, деталей ${c.shown.length}, фарба ${colorIndex + 1}/${colors.length}`;
         info.textContent = info.dataset.base;
       }
       history.replaceState(null, '', url);
