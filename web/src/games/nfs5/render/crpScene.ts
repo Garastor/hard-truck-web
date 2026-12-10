@@ -102,7 +102,9 @@ export function buildTrack(crp: Crp, fsh: Fsh): TrackScene {
     const matrix = tr ? new THREE.Matrix4().fromArray(tr) : null;
     const code = trackCode(a);
     const placed = !!matrix && new THREE.Vector3().setFromMatrixPosition(matrix).length() > 1;
-    if (code && code !== 'ST' && code !== 'BU' && !placed) continue;
+    // Шаблони в нулі (бібліотека «смекаблів» подій: конуси, ящики, люди, машини — розставляють їх `*_st*.scn`) не
+    // показуємо; статті без `tr` (ліхтарі `PI` Монако, гелікоптер) — уже у світових координатах.
+    if (code && code !== 'ST' && code !== 'BU' && matrix && !placed) continue;
     const meshes = articleMeshes(crp, a, 0);
     for (const m of meshes) {
       if (matrix) bake(m, matrix);
