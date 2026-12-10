@@ -10,7 +10,7 @@
  * - 0x1B4 кузов (11 Б: `Coupé`, `Cabrio`, `Targa`…), 0x1BF u8 — відкритий верх (1 — кабріолет, родстер);
  * - 0x1C0 u8 — **стиль кузова** в `.tpg` (з 0: `[style N+1]`) — перевірено на 356 A/B, 901, 964, 993;
  * - 0x1C2 двигун (`1100`, `3.6 L`);
- * - 0x1F6 u16 (*невідомо*, 0–27), 0x1F8 u32 рік;
+ * - 0x1F6 u16 — логотип: шматки 2k і 2k+1 у файлі логотипа (ліва й права половини напису), 0x1F8 u32 рік;
  * - 0x204 u32 група: 0/1 — серійні, 2 — гоночні (GT2, GT3), 3 — копії «Factory Driver» (`F901`…) (*гіпотеза*);
  * - 0x208 u32 ціна в доларах; 0x20C f32 (100,0; *невідомо*).
  * Трафік (`Eden 1 Traffic`, `EAS1`…) і міліція (`Cop …`) — у тій самій базі, без року в назві.
@@ -28,6 +28,8 @@ export interface CarRecord {
   showcase: string;
   family: string;
   logo: string;
+  /** Номер логотипа у файлі `logo` (картинки 2k і 2k+1). */
+  logoIndex: number;
   sound: string;
   body: string;
   open: boolean;
@@ -62,6 +64,7 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
       showcase: str(d, o + 0xe3, 50),
       family: str(d, o + 0x115, 50),
       logo: str(d, o + 0x147, 50),
+      logoIndex: v.getUint16(o + 0x1f6, true),
       sound: str(d, o + 0x179, 50),
       body: str(d, o + 0x1b4, 11),
       open: d[o + 0x1bf] === 1,

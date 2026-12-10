@@ -1,16 +1,441 @@
 /**
- * Оригінальні меню NFS5 з FEData (Docs/nfs5/plan.md, етап 4). Власник — сесія «Меню оригіналу» (гілка nfs5-fe).
- * Контракт: показати меню; коли гравець обрав заїзд — `start(opts)` (app.ts переходить у їзду), «Вихід» — `exit`.
- * Поки — заготовка: просте меню.
+ * Оригінальні меню NFS5 з FEData (Docs/nfs5/plan.md, етап 4; власник — сесія «Меню оригіналу», гілка nfs5-fe).
+ * Екрани — макети `FEData/Layouts/*.lay` (fe/screen.ts малює їх у 640×480), тексти — українською (fe/strings.ts),
+ * машини й траси — `nfs5.car`/`nfs5.trk`. Коли гравець обрав заїзд — `start(opts)` (app.ts переходить у їзду).
+ *
+ * Перехід екранів: головне меню (`GameSetup`) → одиночна гра (`singleplayer`) → швидкі перегони (`QuickRace`) →
+ * траса (`locationQK`), налаштування машини (`settings`). «Вільна їзда» — власна кнопка на екрані одиночної гри
+ * (швидкі перегони без суперників). Кар'єра, Factory Driver, мережа, хроніка — «скоро».
+ * Останній вибір — localStorage `nfs5.fe.v1`. Налагодження: `&screen=quick|single|location|settings`.
  */
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import type { DriveOptions } from '../drive';
+import { NFS5_CARS } from '../files';
+import { parseIni, type Ini } from '../formats/ini';
+import { playerCars, type CarRecord } from '../formats/carDb';
+import { layNum, type LayItem, type Layout } from '../formats/lay';
+import type { TrackRecord } from '../formats/trackDb';
+import { FeAssets, type FeShapes } from './assets';
+import { Car3d } from './car3d';
+import { FONT_BUTTON, ScreenPainter, prepare, type Bindings, type Choice } from './screen';
+import { FeStrings, OWN } from './strings';
+import { FeView } from './view';
+
+const KEY = 'nfs5.fe.v1';
+
+interface Saved {
+  car: number;
+  color: number;
+  track: string;
+  reverse: boolean;
+  traffic: number;
+  opponents: number;
+  opponentCar: number;
+  difficulty: number;
+  transmission: number;
+  abs: number;
+  traction: number;
+  roof: number;
+  damage: number;
+}
+
+const DEFAULT: Saved = {
+  car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
+  transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
+};
+
+function load(): Saved {
+  try {
+    return { ...DEFAULT, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+  } catch {
+    return { ...DEFAULT };
+  }
+}
+
+function save(s: Saved): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* приватний режим */
+  }
+}
+
+/** Кольори фарби з `.clr`: секції `[sectionN]`, колір 1 — основний, 2 — смуги (`stripepackage`). */
+interface Paint {
+  main: string;
+  stripe: string;
+}
+
+function paints(ini: Ini): Paint[] {
+  const out: Paint[] = [];
+  for (let i = 1; ini.has(`section${i}`); i++) {
+    const s = ini.get(`section${i}`)!;
+    const rgb = (k: number) => `rgb(${s.get(`color${k}.r`) ?? 128},${s.get(`color${k}.g`) ?? 128},${s.get(`color${k}.b`) ?? 128})`;
+    out.push({ main: rgb(1), stripe: rgb(2) });
+  }
+  return out;
+}
+
+/** Ера машини для картинки в овалі (`C`, `G`, `E`, `M` + 1/2 — фони FEData/Art; межі років — *гіпотеза*). */
+function eraLetter(year: number): string {
+  return year < 1965 ? 'C' : year < 1978 ? 'G' : year < 1994 ? 'E' : 'M';
+}
 
 export async function runFrontEnd(
   ctx: GameContext,
   source: FileSource,
-  _start: (opts: Omit<DriveOptions, 'onExit'>) => void,
+  start: (opts: Omit<DriveOptions, 'onExit'>) => void,
 ): Promise<void> {
-  return (await import('../ui/menu')).runMenu(ctx, source);
+  ctx.setStatus('Завантаження меню…');
+  const assets = new FeAssets(source);
+  await assets.init();
+  const strings = new FeStrings(assets.loc);
+  const listFont = await assets.font(FONT_BUTTON);
+  const view = new FeView(ctx.overlay, () => listFont);
+  const car3d = new Car3d(ctx.renderer, source);
+  ctx.setStatus(null);
+
+  const s = load();
+  const models = new Set<string>(NFS5_CARS.map((c) => c.toLowerCase()));
+  const cars: CarRecord[] = playerCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
+  const tracks: TrackRecord[] = assets.tracks.filter((t) => t.file !== 'skidpad');
+  const carIndex = () => Math.max(0, cars.findIndex((c) => c.id === s.car));
+  const car = () => cars[carIndex()];
+  const trackIndex = () => Math.max(0, tracks.findIndex((t) => t.file === s.track));
+  const trackName = (t: TrackRecord) => strings.get(t.nameId);
+  const carLabel = (c: CarRecord) => c.name;
+
+  const clrCache = new Map<string, Promise<Paint[]>>();
+  const carPaints = (crp: string) => {
+    let p = clrCache.get(crp.toLowerCase());
+    if (!p) {
+      p = source.read(`CarModel/${crp}.clr`).then((d) => paints(parseIni(d))).catch(() => []);
+      clrCache.set(crp.toLowerCase(), p);
+    }
+    return p;
+  };
+  let currentPaints: Paint[] = [];
+  const refreshPaints = async () => {
+    currentPaints = await carPaints(car().crp);
+    if (s.color >= currentPaints.length) s.color = 0;
+  };
+  await refreshPaints();
+
+  // Фон овалу (замість відео `demoloop`): картинка ери вибраної машини, варіант 1 чи 2.
+  const variant = 1 + Math.floor(Math.random() * 2);
+  const eraShapes = new Map<string, Promise<FeShapes>>();
+  let eraReady: { letter: string; shapes: FeShapes } | null = null;
+  const loadEra = (letter: string) => {
+    if (!eraShapes.has(letter)) eraShapes.set(letter, assets.shapes(`${letter}${variant}.fsh`));
+    void eraShapes.get(letter)!.then((sh) => {
+      if (eraLetter(car().year) === letter) eraReady = { letter, shapes: sh };
+    });
+  };
+  loadEra(eraLetter(car().year));
+
+  // Логотипи машин і карти трас — підвантажуються на льоту.
+  const logos = new Map<string, FeShapes | null>();
+  const getShapes = (name: string, dir = 'Art'): FeShapes | null => {
+    const key = `${dir}/${name}`.toLowerCase();
+    if (!logos.has(key)) {
+      logos.set(key, null);
+      void assets.shapes(name, dir).then((sh) => logos.set(key, sh)).catch(() => {});
+    }
+    return logos.get(key) ?? null;
+  };
+
+  /** Синтетична кнопка (власний пункт меню в стилі GOTOBUTTON). */
+  const ownButton = (name: string, x: number, y: number, w: number): LayItem => ({
+    index: 900, id: 'NFS5.GOTOBUTTON', name,
+    props: new Map([['pos', `${x},${y}`], ['width', String(w)], ['height', '18'], ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00']]),
+  });
+  const FREE = ownButton('ID_OWN_FREERIDE', 243, 230, 152);
+
+  const choice = (acc: string): Choice | null => {
+    const base = acc.replace(/\(.*\)$/, '');
+    switch (base) {
+      case 'zMergedList.Car':
+      case 'GenericCar.Car':
+        return { labels: cars.map(carLabel), index: carIndex() };
+      case 'GenericCar.Colour':
+        return {
+          labels: currentPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`),
+          index: s.color,
+          swatches: currentPaints.map((p) => p.main),
+        };
+      case 'Track1.Track':
+      case 'LoopedTrack.Track':
+        return { labels: tracks.map(trackName), index: trackIndex() };
+      case 'Track1.Direction':
+        return { labels: [OWN.forward, OWN.backward], index: s.reverse ? 1 : 0 };
+      case 'Track1.Traffic':
+        return { labels: [OWN.trafficOff, OWN.trafficOn], index: s.traffic };
+      case 'Game.NumOpponents':
+        return { labels: Array.from({ length: 8 }, (_, i) => (i ? String(i) : `0 — ${OWN.freeRide.replace('...', '')}`)), index: s.opponents };
+      case 'OpponentCar.Car':
+        return { labels: ['як у гравця', ...cars.map(carLabel)], index: s.opponentCar };
+      case 'Game.Difficutly':
+        return { labels: OWN.difficulty, index: s.difficulty };
+      case 'Car.Transmission':
+        return { labels: ['автомат', 'ручна'], index: s.transmission };
+      case 'Car.ABS':
+        return { labels: ['вимк.', 'увімк.'], index: s.abs };
+      case 'Car.Traction':
+        return { labels: ['вимк.', 'увімк.'], index: s.traction };
+      case 'Car.Roof':
+        return car().open ? { labels: ['опущений', 'піднятий'], index: s.roof } : { labels: ['—'], index: 0 };
+      case 'Game.Damage':
+        return { labels: ['вимк.', 'вигляд', 'повні'], index: s.damage };
+      default:
+        return null;
+    }
+  };
+
+  const select = (acc: string, i: number): void => {
+    const base = acc.replace(/\(.*\)$/, '');
+    switch (base) {
+      case 'zMergedList.Car':
+      case 'GenericCar.Car':
+        s.car = cars[i]?.id ?? s.car;
+        s.color = 0;
+        void refreshPaints();
+        loadEra(eraLetter(car().year));
+        break;
+      case 'GenericCar.Colour':
+        s.color = i;
+        break;
+      case 'Track1.Track':
+      case 'LoopedTrack.Track':
+        s.track = tracks[i]?.file ?? s.track;
+        break;
+      case 'Track1.Direction':
+        s.reverse = i === 1;
+        break;
+      case 'Track1.Traffic':
+        s.traffic = i;
+        break;
+      case 'Game.NumOpponents':
+        s.opponents = i;
+        break;
+      case 'OpponentCar.Car':
+        s.opponentCar = i;
+        break;
+      case 'Game.Difficutly':
+        s.difficulty = i;
+        break;
+      case 'Car.Transmission':
+        s.transmission = i;
+        break;
+      case 'Car.ABS':
+        s.abs = i;
+        break;
+      case 'Car.Traction':
+        s.traction = i;
+        break;
+      case 'Car.Roof':
+        s.roof = i;
+        break;
+      case 'Game.Damage':
+        s.damage = i;
+        break;
+    }
+    save(s);
+  };
+
+  const watch = (acc: string): string => {
+    if (/^(LoopedTrack|Track1)\.Track$/.test(acc)) return trackName(tracks[trackIndex()]);
+    if (/\(DIFFICULTY\)$/.test(acc)) return OWN.difficulty[s.difficulty] ?? '';
+    if (/\(RECORDTIME\)$/.test(acc)) return OWN.none;
+    return '';
+  };
+
+  // Екрани.
+  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings';
+  const LAYOUT: Record<ScreenName, string> = {
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings',
+  };
+  const stack: ScreenName[] = [];
+  let current: ScreenName = 'main';
+  let toast: { text: string; until: number } | null = null;
+  const soon = () => (toast = { text: OWN.soon, until: performance.now() + 1400 });
+
+  const SOON_CALLBACKS = new Set(['SETTYPECAREERMODE', 'SETTYPEFACTORYDRIVER', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
+    'SETTYPEKNOCKOUT', 'SETTYPEQUICKKNOCKOUT', 'CARCOMPARE.MERGEDCAR']);
+  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'garage', 'trackrecords', 'carcompare', 'protocol',
+    'selectname', 'knockout', 'quickknockout']);
+  const isSoon = (it: LayItem) =>
+    SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
+
+  const play = () => {
+    const c = car();
+    save(s);
+    const opts: Omit<DriveOptions, 'onExit'> = {
+      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
+      opponents: s.opponents,
+    };
+    view.destroy();
+    car3d.destroy();
+    start(opts);
+  };
+
+  const back = () => {
+    const prev = stack.pop();
+    if (prev) void show(prev, false);
+  };
+  view.onBack = back;
+
+  const press = (it: LayItem): void => {
+    if (it === FREE) {
+      s.opponents = 0;
+      save(s);
+      void show('quick');
+      return;
+    }
+    const cb = it.props.get('callback') ?? '';
+    const dest = it.props.get('destination') ?? '';
+    if (it.id === 'NFS5.ComboBoxSlider' || it.id === 'NFS5.ColorBox') {
+      const acc = it.props.get('accessor') ?? '';
+      const ch = choice(acc);
+      if (ch) view.openList(strings.get(layNum(it, 'stringID', 0)), ch.labels, ch.index, (i) => select(acc, i), ch.swatches);
+      return;
+    }
+    if (isSoon(it)) return void soon();
+    if (cb === 'GOBACK' || cb === 'GOBACKMINUSONE') return back();
+    if (cb === 'QUIT') {
+      if (ctx.exit) {
+        view.destroy();
+        car3d.destroy();
+        ctx.exit();
+      }
+      return;
+    }
+    if (cb === 'OPTIONS') return void soon();
+    if (cb === 'PLAYGAME') return play();
+    if (cb === 'SETTYPEQUICKRACE' && s.opponents === 0) {
+      s.opponents = 3;
+      save(s);
+    }
+    const target: Record<string, ScreenName> = {
+      singleplayer: 'single', quickrace: 'quick', location: 'location', locationQK: 'location', settings: 'settings',
+    };
+    const next = target[dest];
+    if (next) void show(next);
+  };
+
+  /** Що з нижньої панелі показувати: «назад» — не в головному меню, «старт» — де `canplaygame=1`. */
+  const bottomVisible = (layout: Layout, it: LayItem): boolean => {
+    switch (it.name) {
+      case 'ID_BACKBUTTON':
+        return current !== 'main';
+      case 'ID_PLAYGAMEBUTTON':
+        return layout.screen.props.get('canplaygame') === '1';
+      case 'ID_EXITBUTTON':
+        return current === 'main' && !!ctx.exit;
+      case 'ID_CASHBKGD':
+      case 'ID_ACCOUNTTHINGY':
+        return false;
+      default:
+        return true;
+    }
+  };
+
+  async function show(name: ScreenName, push = true): Promise<void> {
+    if (push && name !== current) stack.push(current);
+    current = name;
+    const layout = await assets.layout(LAYOUT[name]);
+    const prep = await prepare(assets, layout, ['bottombar']);
+    if (current !== name) return;
+    const bottom = prep.layouts[prep.layouts.length - 1];
+    if (name === 'single') layout.items.push(FREE);
+    if (name === 'location') getShapes(`${tracks[trackIndex()].art}.fsh`, 'TrackArt');
+    const bind: Bindings = {
+      choice,
+      select,
+      watch,
+      press,
+      enabled: (it) => !isSoon(it),
+      text: (it) => (it === FREE ? OWN.freeRide : null),
+      // «гараж...» (ID_MERGEDLISTCARSETUP) — у кар'єрі на місці кольору; у швидких перегонах — колір.
+      visible: (it) => (bottom.items.includes(it) ? bottomVisible(layout, it) : it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON'),
+      underlay: (g, it, x, y, w, h) => {
+        if (it.id === 'NFS5.3DCAR') return; // машину малює рендерер під прозорим меню
+        // Відео в овалі → картинка ери.
+        const era = eraReady?.shapes;
+        if (!era) return;
+        g.save();
+        g.beginPath();
+        g.ellipse(x + w / 2, y + h / 2, w / 2 + 4, h / 2 + 4, 0, 0, Math.PI * 2);
+        g.clip();
+        for (let k = 0; k < era.count; k++) {
+          const sh = era.get(k)!;
+          g.drawImage(sh.canvas, sh.image.x, sh.image.y);
+        }
+        g.restore();
+      },
+      overlay: (g) => {
+        if (name === 'quick') drawLogo(g, 330, 426, 100, 30);
+        if (name === 'location') drawTrackArt(g);
+        if (toast && performance.now() < toast.until) {
+          const f = listFont;
+          const tw = f.measure(toast.text);
+          g.fillStyle = 'rgba(0,0,0,0.75)';
+          g.fillRect(320 - tw / 2 - 10, 224, tw + 20, f.height + 8);
+          g.strokeStyle = '#ffbb00';
+          g.strokeRect(320 - tw / 2 - 9.5, 224.5, tw + 19, f.height + 7);
+          f.draw(g, toast.text, Math.round(320 - tw / 2), 228, '#ffbb00');
+        }
+      },
+    };
+    view.setPainter(new ScreenPainter(prep, strings, bind));
+    const car3dItem = layout.items.find((i) => i.id === 'NFS5.3DCAR');
+    if (car3dItem) void car3d.show(car().crp, car().style);
+    view.onFrame = (t) => {
+      if (car3dItem && current === name) {
+        const [x, y] = (car3dItem.props.get('pos') ?? '0,0').split(',').map(Number);
+        const [w, h] = (car3dItem.props.get('size') ?? '0,0').split(',').map(Number);
+        const r = view.rect;
+        car3d.rect = { x: r.x + x * r.s, y: r.y + y * r.s, w: w * r.s, h: h * r.s };
+        void car3d.show(car().crp, car().style);
+      } else car3d.hide();
+      car3d.render(t);
+    };
+  }
+
+  /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
+  const drawLogo = (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => {
+    const c = car();
+    const sh = getShapes(`${c.logo}.fsh`);
+    const k = c.logoIndex;
+    const a = sh?.get(k * 2);
+    const b = sh?.get(k * 2 + 1);
+    if (!a) return;
+    const tw = a.image.width + (b?.image.width ?? 0);
+    const th = Math.max(a.image.height, b?.image.height ?? 0);
+    const sc = Math.min(1, w / tw, h / th);
+    const ox = x + 4;
+    const oy = y + (h - th * sc) / 2;
+    g.drawImage(a.canvas, ox, oy, a.image.width * sc, a.image.height * sc);
+    if (b) g.drawImage(b.canvas, ox + a.image.width * sc, oy, b.image.width * sc, b.image.height * sc);
+  };
+
+  /** Карта траси (`TrackArt/<…>Sp.fsh`, шматок 0) у центрі екрана вибору траси (у оригіналі — 3D-кімната `ID_TRACK`). */
+  const drawTrackArt = (g: CanvasRenderingContext2D) => {
+    const t = tracks[trackIndex()];
+    const sh = getShapes(`${t.art}.fsh`, 'TrackArt');
+    const map = sh?.get(0);
+    if (!map) return;
+    const mw = 300;
+    const mh = (map.image.height * mw) / map.image.width;
+    const x = 320 - mw / 2;
+    const y = 160;
+    g.drawImage(map.canvas, x, y, mw, mh);
+    g.strokeStyle = 'rgba(255,255,255,0.35)';
+    g.strokeRect(x + 0.5, y + 0.5, mw - 1, mh - 1);
+  };
+
+  await show('main', false);
+  // Налагодження: `?mode=fe&screen=quick` — одразу на екран (назад веде в головне меню).
+  const first = new URLSearchParams(location.search).get('screen') as ScreenName | null;
+  if (first && first in LAYOUT && first !== 'main') await show(first);
 }

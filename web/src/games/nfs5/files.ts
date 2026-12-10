@@ -32,8 +32,27 @@ export const NFS5_LOOK_FILES: string[] = [];
 /** Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive). */
 export const NFS5_DRIVE_FILES: string[] = [];
 
-/** Файли меню (FEData…) — список сесії «Меню оригіналу»; шляхи від кореня гри відносно `GameData/`. */
-export const NFS5_MENU_FILES: string[] = [];
+/**
+ * Файли меню (FEData…) — список сесії «Меню оригіналу». Шляхи `FEData/…` (dev-сервер: `/game5/FEData/`), імена — як
+ * на диску (макети пишуть їх у довільному регістрі; fe/assets.ts шукає тут без урахування регістру). Плюс кольори
+ * фарби `CarModel/*.clr` (GameData) — для вибору кольору.
+ */
+export const NFS5_MENU_FILES: string[] = [
+  ...['CnstLyr.fsh', 'MovieOval.fsh', 'BackButton.fsh', 'racebutton.fsh', 'SpinARRW.fsh', 'Finallogos1.fsh',
+    'Finallogos2.fsh', 'loadscrn.fsh', 'FullOval.fsh', 'C1.fsh', 'C2.fsh', 'E1.fsh', 'E2.fsh', 'G1.fsh', 'G2.fsh',
+    'M1.fsh', 'M2.fsh', 'Univers10b.ffn', 'Univers11b.ffn', 'Univers14b.ffn', 'Univers17b.ffn', 'Univers20b.ffn',
+    'Univers24b.ffn', 'Univers45b.FFN', 'Univers7b.ffn', 'Univers8b.ffn', 'UniversC11b.ffn', 'UniversC11m.ffn',
+    'UniversC12b.ffn'].map((f) => `FEData/Art/${f}`),
+  ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
+    'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar'].map((f) => `FEData/Layouts/${f}.lay`),
+  'FEData/Locale/festrings.loc',
+  'FEData/Data/nfs5.car',
+  'FEData/Data/nfs5.trk',
+  ...['Monaco1Sp', 'Monaco2Sp', 'Monaco3Sp', 'Monaco4Sp', 'Monaco5Sp', 'alpsSp', 'autobahnSp', 'canySp', 'castleSp',
+    'coastalSp', 'farmSp', 'foothiSp', 'forestSp', 'industsp'].map((f) => `FEData/TrackArt/${f}.fsh`),
+  ...['356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'gt1',
+    'gt2', 'gt3'].map((c) => `CarModel/${c}.clr`),
+];
 
 export const NFS5_REQUIRED: string[] = [
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.crp`, `Track/${t}.fsh`]),
