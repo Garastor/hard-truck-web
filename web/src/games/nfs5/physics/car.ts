@@ -1,0 +1,635 @@
+/**
+ * Рух машини NFS5 за оригіналом (`Porsche.exe` `0x49f160` і довкола; re/notes/nfs5/drive.md): фіксований крок 1/32 с,
+ * без пружин — кожне колесо має «межу зчеплення» (частку ваги з перенесенням), шини дають бічну силу за кутом
+ * ковзання й поздовжню за запитом тяги/гальм, обидві обрізає коло тертя. Рискання — від різниці сил осей і боків.
+ * Вертикаль кінематична: машина лягає на площину під колесами, у повітрі — гравітація ×1,16. Тангаж і крен кузова —
+ * лише для вигляду. Усі «сили» тут — прискорення, м/с² (як в оригіналі).
+ *
+ * Система — сцена Three.js: y угору, перед машини +z локально, ліво +x; рискання ψ додатне — поворот уліво.
+ * Позиція `pos` — середина між центрами коліс. Власні рішення (там, де реверс не дав чисел) позначено `ГІПОТЕЗА`.
+ */
+import type { Ground, GroundHit, Walls } from './ground';
+import { torqueAt, type CarSpec } from './params';
+
+/** Крок фізики оригіналу, с. */
+export const STEP = 1 / 32;
+const G = 9.8;
+/** Гравітація в повітрі: 9,8 × `car+0x84` (1,16). */
+const AIR_G = 9.8 * 1.16;
+/** 1/256 оберту в радіанах — одиниця кутів оригіналу. */
+const UNIT = (2 * Math.PI) / 256;
+/** Крок інтегрування рискання (1/48; в «аркадному» режимі 1/32) і перевід кутової швидкості гри в рад/с. */
+const YAW_DT = 1 / 48;
+const YAW_RAD = 6.4;
+/** Підгазовка при пониженні (передача 2…6 оригіналу = 1-а…5-а), об/тік. */
+const BLIP = [250, 200, 175, 150, 125];
+/** Множник зчеплення асфальту (суха таблиця `0x5d0d50`, рядок s1: вуличні, дощові, гоночні). */
+const ASPHALT = [1.0, 0.9, 1.1];
+
+export interface CarControls {
+  steer: number; // −1 ліво … 1 право
+  throttle: number; // 0…1
+  brake: number; // 0…1
+  handbrake: boolean;
+}
+
+export interface WheelState {
+  /** Стиснення (у цій моделі підвіски немає — 0; для вигляду). */
+  compression: number;
+  contact: boolean;
+  /** Кутова швидкість, рад/с, і кут повороту колеса (для анімації). */
+  omega: number;
+  spin: number;
+  /** Межа зчеплення, м/с² (частка ваги з перенесенням). */
+  load: number;
+  /** Ковзання 0…1 (для диму й вереску, `+0xb8`), кут ковзання в 1/256 оберту. */
+  slip: number;
+  slipAngle: number;
+  material: number;
+  /** Юз (колесо заблоковане). */
+  locked: boolean;
+}
+
+type Quat = [number, number, number, number];
+
+/** Кватерніон з ортонормованого базису (стовпці — осі x, y, z тіла у світі). */
+function quatFromBasis(x: number[], y: number[], z: number[]): Quat {
+  const m00 = x[0], m01 = y[0], m02 = z[0];
+  const m10 = x[1], m11 = y[1], m12 = z[1];
+  const m20 = x[2], m21 = y[2], m22 = z[2];
+  const tr = m00 + m11 + m22;
+  let q: Quat;
+  if (tr > 0) {
+    const s = 0.5 / Math.sqrt(tr + 1);
+    q = [(m21 - m12) * s, (m02 - m20) * s, (m10 - m01) * s, 0.25 / s];
+  } else if (m00 > m11 && m00 > m22) {
+    const s = 2 * Math.sqrt(1 + m00 - m11 - m22);
+    q = [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s];
+  } else if (m11 > m22) {
+    const s = 2 * Math.sqrt(1 + m11 - m00 - m22);
+    q = [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s];
+  } else {
+    const s = 2 * Math.sqrt(1 + m22 - m00 - m11);
+    q = [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s];
+  }
+  const l = Math.hypot(...q);
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+
+function mulQuat(a: Quat, b: Quat): Quat {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+
+/** Наближений модуль швидкості гри: `max + 0,25·min` (`car+0x35c`). */
+const approxLen = (a: number, b: number) => {
+  const x = Math.abs(a), y = Math.abs(b);
+  return Math.max(x, y) + 0.25 * Math.min(x, y);
+};
+
+export class Car {
+  /** Середина між центрами коліс, світ. */
+  readonly pos = [0, 0, 0];
+  readonly vel = [0, 0, 0];
+  /** Рискання (рад; 0 — уперед +z) і його швидкість, рад/с. */
+  yaw = 0;
+  yawRate = 0;
+  /** Орієнтація кузова (з площиною дороги, тангажем і креном) — для вигляду й камер. */
+  q: Quat = [0, 0, 0, 1];
+  /** Стан попереднього кроку — для плавного малювання між тіками 32 Гц. */
+  readonly prevPos = [0, 0, 0];
+  prevQ: Quat = [0, 0, 0, 1];
+  readonly wheels: WheelState[];
+  /** Передача: −1 — задня, 0 — нейтраль, 1…n. */
+  gear = 1;
+  rpm = 0;
+  /** Кермо в одиницях гри (±127, додатне — уліво) і кут передніх коліс, рад (додатний — уліво). */
+  steerUnits = 0;
+  steerAngle = 0;
+  automatic = true;
+  /** Сила удару в стіну за останній крок (для звуку), м/с. */
+  impact = 0;
+  airTime = 0;
+  onGround = true;
+  readonly controls: CarControls = { steer: 0, throttle: 0, brake: 0, handbrake: false };
+  /** Сумарні сили минулого тіку (бічна, поздовжня), м/с² — для перенесення ваги й кузова. */
+  private lastLat = 0;
+  private lastLong = 0;
+  /** Перемикання: тіки, що лишилися, і напрям (1 — угору, −1 — униз). */
+  private shiftTicks = 0;
+  private shiftDir = 0;
+  /** Відсічка палива на обмежувачі, тіки. */
+  private cut = 0;
+  /** Кінематичні тангаж і крен кузова, рад. */
+  private dc4 = 0;
+  private dc8 = 0;
+  pitch = 0;
+  roll = 0;
+  /** Нормаль дороги під машиною. */
+  readonly up = [0, 1, 0];
+  /** Зсуви коліс від `pos` у системі машини: ліво (x), уперед (z). */
+  private readonly offs: [number, number][];
+  private readonly track: number;
+  private readonly hit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
+  private readonly heights = [0, 0, 0, 0];
+  private readonly hits = [false, false, false, false];
+  /** Випадкові числа (для автомата й відсічки) — підмінні в тестах. */
+  random = Math.random;
+  /** Людина (відсічка 10–29 тіків) чи суперник (2–3). */
+  human = true;
+
+  constructor(readonly p: CarSpec) {
+    const w = p.geo.wheels;
+    const cx = w.reduce((s, x) => s + x[0], 0) / w.length;
+    const cz = w.reduce((s, x) => s + x[2], 0) / w.length;
+    this.offs = w.map((x) => [x[0] - cx, x[2] - cz]);
+    this.track = Math.abs(w[0][0] - w[1][0]) || 1.5;
+    this.wheels = w.map(() => ({ compression: 0, contact: false, omega: 0, spin: 0, load: 0, slip: 0, slipAngle: 0, material: 0, locked: false }));
+  }
+
+  /** Центр коліс у системі моделі — сюди drive.ts зсуває модель. */
+  static wheelCenter(geo: CarSpec['geo']): [number, number, number] {
+    const w = geo.wheels;
+    return [0, 1, 2].map((k) => w.reduce((s, x) => s + x[k], 0) / w.length) as [number, number, number];
+  }
+
+  get forwardSpeed(): number {
+    return this.vel[0] * Math.sin(this.yaw) + this.vel[2] * Math.cos(this.yaw);
+  }
+
+  get speed(): number {
+    return Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
+  }
+
+  get gearCount(): number {
+    return this.p.rpmPerMs.length - 2;
+  }
+
+  /** Повний кут керма на поточній швидкості, рад (`0x49f160`: на місці до 20/256 оберту, від 30 м/с — f47/256). */
+  get steerMax(): number {
+    const v = approxLen(this.vel[0], this.vel[2]);
+    const L = v < 30 ? Math.min(20, this.p.steerLock * (1.75 - 0.025 * v)) : this.p.steerLock;
+    return L * UNIT;
+  }
+
+  /** Оберти для тахометра й звуку: на холостих двигун оригіналу має 0 — показуємо холості (ГІПОТЕЗА: 800). */
+  get displayRpm(): number {
+    return Math.max(800, this.rpm);
+  }
+
+  shift(gear: number): void {
+    const g = Math.max(-1, Math.min(this.gearCount, gear));
+    if (g === this.gear) return;
+    this.shiftDir = g > this.gear ? 1 : -1;
+    this.gear = g;
+    this.shiftTicks = g === 0 ? 0 : this.p.shiftTicks;
+  }
+
+  /** Висоти дороги під колесами; повертає кількість коліс над дорогою. */
+  private sample(ground: Ground): number {
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    let n = 0;
+    const top = this.pos[1] + 1.2;
+    for (let i = 0; i < 4; i++) {
+      const [ox, oz] = this.offs[i];
+      // Ліво = (cos ψ, 0, −sin ψ), уперед = (sin ψ, 0, cos ψ).
+      const x = this.pos[0] + ox * c + oz * s;
+      const z = this.pos[2] - ox * s + oz * c;
+      const h = ground.height(x, z, top, this.hit);
+      this.hits[i] = !!h;
+      if (h) {
+        this.heights[i] = h.y;
+        this.wheels[i].material = h.material;
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Площина під колесами: висота центру й нормаль (з різниць перед/зад і ліво/право). */
+  private plane(out: number[]): number {
+    const h = this.heights, ok = this.hits;
+    // Відсутні колеса — висотою сусіда по осі чи боку.
+    const get = (i: number, alt: number[]) => {
+      if (ok[i]) return h[i];
+      for (const j of alt) if (ok[j]) return h[j];
+      return h[i];
+    };
+    const fl = get(0, [1, 2, 3]), fr = get(1, [0, 3, 2]), rl = get(2, [3, 0, 1]), rr = get(3, [2, 1, 0]);
+    const base = this.p.base || 2.4;
+    const sp = (fl + fr - rl - rr) / 2 / base;
+    const sl = (fl + rl - fr - rr) / 2 / this.track;
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    // Градієнт висоти у світі = sp·уперед + sl·ліво; нормаль = (−градієнт, 1) нормована.
+    const gx = sp * s + sl * c, gz = sp * c - sl * s;
+    const l = Math.hypot(gx, 1, gz);
+    out[0] = -gx / l;
+    out[1] = 1 / l;
+    out[2] = -gz / l;
+    return (fl + fr + rl + rr) / 4;
+  }
+
+  place(ground: Ground, x: number, y: number, z: number, dirX: number, dirZ: number): void {
+    this.pos[0] = x;
+    this.pos[1] = y + 1;
+    this.pos[2] = z;
+    this.yaw = Math.atan2(dirX, dirZ);
+    this.vel.fill(0);
+    this.yawRate = 0;
+    if (this.sample(ground)) this.pos[1] = this.plane(this.up) + this.p.geo.wheelRadius;
+    else this.up.splice(0, 3, 0, 1, 0);
+    this.onGround = true;
+    this.gear = 1;
+    this.rpm = 0;
+    this.shiftTicks = 0;
+    this.cut = 0;
+    this.airTime = 0;
+    this.steerUnits = 0;
+    this.lastLat = this.lastLong = this.dc4 = this.dc8 = 0;
+    this.orient();
+    this.prevPos.splice(0, 3, ...this.pos);
+    this.prevQ = this.q;
+  }
+
+  /** Двигун і трансмісія за тік (`0x49e440`): повертає поздовжнє прискорення без опору повітря й сам опір. */
+  private engine(vf: number, throttle: number): number {
+    const p = this.p;
+    const red = p.redline;
+    if (this.cut > 0) {
+      this.cut--;
+      throttle = 0;
+    } else if (this.rpm >= red && this.rpm < red + 250 && throttle > 0) {
+      // Обмежувач: оберти f21+50 і відсічка палива.
+      this.rpm = red + 50;
+      this.cut = this.human ? 10 + Math.floor(this.random() * 20) : 2 + Math.floor(this.random() * 2);
+      throttle = 0;
+    }
+    const gi = this.gear + 1;
+    const free = this.gear === 0 || this.shiftTicks > 0;
+    const target = throttle * (red + (free ? 250 : 100));
+    if (free) {
+      // Двигун від'єднано: вільні оберти до цілі (+250/тік); при перемиканні — скидання чи підгазовка.
+      if (this.shiftTicks > 0) {
+        this.shiftTicks--;
+        if (this.shiftDir > 0) this.rpm -= this.gear >= 4 ? 200 : 100;
+        else this.rpm = Math.min(red, this.rpm + (BLIP[Math.max(0, gi - 2)] ?? 125));
+      } else if (this.rpm < target) this.rpm = Math.min(target, this.rpm + 250);
+      else this.rpm = Math.max(target, this.rpm - 250); // ГІПОТЕЗА: спад вільних обертів 250/тік
+      this.rpm = Math.max(0, this.rpm);
+      return 0;
+    }
+    const N = p.rpmPerMs[gi];
+    const W = N * vf;
+    const aW = Math.abs(W);
+    const aFull = torqueAt(p.torque, this.rpm) * p.accelPerLbFt[gi];
+    let a: number;
+    if (this.gear > 0 && vf < -0.5 && throttle > 0) {
+      // Котиться назад на передній передачі — зупинка (оберти «від'ємні»).
+      a = -vf * 32;
+      this.rpm = 0;
+    } else if (this.rpm - aW > 250 && throttle > 0) {
+      // Зчеплення ковзає: оберти спадають до коліс, на колеса — повний момент (ГІПОТЕЗА: без члена навантаження).
+      const rate = 100 / Math.max(throttle, 0.3) + (1 - throttle) * 100;
+      this.rpm = Math.max(aW, this.rpm - rate);
+      a = aFull;
+    } else if (aW < target) {
+      // Розгін: оберти до коліс кроками 200.
+      const d = aW - this.rpm;
+      this.rpm = Math.abs(d) <= 200 ? aW : this.rpm + Math.sign(d) * 200;
+      a = aFull * throttle;
+    } else if (aW - target < 1) {
+      // Рівно на цілі: тяга врівноважує опір (на місці без газу — нуль).
+      this.rpm = aW;
+      a = 0;
+    } else {
+      // Гальмування двигуном.
+      a = -aFull * p.engineBrake * (this.cut > 0 ? 4 : 1);
+      if (aW > red + 500) a = -aFull;
+      this.rpm = Math.max(target, aW);
+    }
+    this.rpm = Math.max(0, Math.min(this.rpm, 1.25 * red));
+    return a;
+  }
+
+  /** Автомат (`0x49daf0`). */
+  private autoShift(v: number, throttle: number, slip: number): void {
+    if (this.shiftTicks > 0 || this.gear < 1) return;
+    const p = this.p;
+    const red = p.redline;
+    const g = this.gear + 1;
+    const now = Math.min(v * p.rpmPerMs[g], this.rpm);
+    const lower = this.gear > 1 ? v * p.rpmPerMs[g - 1] : Infinity;
+    if (throttle <= 0.5 && now <= red) {
+      if (lower < 0.8 * red && Math.abs(slip) < 0.1) this.shift(this.gear - 1);
+    } else if (now > red * (0.9 + 0.1 * this.random()) && g < p.topAuto) this.shift(this.gear + 1);
+    else if (lower < 0.8 * red) this.shift(this.gear - 1);
+  }
+
+  step(ground: Ground, walls: Walls | null): void {
+    const p = this.p;
+    const c = this.controls;
+    const dt = STEP;
+    this.prevPos.splice(0, 3, ...this.pos);
+    this.prevQ = this.q;
+    const R = p.geo.wheelRadius;
+
+    // Дорога під колесами.
+    const n = this.sample(ground);
+    const up = [0, 1, 0];
+    const target = n ? this.plane(up) + R : -Infinity;
+    if (n && this.pos[1] <= target + (this.onGround ? 0.25 : 0)) {
+      if (!this.onGround) {
+        // Приземлення: нормальну складову швидкості гасимо (ГІПОТЕЗА: відскок `0.4·surf·Δv` не відтворено).
+        const vn = this.vel[0] * up[0] + this.vel[1] * up[1] + this.vel[2] * up[2];
+        if (vn < 0) for (let k = 0; k < 3; k++) this.vel[k] -= up[k] * vn;
+      }
+      this.onGround = true;
+      this.pos[1] = target;
+      this.up.splice(0, 3, ...up);
+    } else this.onGround = false;
+
+    const s = Math.sin(this.yaw), co = Math.cos(this.yaw);
+    // Осі в площині дороги: уперед — горизонтальне «уперед», спроєктоване на площину; ліво = up × уперед.
+    const u = this.up;
+    let fx = s, fy = 0, fz = co;
+    const d = fx * u[0] + fz * u[2];
+    fx -= u[0] * d;
+    fy -= u[1] * d;
+    fz -= u[2] * d;
+    const fl = Math.hypot(fx, fy, fz);
+    fx /= fl;
+    fy /= fl;
+    fz /= fl;
+    const lx = u[1] * fz - u[2] * fy, ly = u[2] * fx - u[0] * fz, lz = u[0] * fy - u[1] * fx;
+    const vf = this.vel[0] * fx + this.vel[1] * fy + this.vel[2] * fz;
+    const vl = this.vel[0] * lx + this.vel[1] * ly + this.vel[2] * lz;
+    const v = approxLen(vf, vl);
+    const slip = vf > 5 ? vl / vf : 0;
+
+    // Керування (`0x49dd20`): задня на стоянці з гальмом, у задній педалі міняються.
+    let throttle = c.throttle, brake = c.brake;
+    if (this.automatic) {
+      if (this.gear >= 0 && v < 0.2 && brake > 128 / 255 && throttle < 0.01) this.shift(-1);
+      else if (this.gear < 0 && v < 0.2 && throttle > 0.5 && brake < 0.01) this.shift(1);
+      else if (this.gear === 0 && throttle > 0) this.shift(1);
+    }
+    if (this.gear < 0) [throttle, brake] = [brake, throttle];
+    if (this.automatic) this.autoShift(v, throttle, slip);
+
+    // Кермо: наздоганяє введення ≤12 од./тік; кут коліс — від швидкості.
+    const want = -c.steer * 127;
+    this.steerUnits += Math.max(-12, Math.min(12, want - this.steerUnits));
+    let lock = this.steerMax / 127;
+    if (vf > 80) lock *= 80 / vf;
+    const toe = p.toe; // ГІПОТЕЗА: додатне сходження звертає колеса досередини
+    const dl = (this.steerUnits - toe) * lock;
+    const dr = (this.steerUnits + toe) * lock;
+    this.steerAngle = (this.steerAngle + this.steerUnits * lock) / 2;
+
+    // Двигун і опір повітря.
+    const aEng = this.engine(vf, throttle);
+    const aDrag = p.dragS * vf * vf * vf;
+
+    if (!this.onGround) {
+      this.airTime += dt;
+      this.vel[1] -= AIR_G * dt;
+      this.vel[0] -= fx * aDrag * dt;
+      this.vel[2] -= fz * aDrag * dt;
+      this.yawRate *= 0.99;
+      for (const w of this.wheels) {
+        w.contact = false;
+        w.spin += w.omega * dt;
+      }
+      this.integrate(dt, walls);
+      return;
+    }
+    this.airTime = 0;
+
+    // Межі зчеплення (`0x4a1900`).
+    const mu = p.grip;
+    const base = u[1] * mu * G;
+    const surf = ASPHALT[p.tireClass] ?? 1; // ГІПОТЕЗА: матеріали CRP ще не зіставлено з поверхнями гри
+    const lim = [0, 0, 0, 0];
+    lim[0] = lim[1] = surf * p.weightFront * base * 0.5;
+    lim[2] = lim[3] = surf * (1 - p.weightFront) * base * 0.5;
+    let dL = this.lastLong * p.cgHeight * 0.0204 * base / p.stiffness;
+    if (throttle > 0 && vf > 1) dL *= Math.max(0, 1 - 10 * Math.abs(slip));
+    lim[0] -= dL;
+    lim[1] -= dL;
+    lim[2] += dL;
+    lim[3] += dL;
+    // Поперечне: бічне прискорення вліво вантажить праві (зовнішні) колеса.
+    const dT = Math.abs(this.lastLat) * p.cgHeight * 0.0204 * base / p.stiffness;
+    const [outer, inner] = this.lastLat > 0 ? [[1, 3], [0, 2]] : [[0, 2], [1, 3]];
+    for (const i of outer) lim[i] += dT;
+    for (const i of inner) lim[i] -= dT / p.lateralSplit;
+    if (vf > 5) {
+      // ГІПОТЕЗА: притискна сила ×base (інакше f51·0,001·v мізерна).
+      lim[0] += (p.downforceFront * vf * base) / 2;
+      lim[1] += (p.downforceFront * vf * base) / 2;
+      lim[2] += (p.downforceRear * vf * base) / 2;
+      lim[3] += (p.downforceRear * vf * base) / 2;
+    }
+    for (let i = 0; i < 4; i++) lim[i] = Math.max(0.05, lim[i]);
+
+    // Тяга: між осями за f7, на осі — за навантаженням; гальма — за f50.
+    let aBr = p.brakeDecel * brake;
+    aBr = Math.min(aBr, 32 * Math.abs(vf));
+    const brakeSign = vf >= 0 ? -1 : 1;
+    const front = aEng * p.frontDrive, rear = aEng * (1 - p.frontDrive);
+    const req = [
+      (front * lim[0]) / (lim[0] + lim[1]) + (brakeSign * aBr * p.brakeFront) / 2,
+      (front * lim[1]) / (lim[0] + lim[1]) + (brakeSign * aBr * p.brakeFront) / 2,
+      (rear * lim[2]) / (lim[2] + lim[3]) + (brakeSign * aBr * (1 - p.brakeFront)) / 2,
+      (rear * lim[3]) / (lim[2] + lim[3]) + (brakeSign * aBr * (1 - p.brakeFront)) / 2,
+    ];
+
+    // Шини (`0x4a20d0`).
+    const sf = v >= 10 ? (v + 70) * 0.0125 : (v + 30) * 0.025;
+    const arm = (p.base / 2) * this.yawRate * sf;
+    const k0 = p.tireClass === 2 ? 6 : 8;
+    let sumLat = 0, sumLong = 0, frontLat = 0, rearLat = 0, leftLong = 0, rightLong = 0;
+    for (let i = 0; i < 4; i++) {
+      const w = this.wheels[i];
+      const isFront = i < 2;
+      const delta = i === 0 ? dl : i === 1 ? dr : 0;
+      const cs = Math.cos(delta), sn = Math.sin(delta);
+      const pl = vl + (isFront ? arm : -arm);
+      // Швидкість точки в системі колеса.
+      const pw = pl * cs - vf * sn;
+      const qw = vf * cs + pl * sn;
+      const L = lim[i];
+      let r = req[i];
+      // Гальмо не розганяє назад: запит проти руху не більший за швидкість точки (×16).
+      if (r * qw < 0 && Math.abs(r) > 16 * Math.abs(qw)) r = -Math.sign(qw) * 16 * Math.abs(qw);
+      r *= mu;
+      const driven = isFront ? p.frontDrive > 0 : p.frontDrive < 1;
+      let locked = c.handbrake && !isFront && v > 0.5;
+      // ABS (ГІПОТЕЗА: увімкнено — на клавіатурі й телефоні повне гальмо інакше завжди юзом): запит до межі.
+      if (Math.abs(r) > L) r = Math.sign(r) * L;
+      // Кут ковзання α = atan2(p, −0,5·q) в 1/256 оберту.
+      const alpha = Math.atan2(2 * Math.abs(pw), Math.abs(qw)) / UNIT;
+      let Fy: number;
+      if (isFront) {
+        Fy = (L * Math.min(alpha, 16)) / 12;
+        if (Math.abs(pw) + Math.abs(qw) < 2) Fy = Math.min(Fy, 16 * Math.abs(pw));
+      } else Fy = Math.min(L * 0.5 * Math.max(1, Math.min(alpha, 2)), 16 * Math.abs(pw));
+      Fy *= -Math.sign(pw);
+      let Fx = r;
+      let k = k0;
+      if (driven && (throttle >= 0.99 || this.rpm - Math.abs(vf * p.rpmPerMs[this.gear + 1]) > 250)) k = 4;
+      if (locked) {
+        // Юз: сила проти швидкості точки, модуль лім − лім/k.
+        const sp = Math.hypot(pw, qw) || 1;
+        const m = L - L / k;
+        Fx = (-qw / sp) * m * mu;
+        Fy = (-pw / sp) * m;
+      } else {
+        // Коло тертя.
+        const a = Math.abs(0.9 * Fx), b = Math.abs(Fy);
+        const m = Math.max(a, b) + 0.25 * Math.min(a, b);
+        if (m > L) {
+          const f = (L - Math.min((m - L) / k, L / k)) / m;
+          Fx *= f;
+          if (this.gear >= 1) Fy *= f;
+          w.slip = Math.min(1, (3 * w.slip + (m - L) * (isFront ? 0.5 : 1 / 12)) / 4);
+        } else w.slip = (3 * w.slip) / 4;
+      }
+      if (locked) w.slip = Math.min(1, (3 * w.slip + 1) / 4);
+      w.locked = locked;
+      w.contact = true;
+      w.load = L;
+      w.slipAngle = alpha;
+      // Назад у систему машини.
+      const fLeft = Fx * sn + Fy * cs;
+      const fFwd = Fx * cs - Fy * sn;
+      sumLat += fLeft;
+      sumLong += fFwd;
+      if (isFront) frontLat += fLeft;
+      else rearLat += fLeft;
+      if (i % 2 === 0) leftLong += fFwd;
+      else rightLong += fFwd;
+      // Обертання колеса: котиться за швидкістю точки; ведуче на пробуксовці — швидше, заблоковане — стоїть.
+      let om = qw / R;
+      if (locked) om = 0;
+      else if (driven && k === 4 && Math.abs(r) >= L * 0.99) om += Math.sign(aEng || 1) * 8;
+      w.omega = om;
+      w.spin += om * dt;
+      locked = false;
+    }
+    const aLat = sumLat;
+    const aLong = sumLong / mu - aDrag;
+    const M = (frontLat - rearLat - (leftLong - rightLong)) / (3.2 * p.base);
+    this.lastLat = aLat;
+    this.lastLong = sumLong / mu;
+    for (let k = 0; k < 3; k++) {
+      const lk = k === 0 ? lx : k === 1 ? ly : lz;
+      const fk = k === 0 ? fx : k === 1 ? fy : fz;
+      this.vel[k] += (lk * aLat + fk * aLong) * dt;
+    }
+    this.yawRate += YAW_RAD * M * YAW_DT;
+    // Нейтраль: повільне згасання (`·0,998`); ручник на місці — зупинка.
+    if (this.gear === 0 && brake === 0) {
+      for (let k = 0; k < 3; k++) this.vel[k] *= 0.998;
+      this.yawRate *= 0.99;
+    }
+    if (c.handbrake && v < 1) for (let k = 0; k < 3; k++) this.vel[k] *= 0.5;
+    // На дорозі швидкість лишається в її площині (ГІПОТЕЗА: модуль зберігаємо — гравітації на землі оригінал не має).
+    const vn = this.vel[0] * u[0] + this.vel[1] * u[1] + this.vel[2] * u[2];
+    const sp0 = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
+    for (let k = 0; k < 3; k++) this.vel[k] -= u[k] * vn;
+    const sp1 = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
+    if (sp1 > 1e-6) for (let k = 0; k < 3; k++) this.vel[k] *= sp0 / sp1;
+
+    // Кузов: тангаж від поздовжньої сили (гальмо 0,175, газ 0,125), крен — від бічної (`0x499a70`).
+    this.dc4 = 0.8 * this.dc4 + p.pitchGain * this.lastLong * (this.lastLong < 0 ? 0.175 : 0.125);
+    this.dc8 = 0.8 * this.dc8 + p.rollGain * aLat * 0.25;
+    this.integrate(dt, walls);
+  }
+
+  private integrate(dt: number, walls: Walls | null): void {
+    for (let k = 0; k < 3; k++) this.pos[k] += this.vel[k] * dt;
+    this.yaw += this.yawRate * dt;
+    if (walls) this.collideWalls(walls);
+    // Кузов плавно (згасання f53/f54) до цілі; ГІПОТЕЗА: dc4/dc8 — радіани, межа ±0,07.
+    const lim = 0.07;
+    const tp = Math.max(-lim, Math.min(lim, -this.dc4));
+    const tr = Math.max(-lim, Math.min(lim, this.dc8));
+    this.pitch += (tp - this.pitch) * (1 - this.p.pitchDamp * 0.6);
+    this.roll += (tr - this.roll) * (1 - this.p.rollDamp * 0.6);
+    this.orient();
+  }
+
+  /** Орієнтація: площина дороги + рискання, далі тангаж (навколо осі «ліво») і крен (навколо «уперед»). */
+  private orient(): void {
+    const u = this.up;
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    let fx = s, fy = 0, fz = c;
+    const d = fx * u[0] + fz * u[2];
+    fx -= u[0] * d;
+    fy -= u[1] * d;
+    fz -= u[2] * d;
+    const l = Math.hypot(fx, fy, fz);
+    const f = [fx / l, fy / l, fz / l];
+    const left = [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]];
+    const base = quatFromBasis(left, u, f);
+    const hp = this.pitch / 2, hr = this.roll / 2;
+    const qp: Quat = [Math.sin(hp), 0, 0, Math.cos(hp)];
+    const qr: Quat = [0, 0, Math.sin(hr), Math.cos(hr)];
+    this.q = mulQuat(base, mulQuat(qp, qr));
+  }
+
+  /**
+   * Межі траси `.edg`: кузов — три кола вздовж машини радіусом пів ширини. Коло за відрізком виштовхуємо, швидкість у
+   * бік стіни гасимо з відскоком 0,2 і тертям (ГІПОТЕЗА: удари оригіналу не розібрано).
+   */
+  private collideWalls(walls: Walls): void {
+    const p = this.p;
+    const [w, , len] = p.geo.size;
+    const half = len / 2 - w / 2;
+    const rad = w / 2;
+    const s = walls.seg;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    // Момент інерції рискання на одиницю маси: (L² + W²)/12.
+    const inertia = (len * len + w * w) / 12;
+    this.impact = 0;
+    for (const off of [half, 0, -half]) {
+      const cx = this.pos[0] + fx * off;
+      const cz = this.pos[2] + fz * off;
+      for (const i of walls.near(cx, cz)) {
+        const o = i * 5;
+        if (Math.abs(s[o + 4] - this.pos[1]) > 8) continue;
+        const ax = s[o], az = s[o + 1], bx = s[o + 2], bz = s[o + 3];
+        const ex = bx - ax, ez = bz - az;
+        const len2 = ex * ex + ez * ez;
+        if (len2 < 1e-6) continue;
+        const t = Math.max(0, Math.min(1, ((cx - ax) * ex + (cz - az) * ez) / len2));
+        let nx = cx - (ax + ex * t), nz = cz - (az + ez * t);
+        const dd = Math.hypot(nx, nz);
+        if (dd >= rad || dd < 1e-6) continue;
+        nx /= dd;
+        nz /= dd;
+        this.pos[0] += nx * (rad - dd);
+        this.pos[2] += nz * (rad - dd);
+        const rx = fx * off, rz = fz * off;
+        const pvx = this.vel[0] + this.yawRate * rz;
+        const pvz = this.vel[2] - this.yawRate * rx;
+        const vn = pvx * nx + pvz * nz;
+        if (vn >= 0) continue;
+        const j = -1.2 * vn * 0.6;
+        const tx = -nz, tz = nx;
+        const vt = pvx * tx + pvz * tz;
+        const jt = Math.max(-0.3 * j, Math.min(0.3 * j, -vt * 0.3));
+        const ix = nx * j + tx * jt, iz = nz * j + tz * jt;
+        this.vel[0] += ix;
+        this.vel[2] += iz;
+        this.yawRate += ((rz * ix - rx * iz) / inertia) * 0.5;
+        this.impact = Math.max(this.impact, j);
+      }
+    }
+  }
+}

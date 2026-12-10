@@ -1,5 +1,6 @@
 import { matchRequired, type FileSet } from '@shared/gameStore';
 import { httpSource, type FileSource } from '@shared/source';
+import { CAR_SPECS } from './physics/carSpecs';
 
 /**
  * Файли Need for Speed: Porsche Unleashed на пристрої (етап 0 — переглядач: траси й моделі машин). Шляхи — від
@@ -49,8 +50,18 @@ export const NFS5_LOOK_FILES: string[] = [
   ...Object.values(NFS5_SKY).flatMap((n) => [`Track/Sky/${n.txt}`, `Track/Sky/${n.fsh}`, `Track/Sky/${n.bin}`]),
 ];
 
-/** Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive). */
-export const NFS5_DRIVE_FILES: string[] = [];
+/** Траси з точкою старту (`Track/<траса>_fstart.scn`, `_bstart.scn`); кола Монако й skidpad — без них. */
+const NFS5_START_TRACKS = NFS5_TRACKS.filter((t) => !/^monaco|^skidpad/.test(t));
+
+/**
+ * Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive).
+ * Ключі — дві останні частини шляху (gameStore.matchRequired): `.sim` читаються як `Simulation/CarData/<sim>.sim`.
+ */
+export const NFS5_DRIVE_FILES: string[] = [
+  ...NFS5_TRACKS.map((t) => `Track/${t}.edg`),
+  ...NFS5_START_TRACKS.flatMap((t) => [`Track/${t}_fstart.scn`, `Track/${t}_bstart.scn`]),
+  ...[...new Set([...Object.values(CAR_SPECS).map(([s]) => s), 'default'])].map((s) => `CarData/${s}.sim`),
+];
 
 /** Файли меню (FEData…) — список сесії «Меню оригіналу»; шляхи від кореня гри відносно `GameData/`. */
 export const NFS5_MENU_FILES: string[] = [];
