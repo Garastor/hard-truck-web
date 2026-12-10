@@ -9,9 +9,18 @@ const GAME_ROOT = process.env.HT_GAME_ROOT ?? resolve(import.meta.dirname, '..',
 
 /**
  * Каталоги оригінальних ігор (лише для локальної розробки; у релізі файли надає гравець):
- * /game/ — Дальнобойщики, /game2/ — Дальнобойщики 2 (Game/Hard Truck 2 — junction на теку встановленої гри).
+ * /game/ — Дальнобойщики, /game2/ — Дальнобойщики 2 (Game/Hard Truck 2 — junction на теку встановленої гри),
+ * /game5/ — GameData «Porsche Unleashed».
  */
+/**
+ * Need for Speed: Porsche Unleashed — тека `GameData` гри: NFS5_DIR, інакше Game/Porsche Unleashed (junction, як для
+ * HT2), інакше встановлена гра на ПК розробника (test/gameDirs.ts — те саме).
+ */
+const NFS5_LINK = resolve(GAME_ROOT, 'Porsche Unleashed');
+const NFS5_DIR = process.env.NFS5_DIR ?? (existsSync(NFS5_LINK) ? NFS5_LINK : 'D:/Games/Need For Speed - Porsche Unleashed');
+
 const GAME_DIRS: Record<string, string> = {
+  '/game5': resolve(NFS5_DIR, 'GameData'),
   '/game2': resolve(GAME_ROOT, 'Hard Truck 2'),
   '/game': resolve(GAME_ROOT, 'Hard Truck'),
 };
@@ -64,6 +73,7 @@ interface Entry {
 const ENTRIES: Record<string, Entry> = {
   ht1: { title: 'Дальнобойщики', description: 'Порт «Дальнобійників» (1998) у браузер. Потрібні файли оригінальної гри.', icon: 'icon' },
   ht2: { title: 'Дальнобойщики 2', description: 'Порт «Дальнобійників 2» (2001) у браузер. Потрібні файли оригінальної гри.', icon: 'icon' },
+  nfs5: { title: 'Porsche Unleashed', description: 'Переглядач трас і машин «Need for Speed: Porsche Unleashed» (2000). Потрібні файли оригінальної гри.', icon: 'icon' },
 };
 
 function entryHtml(html: string, e: Entry): string {
@@ -99,7 +109,7 @@ function gameEntries(): Plugin {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const url = (req.url ?? '/').split('?')[0];
-        const m = /^\/(ht[12])(\/|\/index\.html|\/manifest\.webmanifest)?$/.exec(url);
+        const m = /^\/(ht[12]|nfs5)(\/|\/index\.html|\/manifest\.webmanifest)?$/.exec(url);
         if (!m) return next();
         const entry = ENTRIES[m[1]];
         if (!m[2]) {
@@ -177,6 +187,7 @@ export default defineConfig({
       '@app': resolve(import.meta.dirname, 'src/app'),
       '@ht1': resolve(import.meta.dirname, 'src/games/ht1'),
       '@ht2': resolve(import.meta.dirname, 'src/games/ht2'),
+      '@nfs5': resolve(import.meta.dirname, 'src/games/nfs5'),
     },
   },
   server: { host: true, port: 5173 },

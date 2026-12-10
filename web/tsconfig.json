@@ -17,7 +17,8 @@
       "@shared/*": ["./src/shared/*"],
       "@app/*": ["./src/app/*"],
       "@ht1/*": ["./src/games/ht1/*"],
-      "@ht2/*": ["./src/games/ht2/*"]
+      "@ht2/*": ["./src/games/ht2/*"],
+      "@nfs5/*": ["./src/games/nfs5/*"]
     }
   },
   "include": ["src", "test", "vite.config.ts"]

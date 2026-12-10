@@ -15,10 +15,11 @@ import { setSoftFont } from './platform/softUi';
 import { GAMES, GAME_IDS, detectGame, gameFromLocation, lastGame, setLastGame, type GameId } from './registry';
 import { ht1 } from '@ht1/index';
 import { ht2 } from '@ht2/index';
+import { nfs5 } from '@nfs5/index';
 
 type FileSet = AnyFileSet<GameId>;
 
-const GAME_MODULES: Record<GameId, GameModule> = { ht1, ht2 };
+const GAME_MODULES: Record<GameId, GameModule> = { ht1, ht2, nfs5 };
 const FILE_SETS = Object.fromEntries(GAME_IDS.map((id) => [id, GAME_MODULES[id].files])) as Record<GameId, FileSet>;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -93,6 +94,8 @@ function showImport(set: FileSet | null, again = false): Promise<GameId | null> 
         : '';
     const what = !set
       ? 'Для гри потрібні файли оригінальних «Дальнобійників» (≈ 66 МБ) або «Дальнобійників 2» (≈ 150 МБ). Оберіть архів чи теку встановленої гри —'
+      : set.game === 'nfs5'
+        ? `Для переглядача потрібні траси й моделі машин «Porsche Unleashed» (≈ 160 МБ, файлів: ${set.required.length}). Оберіть теку встановленої гри —`
       : set.game === 'ht2'
         ? `Для гри потрібні файли «Дальнобійників 2» (≈ 150 МБ, файлів: ${set.required.length}). Оберіть архів або теку встановленої гри (GOG, диск) —`
         : `Для гри потрібні файли оригінальних «Дальнобійників» (≈ 66 МБ, файлів: ${set.required.length}). Оберіть архів <b>HardTruck.zip</b> або теку встановленої гри —`;

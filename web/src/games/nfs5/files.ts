@@ -1,0 +1,40 @@
+import { matchRequired, type FileSet } from '@shared/gameStore';
+import { httpSource, type FileSource } from '@shared/source';
+
+/**
+ * Файли Need for Speed: Porsche Unleashed на пристрої (етап 0 — переглядач: траси й моделі машин). Шляхи — від
+ * `GameData/` встановленої гри. Docs/nfs5/plan.md.
+ */
+
+/** Траси (`Track/<траса>.crp` — геометрія, `.fsh` — текстури). */
+export const NFS5_TRACKS = [
+  'alps', 'autobahn', 'canyon', 'castle', 'coastal', 'farmland', 'foothills', 'forest', 'industrial',
+  'monaco1', 'monaco2', 'monaco3', 'monaco4', 'monaco5', 'skidpad',
+] as const;
+
+/** Моделі машин (`CarModel/<машина>.crp` з вбудованими текстурами, `.tpg` — сторінки текстур і стилі кузова). */
+export const NFS5_CARS = [
+  '356_1', '356a', '356b', '550', '901', '914', '928', '930', '935', '944', '959', '964', '993', '996', 'boxster',
+  'cop356', 'cop356_german', 'cop930', 'cop930_german', 'cop993', 'cop993_german',
+  'eas1', 'eas2', 'eas3', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11',
+  'eden1', 'eden2', 'eden3', 'eden4', 'eden5', 'f901', 'f996', 'fboxster', 'gt1', 'gt2', 'gt3', 'postship',
+] as const;
+
+/** Спільні текстури машин (`.tpg`: `fileN=shadow.fsh` з `global=`) — тіні коліс, скло салону, водій, верх кабріолета. */
+export const NFS5_CAR_SHARED = ['Shadow.fsh', 'INTGLASS.FSH', 'Head.fsh', 'Suit.fsh', 'Cabrio.fsh'];
+
+export const NFS5_REQUIRED: string[] = [
+  ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.crp`, `Track/${t}.fsh`]),
+  ...NFS5_CARS.flatMap((c) => [`CarModel/${c}.crp`, `CarModel/${c}.tpg`]),
+  ...NFS5_CAR_SHARED.map((f) => `CarModel/${f}`),
+];
+
+export const NFS5_FILES: FileSet<'nfs5'> = {
+  game: 'nfs5',
+  required: NFS5_REQUIRED,
+  prefix: 'nfs5/',
+  canonical: (path) => matchRequired(NFS5_REQUIRED, path),
+};
+
+/** Dev-сервер ПК: `GameData/` гри за `/game5/` (vite.config.ts). */
+export const nfs5DevSource: FileSource = httpSource('/game5/');

@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const SRC = resolve(import.meta.dirname, '..', 'src');
-const ALIASES: Record<string, string> = { '@shared/': 'shared/', '@app/': 'app/', '@ht1/': 'games/ht1/', '@ht2/': 'games/ht2/' };
+const ALIASES: Record<string, string> = { '@shared/': 'shared/', '@app/': 'app/', '@ht1/': 'games/ht1/', '@ht2/': 'games/ht2/', '@nfs5/': 'games/nfs5/' };
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {

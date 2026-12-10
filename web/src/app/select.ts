@@ -22,10 +22,9 @@ const CARD_H = 297;
 const CARD_Y = 66;
 /** Під карткою — назва (+14) і підпис (+40); у портреті наступна картка — ще на 30 нижче. */
 const LABELS_H = 60;
-const LAYOUT = {
-  landscape: { w: 860, h: 460 },
-  portrait: { w: 440, h: 850 },
-};
+/** Розмір сцени (далі масштабується під екран): дві картки — 860×460 / 440×850, більше — ширша чи вища сцена. */
+const layout = (n: number, portrait: boolean) =>
+  portrait ? { w: 440, h: Math.max(850, CARD_Y + n * (CARD_H + LABELS_H + 30) + 10) } : { w: Math.max(860, n * CARD_W + (n + 1) * 22), h: 460 };
 const GOLD = 'rgb(240,220,138)';
 const DIM = 'rgb(160,150,120)';
 
@@ -58,7 +57,7 @@ export function gameSelectScreen(cards: GameCard[], fonts: { small: TextFont | n
 
     /** Сцена під орієнтацію екрана: картки рядом (ландшафт) чи стовпчиком (портрет). */
     const build = () => {
-      ({ w: W, h: H } = portrait ? LAYOUT.portrait : LAYOUT.landscape);
+      ({ w: W, h: H } = layout(cards.length, !!portrait));
       stage.replaceChildren();
       stage.style.width = `${W}px`;
       stage.style.height = `${H}px`;

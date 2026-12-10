@@ -1,0 +1,179 @@
+/**
+ * Need for Speed: Porsche Unleashed — етап 0: переглядач трас і машин з файлів гри (Docs/nfs5/plan.md).
+ * Адреса: `/nfs5/?track=alps` чи `/nfs5/?car=356_1&style=1`; налагодження — `window.nfs5`.
+ */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { cachedSource } from '@shared/gameStore';
+import type { GameContext } from '@shared/gameContext';
+import { NFS5_CARS, NFS5_CAR_SHARED, NFS5_FILES, NFS5_TRACKS, nfs5DevSource } from './files';
+import { parseCrp } from './formats/crp';
+import { parseFsh, type Fsh } from './formats/fsh';
+import { parseTpg, type Tpg } from './formats/tpg';
+import { buildCar, buildTrack } from './render/crpScene';
+
+const STYLE = `
+.nfs5-hud { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px;
+  align-items: center; font: 14px system-ui, sans-serif; color: #fff; z-index: 10; max-width: calc(100vw - 16px); }
+.nfs5-hud select, .nfs5-hud button { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #555;
+  background: rgba(20,20,20,.85); color: #fff; }
+.nfs5-info { position: fixed; left: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); font: 12px monospace; color: #ddd;
+  background: rgba(0,0,0,.5); padding: 4px 6px; border-radius: 4px; z-index: 10; pointer-events: none; }
+`;
+
+export async function runNfs5(ctx: GameContext): Promise<void> {
+  const source = cachedSource(nfs5DevSource, NFS5_FILES);
+  const { renderer } = ctx;
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x8fb4d8);
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 20000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+  sun.position.set(3, 5, 2);
+  scene.add(sun);
+
+  const style = document.createElement('style');
+  style.textContent = STYLE;
+  const hud = document.createElement('div');
+  hud.className = 'nfs5-hud';
+  const info = document.createElement('div');
+  info.className = 'nfs5-info';
+  document.body.append(style, hud, info);
+
+  const back = document.createElement('button');
+  back.textContent = '← Вихід';
+  back.addEventListener('click', () => ctx.exit?.());
+  if (!ctx.exit) back.hidden = true;
+  const pick = document.createElement('select');
+  const tracks = document.createElement('optgroup');
+  tracks.label = 'Траси';
+  for (const t of NFS5_TRACKS) tracks.append(new Option(t, `track:${t}`));
+  const cars = document.createElement('optgroup');
+  cars.label = 'Машини';
+  for (const c of NFS5_CARS) cars.append(new Option(c, `car:${c}`));
+  pick.append(tracks, cars);
+  const styleSel = document.createElement('select');
+  const prev = document.createElement('button');
+  prev.textContent = '◀';
+  const next = document.createElement('button');
+  next.textContent = '▶';
+  hud.append(back, pick, styleSel, prev, next);
+
+  let current: THREE.Object3D | null = null;
+  let road: THREE.Vector3[] = [];
+  let roadAt = 0;
+  let tpg: Tpg | null = null;
+  /** Спільні текстури машин (ключ — ім'я файлу малими літерами, як у `.tpg`). */
+  let shared: Map<string, Fsh> | null = null;
+  const state = { scene, camera, controls, current: null as THREE.Object3D | null };
+  (window as unknown as { nfs5: unknown }).nfs5 = state;
+
+  const setObject = (o: THREE.Object3D) => {
+    if (current) {
+      scene.remove(current);
+      current.traverse((n) => {
+        if (n instanceof THREE.Mesh) n.geometry.dispose();
+      });
+    }
+    current = state.current = o;
+    scene.add(o);
+  };
+
+  const lookRoad = (i: number) => {
+    if (!road.length) return;
+    roadAt = (i + road.length) % road.length;
+    const p = road[roadAt];
+    const dir = road[(roadAt + 1) % road.length].clone().sub(p).setY(0);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+    dir.normalize();
+    controls.target.copy(p);
+    camera.position.copy(p).addScaledVector(dir, -25).add(new THREE.Vector3(0, 10, 0));
+    controls.update();
+    info.textContent = `${info.dataset.base ?? ''} · ділянка ${roadAt + 1}/${road.length}`;
+  };
+
+  const load = async (what: string, styleIndex = 0) => {
+    const [kind, name] = what.split(':');
+    pick.value = what;
+    ctx.setStatus(`Завантаження ${name}…`);
+    const url = new URL(location.href);
+    url.searchParams.delete('track');
+    url.searchParams.delete('car');
+    url.searchParams.delete('style');
+    url.searchParams.set(kind, name);
+    try {
+      if (kind === 'track') {
+        const [crpRaw, fshRaw] = await Promise.all([source.read(`Track/${name}.crp`), source.read(`Track/${name}.fsh`)]);
+        const t = buildTrack(parseCrp(crpRaw), parseFsh(fshRaw));
+        setObject(t.group);
+        road = t.road;
+        styleSel.hidden = true;
+        prev.hidden = next.hidden = !road.length;
+        scene.background = new THREE.Color(0x8fb4d8);
+        camera.near = 0.5;
+        camera.far = 20000;
+        camera.updateProjectionMatrix();
+        info.dataset.base = `${name}: трикутників ${t.triangles}, матеріалів ${t.group.children.length}`;
+        lookRoad(0);
+      } else {
+        const [crpRaw, tpgRaw] = await Promise.all([source.read(`CarModel/${name}.crp`), source.read(`CarModel/${name}.tpg`)]);
+        const crp = parseCrp(crpRaw);
+        tpg = parseTpg(tpgRaw);
+        const st = tpg.styles[styleIndex] ?? null;
+        styleSel.replaceChildren(...(tpg.styles.length ? tpg.styles.map((s, i) => new Option(s.name, String(i))) : [new Option('—', '0')]));
+        styleSel.value = String(styleIndex);
+        styleSel.hidden = tpg.styles.length < 2;
+        if (styleIndex) url.searchParams.set('style', String(styleIndex));
+        shared ??= new Map(
+          await Promise.all(NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await source.read(`CarModel/${f}`))] as const)),
+        );
+        const c = buildCar(crp, tpg, st, shared);
+        setObject(c.group);
+        road = [];
+        prev.hidden = next.hidden = true;
+        scene.background = new THREE.Color(0x30343a);
+        camera.near = 0.02;
+        camera.far = 200;
+        camera.updateProjectionMatrix();
+        const box = new THREE.Box3().setFromObject(c.group);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3()).length();
+        controls.target.copy(center);
+        camera.position.copy(center).add(new THREE.Vector3(size * 0.6, size * 0.3, size * 0.7));
+        controls.update();
+        info.dataset.base = `${name}: трикутників ${c.triangles}, деталей ${c.shown.length}`;
+        info.textContent = info.dataset.base;
+      }
+      history.replaceState(null, '', url);
+      ctx.setStatus(null);
+    } catch (e) {
+      console.error(e);
+      ctx.setStatus(`Не вдалося завантажити ${name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  pick.addEventListener('change', () => void load(pick.value));
+  styleSel.addEventListener('change', () => void load(pick.value, Number(styleSel.value)));
+  prev.addEventListener('click', () => lookRoad(roadAt - 1));
+  next.addEventListener('click', () => lookRoad(roadAt + 1));
+
+  const resize = () => {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  };
+  window.addEventListener('resize', resize);
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+
+  const params = new URLSearchParams(location.search);
+  const car = params.get('car');
+  const track = params.get('track');
+  if (car && (NFS5_CARS as readonly string[]).includes(car)) await load(`car:${car}`, Number(params.get('style') ?? 0));
+  else await load(`track:${track && (NFS5_TRACKS as readonly string[]).includes(track) ? track : 'alps'}`);
+}

@@ -1,0 +1,157 @@
+/**
+ * Текстури FSH (`SHPI`) — траси, машини, приладова панель, меню. Часто стиснені RefPack. Docs/nfs5/formats.md.
+ *
+ * Заголовок: `SHPI`, u32 розмір, u32 кількість зображень, 4 символи каталогу (`GIMX`); далі на кожне зображення —
+ * 4 символи імені й u32 зсув. Зображення: u8 тип, u24 відстань до наступного вкладення (0 — немає), u16 ширина,
+ * висота, центр x, y, позиція x, y (позиція — місце шматка на сторінці текстур машини; старші 4 біти y — кількість
+ * мип-рівнів), далі пікселі рядками згори. Вкладення того ж формату: палітра (0x2A — 32 біти, ширина — кількість
+ * кольорів), текст (0x6F) тощо.
+ */
+import { unrefpack } from './refpack';
+
+export interface FshImage {
+  name: string;
+  /** Код формату пікселів (0x7D — 32 біти, 0x7B — 8 біт із палітрою…). */
+  type: number;
+  width: number;
+  height: number;
+  /** Позиція шматка на сторінці текстур (машини складають сторінку з кількох зображень). */
+  x: number;
+  y: number;
+  /** Пікселі RGBA, рядки згори вниз. */
+  rgba: Uint8Array;
+}
+
+export interface Fsh {
+  directory: string;
+  images: FshImage[];
+  /** Перше зображення з іменем (4 символи, як у файлі) чи null. */
+  get(name: string): FshImage | null;
+}
+
+/** Байтів на піксель основних форматів. */
+const BPP: Record<number, number> = { 0x7d: 4, 0x7f: 3, 0x7e: 2, 0x78: 2, 0x6d: 2, 0x7b: 1 };
+
+/** Розібрати FSH (стиснений чи ні). */
+export function parseFsh(raw: Uint8Array): Fsh {
+  const d = unrefpack(raw);
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const str = (o: number, n: number) => String.fromCharCode(...d.subarray(o, o + n));
+  if (str(0, 4) !== 'SHPI') throw new Error(`FSH: сигнатура ${str(0, 4)}`);
+  const count = v.getUint32(8, true);
+  const directory = str(12, 4);
+  const images: FshImage[] = [];
+  for (let i = 0; i < count; i++) {
+    const name = str(16 + i * 8, 4);
+    const off = v.getUint32(20 + i * 8, true);
+    images.push(readImage(d, v, name, off));
+  }
+  return {
+    directory,
+    images,
+    get: (name) => images.find((im) => im.name === name) ?? null,
+  };
+}
+
+function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshImage {
+  const type = d[off];
+  const width = v.getUint16(off + 4, true);
+  const height = v.getUint16(off + 6, true);
+  const x = v.getUint16(off + 12, true) & 0x3ff;
+  const y = v.getUint16(off + 14, true) & 0x3ff;
+  const bpp = BPP[type];
+  if (!bpp) throw new Error(`FSH: невідомий формат 0x${type.toString(16)} (${name})`);
+  const px = off + 16;
+  const n = width * height;
+  if (px + n * bpp > d.length) throw new Error(`FSH: зображення ${name} за межами файлу`);
+  // Вкладення (палітра тощо): ланцюжок від заголовка зображення.
+  const attachments: number[] = [];
+  for (let o = off, next = d[o + 1] | (d[o + 2] << 8) | (d[o + 3] << 16); next; ) {
+    o += next;
+    attachments.push(o);
+    next = d[o + 1] | (d[o + 2] << 8) | (d[o + 3] << 16);
+  }
+  const rgba = new Uint8Array(n * 4);
+  switch (type) {
+    case 0x7d:
+      for (let i = 0; i < n; i++) {
+        rgba[i * 4] = d[px + i * 4 + 2];
+        rgba[i * 4 + 1] = d[px + i * 4 + 1];
+        rgba[i * 4 + 2] = d[px + i * 4];
+        rgba[i * 4 + 3] = d[px + i * 4 + 3];
+      }
+      break;
+    case 0x7f:
+      for (let i = 0; i < n; i++) {
+        rgba[i * 4] = d[px + i * 3 + 2];
+        rgba[i * 4 + 1] = d[px + i * 3 + 1];
+        rgba[i * 4 + 2] = d[px + i * 3];
+        rgba[i * 4 + 3] = 255;
+      }
+      break;
+    case 0x7e: // 1555
+      for (let i = 0; i < n; i++) {
+        const c = v.getUint16(px + i * 2, true);
+        rgba[i * 4] = x5(c >> 10);
+        rgba[i * 4 + 1] = x5(c >> 5);
+        rgba[i * 4 + 2] = x5(c);
+        rgba[i * 4 + 3] = c & 0x8000 ? 255 : 0;
+      }
+      break;
+    case 0x78: // 565
+      for (let i = 0; i < n; i++) {
+        const c = v.getUint16(px + i * 2, true);
+        rgba[i * 4] = x5(c >> 11);
+        rgba[i * 4 + 1] = ((c >> 5) & 63) * 255 / 63;
+        rgba[i * 4 + 2] = x5(c);
+        rgba[i * 4 + 3] = 255;
+      }
+      break;
+    case 0x6d: // 4444
+      for (let i = 0; i < n; i++) {
+        const c = v.getUint16(px + i * 2, true);
+        rgba[i * 4] = ((c >> 8) & 15) * 17;
+        rgba[i * 4 + 1] = ((c >> 4) & 15) * 17;
+        rgba[i * 4 + 2] = (c & 15) * 17;
+        rgba[i * 4 + 3] = (c >> 12) * 17;
+      }
+      break;
+    case 0x7b: {
+      const pal = readPalette(d, v, attachments, name);
+      for (let i = 0; i < n; i++) rgba.set(pal.subarray(d[px + i] * 4, d[px + i] * 4 + 4), i * 4);
+      break;
+    }
+  }
+  return { name, type, width, height, x, y, rgba };
+}
+
+const x5 = (c: number) => ((c & 31) * 255) / 31;
+
+/** Палітра 8-бітного зображення (256 кольорів RGBA) з вкладень. */
+function readPalette(d: Uint8Array, v: DataView, attachments: number[], name: string): Uint8Array {
+  const pal = new Uint8Array(256 * 4);
+  const at = attachments.find((o) => d[o] === 0x2a || d[o] === 0x24 || d[o] === 0x2d);
+  if (at === undefined) throw new Error(`FSH: у ${name} немає палітри`);
+  const colors = Math.min(256, v.getUint16(at + 4, true));
+  const p = at + 16;
+  for (let i = 0; i < colors; i++) {
+    if (d[at] === 0x2a) {
+      pal[i * 4] = d[p + i * 4 + 2];
+      pal[i * 4 + 1] = d[p + i * 4 + 1];
+      pal[i * 4 + 2] = d[p + i * 4];
+      pal[i * 4 + 3] = d[p + i * 4 + 3];
+    } else if (d[at] === 0x24) {
+      pal[i * 4] = d[p + i * 3 + 2];
+      pal[i * 4 + 1] = d[p + i * 3 + 1];
+      pal[i * 4 + 2] = d[p + i * 3];
+      pal[i * 4 + 3] = 255;
+    } else {
+      const c = v.getUint16(p + i * 2, true);
+      pal[i * 4] = x5(c >> 10);
+      pal[i * 4 + 1] = x5(c >> 5);
+      pal[i * 4 + 2] = x5(c);
+      pal[i * 4 + 3] = c & 0x8000 ? 255 : 0;
+    }
+  }
+  return pal;
+}
