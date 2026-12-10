@@ -1,0 +1,258 @@
+/**
+ * Їзда NFS5 (сесія «Їзда»): golden-тести даних трас (зрізи `Si`, сцени старту, межі `.edg`), фізики машин (`.sim`),
+ * зв'язку моделей з фізикою (`nfs5.car`) і прогін фізики без браузера. Без гри — пропускаються.
+ */
+import { describe, expect, it } from 'vitest';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseCrp } from '@nfs5/formats/crp';
+import { parseEdges, parseScn, parseSlices, parseStart } from '@nfs5/formats/trackData';
+import { parseSim, SIM_SIZE } from '@nfs5/formats/sim';
+import { parseCarList } from '@nfs5/formats/carList';
+import { CAR_SPECS } from '@nfs5/physics/carSpecs';
+import { NFS5_DRIVE_FILES, NFS5_TRACKS } from '@nfs5/files';
+import { Ground, Walls } from '@nfs5/physics/ground';
+import { Car, STEP } from '@nfs5/physics/car';
+import { carSpec, type CarGeometry } from '@nfs5/physics/params';
+import type { Ground as GroundT } from '@nfs5/physics/ground';
+import { Path, SliceDriver } from '@nfs5/race/driver';
+import { buildRoute } from '@nfs5/race/route';
+import { NFS5_DIR } from '../gameDirs';
+
+const GAME = join(NFS5_DIR, 'GameData');
+const has = existsSync(GAME);
+const read = (p: string) => new Uint8Array(readFileSync(join(GAME, p)));
+const text = (p: string) => new TextDecoder('latin1').decode(read(p));
+
+describe.skipIf(!has)('NFS5: дані їзди', () => {
+  it('зрізи Si: на кожній трасі, гілки в сумі — усі зрізи, крок ≈ 6 м', () => {
+    for (const t of NFS5_TRACKS) {
+      const { slices, branches } = parseSlices(parseCrp(read(`Track/${t}.crp`)));
+      expect(slices.length, t).toBeGreaterThan(50);
+      expect(branches.reduce((s, n) => s + n, 0), t).toBe(slices.length);
+      // Сегменти без розривів: сусідні зрізи ближче 20 м.
+      let k = 0;
+      for (const n of branches) {
+        for (let i = k + 1; i < k + n; i++) {
+          const a = slices[i - 1].pos, b = slices[i].pos;
+          expect(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z), `${t} ${i}`).toBeLessThan(20);
+        }
+        k += n;
+      }
+      for (const s of slices) {
+        expect(Math.hypot(s.up.x, s.up.y, s.up.z)).toBeCloseTo(1, 2);
+        expect(Math.hypot(s.forward.x, s.forward.y, s.forward.z)).toBeCloseTo(1, 1);
+      }
+    }
+    const alps = parseSlices(parseCrp(read('Track/alps.crp')));
+    expect(alps.branches).toEqual([1795, 272, 22, 16]);
+  });
+
+  it('маршрут: з точки в точку — доходить до фінішу в обидва боки, кола — замикаються', () => {
+    const out: string[] = [];
+    for (const t of NFS5_TRACKS) {
+      const { slices, branches } = parseSlices(parseCrp(read(`Track/${t}.crp`)));
+      if (/^monaco|^skidpad/.test(t)) {
+        const r = buildRoute(slices, branches, slices[0].pos, slices[0].forward, null);
+        out.push(`${t} ${r.slices.length} коло ${r.loop}`);
+        expect(r.loop, t).toBe(true);
+        continue;
+      }
+      for (const dir of ['f', 'b']) {
+        const { start, finish } = parseStart(text(`Track/${t}_${dir}start.scn`));
+        // У `_bstart` матриця та сама, що в прямому напрямку: рух — проти рядка 0.
+        const f = start!.forward;
+        const d = dir === 'f' ? f : { x: -f.x, y: -f.y, z: -f.z };
+        const r = buildRoute(slices, branches, start!.pos, d, finish!.pos);
+        out.push(`${t} ${dir} ${r.slices.length} фініш ${r.finished}`);
+        expect(r.finished, `${t} ${dir}: ${r.slices.length} зрізів`).toBe(true);
+      }
+    }
+    console.log(out.join('\n'));
+  });
+
+  it('межі .edg: усі траси — записи по 28 Б, відрізки біля зрізів', () => {
+    for (const t of NFS5_TRACKS) {
+      const edges = parseEdges(read(`Track/${t}.edg`));
+      expect(edges.length, t).toBeGreaterThan(20);
+      for (const e of edges) expect(Math.hypot(e.a.x - e.b.x, e.a.z - e.b.z), t).toBeLessThan(200);
+    }
+  });
+
+  it('сцени старту: старт і фініш на зрізах, напрямок — уздовж дороги', () => {
+    const tracks = NFS5_TRACKS.filter((t) => !/^monaco|^skidpad/.test(t));
+    for (const t of tracks) {
+      const slices = parseSlices(parseCrp(read(`Track/${t}.crp`))).slices;
+      for (const dir of ['f', 'b']) {
+        const { start, finish } = parseStart(text(`Track/${t}_${dir}start.scn`));
+        expect(start, `${t} ${dir}`).not.toBeNull();
+        expect(finish, `${t} ${dir}`).not.toBeNull();
+        const near = (p: { x: number; z: number }) => Math.min(...slices.map((s) => Math.hypot(s.pos.x - p.x, s.pos.z - p.z)));
+        expect(near(start!.pos), `${t} ${dir}`).toBeLessThan(15);
+        expect(near(finish!.pos), `${t} ${dir}`).toBeLessThan(15);
+      }
+    }
+    // Alps уперед: старт біля (−143, 0,34, 235,7), фініш біля (163, 12,7, −5305).
+    const a = parseStart(text('Track/alps_fstart.scn'));
+    expect(a.start!.pos.x).toBeCloseTo(-143.12, 1);
+    expect(a.finish!.pos.z).toBeCloseTo(-5305.45, 1);
+    expect(parseScn(text('Track/alps_cameras.scn')).some((e) => e.kind === 'CAMERA')).toBe(true);
+  });
+
+  it('.sim: усі файли — 328 Б, правдоподібні маса, передачі, крива моменту', () => {
+    const sims = readdirSync(join(GAME, 'Simulation/CarData')).filter((f) => /\.sim$/i.test(f));
+    expect(sims.length).toBe(86);
+    for (const f of sims) {
+      const raw = read(`Simulation/CarData/${f}`);
+      expect(raw.length).toBe(SIM_SIZE);
+      const s = parseSim(raw);
+      expect(s.mass, f).toBeGreaterThan(500);
+      expect(s.mass, f).toBeLessThan(2000);
+      expect(s.gears[0], f).toBeLessThan(0);
+      expect(s.gears[1], f).toBe(0);
+      for (let g = 3; g < s.gears.length; g++) expect(s.gears[g], f).toBeLessThan(s.gears[g - 1]);
+      expect(s.redline, f).toBeGreaterThan(4000);
+      expect(s.torqueLbFt.length).toBe(21);
+      expect(Math.max(...s.torqueLbFt), f).toBeGreaterThan(45);
+      expect(s.topSpeedMph, f).toBeGreaterThan(60);
+      expect(s.grip, f).toBeGreaterThan(0.9);
+    }
+    const s = parseSim(read('Simulation/CarData/356coupe11.sim'));
+    expect(s.name).toBe('1950 356 coupe 1.1L');
+    expect(s.mass).toBe(830);
+    expect(s.gearCount).toBe(4);
+    expect(s.redline).toBe(5500);
+  });
+
+  it('nfs5.car: таблиця моделей → фізика й звук збігається з файлом', () => {
+    const car = join(NFS5_DIR, 'FEData/Data/nfs5.car');
+    if (!existsSync(car)) return;
+    const list = parseCarList(new Uint8Array(readFileSync(car)));
+    expect(list.length).toBe(109);
+    expect(list[1]).toMatchObject({ model: '356_1', sim: '356coupe11', sound: 'sd1b' });
+    for (const [model, [sim, sound]] of Object.entries(CAR_SPECS)) {
+      const recs = list.filter((r) => r.model.toLowerCase() === model);
+      expect(recs.length, model).toBeGreaterThan(0);
+      expect(recs.some((r) => r.sim === sim && r.sound === sound), model).toBe(true);
+      expect(existsSync(join(GAME, `Simulation/CarData/${sim}.sim`)), sim).toBe(true);
+    }
+  });
+
+  it('список файлів їзди: усе є в грі', () => {
+    for (const f of NFS5_DRIVE_FILES) {
+      const p = f.startsWith('CarData/') ? `Simulation/${f}` : f;
+      expect(existsSync(join(GAME, p)), f).toBe(true);
+    }
+  });
+
+  it('фізика: 996 на Alps з автопілотом їде трасою без перекидань', () => {
+    const crp = parseCrp(read('Track/alps.crp'));
+    const ground = new Ground(crp);
+    const walls = new Walls(parseEdges(read('Track/alps.edg')));
+    const { slices, branches } = parseSlices(crp);
+    const pts = slices.slice(0, branches[0]).map((s) => {
+      const l = Math.hypot(s.side.x, s.side.z) || 1;
+      return { x: s.pos.x, y: s.pos.y, z: -s.pos.z, sx: s.side.x / l, sz: -s.side.z / l, half: s.widths[0] };
+    });
+    const path = new Path(pts, false);
+    const sim = parseSim(read('Simulation/CarData/996coupe34.sim'));
+    // Колеса як у моделі 996 (≈): база 2,35 м, колія 1,46 м, радіус 0,32 м.
+    const car = new Car(carSpec(sim, GEO_996));
+    const { start } = parseStart(text('Track/alps_fstart.scn'));
+    const f = start!.forward;
+    car.place(ground, start!.pos.x, start!.pos.y, -start!.pos.z, f.x, -f.z);
+    const driver = new SliceDriver(path, { lane: 0.3, latAcc: 7, pace: 1 });
+    let maxKmh = 0;
+    for (let i = 0; i < 60 / STEP; i++) {
+      driver.drive(car, car.controls);
+      car.step(ground, walls);
+      maxKmh = Math.max(maxKmh, car.forwardSpeed * 3.6);
+      const q = car.q;
+      expect(1 - 2 * (q[0] * q[0] + q[2] * q[2])).toBeGreaterThan(0.3);
+    }
+    const at = path.nearest(car.pos[0], car.pos[1], car.pos[2]);
+    // За хвилину — понад 1,2 км уздовж траси (старт — біля 42-го зрізу).
+    expect(path.dist[at] - path.dist[42]).toBeGreaterThan(1200);
+    expect(maxKmh).toBeGreaterThan(120);
+  }, 60_000);
+
+  it('фізика: розгін до найбільшої швидкості .sim, гальмування, без руху на місці', () => {
+    // Рівна земля.
+    const flat = { height: (_x: number, _z: number, _t: number, o: { y: number; nx: number; ny: number; nz: number; material: number }) => {
+      o.y = 0; o.nx = 0; o.ny = 1; o.nz = 0; o.material = 0;
+      return o;
+    } } as unknown as GroundT;
+    for (const name of ['356coupe11', '959coupe29', '996coupe34', 'GT1race']) {
+      const sim = parseSim(read(`Simulation/CarData/${name}.sim`));
+      const spec = carSpec(sim, GEO_996);
+      const car = new Car(spec);
+      car.random = () => 0.5;
+      car.place(flat, 0, 0, 0, 0, 1);
+      // Стоїть без газу.
+      for (let i = 0; i < 64; i++) car.step(flat, null);
+      expect(car.speed, name).toBeLessThan(0.01);
+      let t100 = 0;
+      let maxGear = 0;
+      car.controls.throttle = 1;
+      for (let i = 0; i < 120 / STEP; i++) {
+        car.step(flat, null);
+        if (!t100 && car.forwardSpeed * 3.6 >= 100) t100 = (i + 1) * STEP;
+        maxGear = Math.max(maxGear, car.gear);
+      }
+      const v = car.forwardSpeed;
+      // Кубічний опір відкалібровано на vmax .sim — машина доходить майже до неї.
+      expect(v / spec.vmax, name).toBeGreaterThan(0.93);
+      expect(v / spec.vmax, name).toBeLessThan(1.02);
+      expect(t100, name).toBeGreaterThan(2);
+      expect(t100, name).toBeLessThan(name.startsWith('356') ? 40 : 12);
+      expect(maxGear, name).toBeGreaterThanOrEqual(spec.topAuto - 1);
+      expect(Math.abs(car.pos[0]), name).toBeLessThan(1);
+      // Гальмо зі 100 км/год: шлях ≈ v²/2a.
+      car.place(flat, 0, 0, 0, 0, 1);
+      car.vel[2] = 100 / 3.6;
+      car.controls.throttle = 0;
+      car.controls.brake = 1;
+      let n = 0;
+      while (car.forwardSpeed > 0.1 && n < 400) {
+        car.step(flat, null);
+        n++;
+      }
+      expect(car.pos[2], name).toBeLessThan(((100 / 3.6) ** 2 / (2 * spec.brakeDecel)) * 1.4);
+      expect(car.pos[2], name).toBeGreaterThan(20);
+    }
+  });
+
+  it('фізика: поворот на рівному — стале коло без розвороту', () => {
+    const flat = { height: (_x: number, _z: number, _t: number, o: { y: number; nx: number; ny: number; nz: number; material: number }) => {
+      o.y = 0; o.nx = 0; o.ny = 1; o.nz = 0; o.material = 0;
+      return o;
+    } } as unknown as GroundT;
+    const car = new Car(carSpec(parseSim(read('Simulation/CarData/996coupe34.sim')), GEO_996));
+    car.random = () => 0.5;
+    car.place(flat, 0, 0, 0, 0, 1);
+    car.vel[2] = 20;
+    car.controls.throttle = 0.35;
+    car.controls.steer = -0.5;
+    let yaws = 0;
+    for (let i = 0; i < 10 / STEP; i++) {
+      car.step(flat, null);
+      // Ковзання (кут між курсом і швидкістю) лишається невеликим.
+      if (i > 64) {
+        const vh = Math.atan2(car.vel[0], car.vel[2]);
+        let d = Math.abs(vh - car.yaw) % (2 * Math.PI);
+        if (d > Math.PI) d = 2 * Math.PI - d;
+        expect(d).toBeLessThan(0.35);
+      }
+      yaws = car.yaw;
+    }
+    // Кермо вліво — курс росте (уліво), машина пройшла понад пів кола.
+    expect(yaws).toBeGreaterThan(Math.PI);
+  });
+});
+
+/** Колеса як у моделі 996 (≈): база 2,35 м, колія 1,46 м, радіус 0,32 м. */
+const GEO_996: CarGeometry = {
+  wheels: [[0.73, 0.32, 1.25], [-0.73, 0.32, 1.25], [0.75, 0.32, -1.1], [-0.75, 0.32, -1.1]],
+  wheelRadius: 0.32,
+  size: [1.77, 1.2, 4.4],
+};
