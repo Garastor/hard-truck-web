@@ -10,7 +10,7 @@ const GAME_ROOT = process.env.HT_GAME_ROOT ?? resolve(import.meta.dirname, '..',
 /**
  * Каталоги оригінальних ігор (лише для локальної розробки; у релізі файли надає гравець):
  * /game/ — Дальнобойщики, /game2/ — Дальнобойщики 2 (Game/Hard Truck 2 — junction на теку встановленої гри),
- * /game5/ — GameData «Porsche Unleashed».
+ * /game5/ — GameData «Porsche Unleashed», /game5/FEData/ — її меню (FEData поруч із GameData).
  */
 /**
  * Need for Speed: Porsche Unleashed — тека `GameData` гри: NFS5_DIR, інакше Game/Porsche Unleashed (junction, як для
@@ -20,6 +20,8 @@ const NFS5_LINK = resolve(GAME_ROOT, 'Porsche Unleashed');
 const NFS5_DIR = process.env.NFS5_DIR ?? (existsSync(NFS5_LINK) ? NFS5_LINK : 'D:/Games/Need For Speed - Porsche Unleashed');
 
 const GAME_DIRS: Record<string, string> = {
+  // Раніше за /game5: перший збіг префікса виграє.
+  '/game5/FEData': resolve(NFS5_DIR, 'FEData'),
   '/game5': resolve(NFS5_DIR, 'GameData'),
   '/game2': resolve(GAME_ROOT, 'Hard Truck 2'),
   '/game': resolve(GAME_ROOT, 'Hard Truck'),
