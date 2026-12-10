@@ -225,7 +225,8 @@ export class ScreenPainter {
         const f = this.font(it.props.get('fontPathName'), FONT_SMALL);
         const t = this.str(it);
         const align = layNum(it, 'align', 0);
-        const tx = align === 2 ? x - f.measure(t) / 2 : align === 1 ? x - f.measure(t) : x;
+        // align 1 — по центру (підписи в carcompare на x 321), 2 — правим краєм до x (locationQK: 429 перед значенням на 435).
+        const tx = align === 1 ? x - f.measure(t) / 2 : align === 2 ? x - f.measure(t) : x;
         f.draw(g, t, tx, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
         break;
       }

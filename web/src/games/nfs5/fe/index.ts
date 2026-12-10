@@ -14,7 +14,7 @@ import type { DriveOptions } from '../drive';
 import { NFS5_CARS } from '../files';
 import { parseIni, type Ini } from '../formats/ini';
 import { playerCars, type CarRecord } from '../formats/carDb';
-import { layNum, type LayItem, type Layout } from '../formats/lay';
+import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
@@ -312,6 +312,12 @@ export async function runFrontEnd(
     }
     if (cb === 'OPTIONS') return void soon();
     if (cb === 'PLAYGAME') return play();
+    if (cb === 'LOOPEDINC' || cb === 'LOOPEDDEC') {
+      // Стрілки обабіч карти на екрані траси — гортання трас по колу.
+      const n = tracks.length;
+      select('LoopedTrack.Track', (trackIndex() + (cb === 'LOOPEDINC' ? 1 : n - 1)) % n);
+      return;
+    }
     if (cb === 'SETTYPEQUICKRACE' && s.opponents === 0) {
       s.opponents = 3;
       save(s);
@@ -374,7 +380,14 @@ export async function runFrontEnd(
         g.restore();
       },
       overlay: (g) => {
-        if (name === 'quick') drawLogo(g, 330, 426, 100, 30);
+        // Логотип машини — віджет CarLogo макета: у швидких перегонах pos — лівий край у смузі праворуч,
+        // у налаштуваннях смуга симетрична відносно x 320, тож там логотип по центру (гіпотеза).
+        for (const it of layout.items) {
+          if (it.id !== 'NFS5.CarLogo') continue;
+          const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
+          const [lw, lh] = layPair(it, 'size') ?? [100, 30];
+          drawLogo(g, lx, ly, lw, Math.min(lh, 30), name === 'settings');
+        }
         if (name === 'location') drawTrackArt(g);
         if (toast && performance.now() < toast.until) {
           const f = listFont;
@@ -403,7 +416,7 @@ export async function runFrontEnd(
   }
 
   /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
-  const drawLogo = (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => {
+  const drawLogo = (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, center = false) => {
     const c = car();
     const sh = getShapes(`${c.logo}.fsh`);
     const k = c.logoIndex;
@@ -413,7 +426,7 @@ export async function runFrontEnd(
     const tw = a.image.width + (b?.image.width ?? 0);
     const th = Math.max(a.image.height, b?.image.height ?? 0);
     const sc = Math.min(1, w / tw, h / th);
-    const ox = x + 4;
+    const ox = center ? x - (tw * sc) / 2 : x + 4;
     const oy = y + (h - th * sc) / 2;
     g.drawImage(a.canvas, ox, oy, a.image.width * sc, a.image.height * sc);
     if (b) g.drawImage(b.canvas, ox + a.image.width * sc, oy, b.image.width * sc, b.image.height * sc);
