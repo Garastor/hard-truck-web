@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
+import { paintPixels, type CarPaint } from './carPaint';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
 export function fshTexture(im: FshImage): THREE.DataTexture {
@@ -23,10 +24,40 @@ export function fshTexture(im: FshImage): THREE.DataTexture {
   return t;
 }
 
-const hasAlpha = (im: FshImage) => {
-  for (let i = 3; i < im.rgba.length; i += 4) if (im.rgba[i] < 250) return true;
-  return false;
-};
+/** Альфа текстури: `cut` — є повністю прозорі пікселі (вирізання), `blend` — помітна частка напівпрозорих. */
+export function alphaKind(im: FshImage): { cut: boolean; blend: boolean } {
+  let zero = 0;
+  let mid = 0;
+  for (let i = 3; i < im.rgba.length; i += 4) {
+    const a = im.rgba[i];
+    if (a < 16) zero++;
+    else if (a < 240) mid++;
+  }
+  const n = im.rgba.length / 4;
+  return { cut: zero > 0, blend: mid > n * 0.03 };
+}
+
+/**
+ * Матеріал траси за описом `mt` (16 символів, як класи шарів `Porsche.exe`) і альфою текстури:
+ * - `Opaque` — без альфи;
+ * - `Normal`, `NormMatState`, `S_Normal` — вирізання за альфою (дерева, огорожі);
+ * - `FakeSort` і напівпрозорі текстури будь-якого типу (тіні під кущами, наліпки, стрілки, вода) — змішування без
+ *   запису глибини (у грі — «підроблене» сортування; у нас — після непрозорих);
+ * - `FullAmbient`, `FullAmbMatState`, `FA_*` — самосвітні (нічні вікна Монако, ліхтарі): текстура без множення на
+ *   запечене світло кутів (у грі `LayerFullAmbient`);
+ * - `UVAnimate`, `S_UVAnimate`, `FA_UVAnim*` — текстура рухається (вода; швидкість — гіпотеза, див. `UV_SCROLL`).
+ */
+export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: boolean } | null) {
+  const fullAmbient = /^(FullAmb|FA_)/.test(name);
+  const uvAnim = /UVAn/.test(name);
+  const opaque = name === 'Opaque' || !alpha;
+  const blend = !opaque && (name === 'FakeSort' || alpha!.blend);
+  const cut = !opaque && !blend && alpha!.cut;
+  return { fullAmbient, uvAnim, blend, cut };
+}
+
+/** Швидкість руху текстури матеріалів UVAnimate, повторів за секунду (гіпотеза: параметр шукати в `RM` CRP). */
+export const UV_SCROLL = new THREE.Vector2(0, 0.05);
 
 /** Сітки, зібрані в одну геометрію (z дзеркально, порядок кутів — як у даних). */
 function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.BufferGeometry {
@@ -72,6 +103,8 @@ export interface TrackScene {
   /** Центри дорожніх ділянок (`RD…`) по порядку статей — точки огляду. */
   road: THREE.Vector3[];
   triangles: number;
+  /** Анімація в кадрі (вода, згодом — небо за камерою): викликати щокадру з часом кадру в секундах. */
+  update: (camera: THREE.Camera, dt: number) => void;
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -102,7 +135,9 @@ export function buildTrack(crp: Crp, fsh: Fsh): TrackScene {
     const matrix = tr ? new THREE.Matrix4().fromArray(tr) : null;
     const code = trackCode(a);
     const placed = !!matrix && new THREE.Vector3().setFromMatrixPosition(matrix).length() > 1;
-    if (code && code !== 'ST' && code !== 'BU' && !placed) continue;
+    // Шаблони в нулі (бібліотека «смекаблів» подій: конуси, ящики, люди, машини — розставляють їх `*_st*.scn`) не
+    // показуємо; статті без `tr` (ліхтарі `PI` Монако, гелікоптер) — уже у світових координатах.
+    if (code && code !== 'ST' && code !== 'BU' && matrix && !placed) continue;
     const meshes = articleMeshes(crp, a, 0);
     for (const m of meshes) {
       if (matrix) bake(m, matrix);
@@ -117,36 +152,91 @@ export function buildTrack(crp: Crp, fsh: Fsh): TrackScene {
       road.push(b.getCenter(new THREE.Vector3()));
     }
   }
-  const textures = new Map<string, { tex: THREE.Texture; alpha: boolean }>();
+  const textures = new Map<string, { tex: THREE.Texture; alpha: { cut: boolean; blend: boolean } }>();
   const group = new THREE.Group();
+  const scrolling: THREE.Texture[] = [];
   for (const [mi, meshes] of byMaterial) {
     const mat = crp.materials[mi];
     let t = mat ? textures.get(mat.texture) : undefined;
     const im = mat ? fsh.get(mat.texture) : null;
     if (!t && im && mat) {
-      t = { tex: fshTexture(im), alpha: hasAlpha(im) };
+      t = { tex: fshTexture(im), alpha: alphaKind(im) };
       textures.set(mat.texture, t);
     }
+    const mode = trackMaterialMode(mat?.name ?? '', t?.alpha ?? null);
+    let map = t?.tex ?? null;
+    if (map && mode.uvAnim) {
+      map = map.clone();
+      scrolling.push(map);
+    }
     const material = new THREE.MeshBasicMaterial({
-      map: t?.tex ?? null,
+      map,
       color: t ? 0xffffff : 0xff00ff,
-      vertexColors: meshes.every((m) => m.colors),
-      alphaTest: t?.alpha ? 0.5 : 0,
+      vertexColors: !mode.fullAmbient && meshes.every((m) => m.colors),
+      alphaTest: mode.cut ? 0.5 : mode.blend ? 0.02 : 0,
+      transparent: mode.blend,
+      depthWrite: !mode.blend,
       side: THREE.FrontSide,
     });
     material.name = mat ? `${mat.name} ${mat.texture}` : `#${mi}`;
     const mesh = new THREE.Mesh(mergeGeometry(meshes, null), material);
     mesh.name = material.name;
+    if (mode.blend) mesh.renderOrder = 1;
     group.add(mesh);
   }
-  return { group, road, triangles };
+  const update = (_camera: THREE.Camera, dt: number) => {
+    for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
+  };
+  return { group, road, triangles, update };
+}
+
+/** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */
+export interface CarLook {
+  /** Машина в меню оригіналу (`frontend=1` у секціях `.tpg`); у грі — false. */
+  frontend?: boolean;
+  /** Тест-драйв (`testdrive=1`). */
+  testdrive?: boolean;
+  /** Перегони — показувати номер (`racedecal=1`). */
+  race?: boolean;
+  /** Вибраний варіант для «слотів» `textureN=<слот>` секцій `.tpg` (13 — диски коліс…); без запису — 0. */
+  options?: Map<number, number>;
+  /** Фарба: секція `.clr` (render/carPaint.ts). */
+  paint?: CarPaint | null;
 }
 
 /**
- * Сторінки текстур машини: шматки вбудованих FSH (чи спільних — `global` у `.tpg`, за іменем файлу) на своїх місцях,
- * дзеркальні сторінки — віддзеркалені копії.
+ * Чи малювати зображення `name` файлу `file` (з 0) на сторінці. Секція `.tpg` `[file<N>.<ім'я>]` описує умови:
+ * `frontend`/`testdrive` — лише в меню чи тест-драйві (0 — лише поза ними), `racedecal=1` — лише в перегонах,
+ * `geometryK`+`typeK` — деталь цього стилю (купе: дах `top`, кабріолет: `top1`), `textureK`+`typeK` — варіант
+ * «слота» (13 — диски коліс `whg`…`whg4`). Зображення без секції — завжди. Кілька зображень на тому самому місці
+ * сторінки (дах купе й кабріолета) розводять саме ці умови — інакше останнє перекривало попереднє.
  */
-export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>): (THREE.Texture | null)[] {
+export function imageShown(tpg: Tpg, file: number, name: string, style: TpgStyle | null, look: CarLook = {}): boolean {
+  const sec = tpg.ini.get(`file${file + 1}.${name.trim().toLowerCase()}`);
+  if (!sec) return true;
+  const flag = (k: string) => (sec.has(k) ? Number(sec.get(k)) : null);
+  const fe = flag('frontend');
+  if (fe !== null && fe !== (look.frontend ? 1 : 0)) return false;
+  const td = flag('testdrive');
+  if (td !== null && td !== (look.testdrive ? 1 : 0)) return false;
+  if (flag('racedecal') === 1 && !look.race) return false;
+  const count = flag('count') ?? 0;
+  if (!count) return true;
+  for (let j = 1; j <= count; j++) {
+    const type = flag(`type${j}`) ?? 0;
+    const geometry = flag(`geometry${j}`);
+    const slot = flag(`texture${j}`);
+    if (geometry !== null && (style?.types.get(geometry) ?? 0) === type) return true;
+    if (slot !== null && (look.options?.get(slot) ?? 0) === type) return true;
+  }
+  return false;
+}
+
+/**
+ * Сторінки текстур машини: шматки вбудованих FSH (чи спільних — `global` у `.tpg`, за іменем файлу) на своїх місцях
+ * (лише зображення, які показує `imageShown`), пофарбовані за `look.paint`; дзеркальні сторінки — віддзеркалені копії.
+ */
+export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null = null, look: CarLook = {}): (THREE.Texture | null)[] {
   const canvases = tpg.pages.map((p) => {
     const c = document.createElement('canvas');
     c.width = p.width;
@@ -160,8 +250,13 @@ export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>): (THREE.T
     const page = canvases[f.page];
     if (!fsh || !page) return;
     const g = page.getContext('2d')!;
+    // Фарбуємо лише зовнішні текстури кузова (exterior.fsh); салон має свої рівні альфи (50, 205) — гіпотеза: не фарба.
+    const paintable = f.name.toLowerCase() === 'exterior.fsh' && look.paint ? look.paint : null;
     for (const im of fsh.images) {
-      g.putImageData(new ImageData(new Uint8ClampedArray(im.rgba), im.width, im.height), im.x, im.y);
+      if (!imageShown(tpg, i, im.name, style, look)) continue;
+      const px = new Uint8ClampedArray(im.rgba);
+      if (paintable) paintPixels(px, paintable);
+      g.putImageData(new ImageData(px, im.width, im.height), im.x, im.y);
     }
     filled[f.page] = true;
   });
@@ -198,8 +293,8 @@ export interface CarScene {
 }
 
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
-export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>): CarScene {
-  const pages = carPages(crp, tpg, shared);
+export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>, look: CarLook = {}): CarScene {
+  const pages = carPages(crp, tpg, shared, style, look);
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
   const materialFor = (mi: number) => {
@@ -207,7 +302,17 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const tex = def ? pages[def.page] ?? null : null;
-      m = new THREE.MeshLambertMaterial({ map: tex, color: tex ? 0xffffff : 0x888888, alphaTest: 0.5, side: THREE.FrontSide });
+      // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
+      // напівпрозоре змішування.
+      const glass = def?.name === 'CarWindow';
+      m = new THREE.MeshLambertMaterial({
+        map: tex,
+        color: tex ? 0xffffff : 0x888888,
+        alphaTest: glass ? 0 : 0.03,
+        transparent: glass,
+        depthWrite: !glass,
+        side: THREE.FrontSide,
+      });
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       materials.set(mi, m);
     }

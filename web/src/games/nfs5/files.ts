@@ -23,11 +23,31 @@ export const NFS5_CARS = [
 /** Спільні текстури машин (`.tpg`: `fileN=shadow.fsh` з `global=`) — тіні коліс, скло салону, водій, верх кабріолета. */
 export const NFS5_CAR_SHARED = ['Shadow.fsh', 'INTGLASS.FSH', 'Head.fsh', 'Suit.fsh', 'Cabrio.fsh'];
 
+/** Імена файлів неба траси в `Track/Sky` (регістр — як у грі). */
+export const NFS5_SKY: Record<string, { txt: string; fsh: string; bin: string }> = Object.fromEntries(
+  NFS5_TRACKS.map((t) => {
+    const cap = t[0].toUpperCase() + t.slice(1);
+    if (t === 'alps') return [t, { txt: 'Alps.txt', fsh: 'Alps.fsh', bin: 'alps.bin' }];
+    if (t === 'foothills') return [t, { txt: 'foothills.txt', fsh: 'foothills.fsh', bin: 'foothills.bin' }];
+    if (t === 'forest') return [t, { txt: 'forest.txt', fsh: 'Forest.fsh', bin: 'Forest.bin' }];
+    return [t, { txt: `${cap}.txt`, fsh: `${cap}.fsh`, bin: `${cap}.bin` }];
+  }),
+);
+
 /**
  * Файли вигляду (небо, фарба `.clr`, розстановка об'єктів…) — список сесії «Вигляд» (гілка nfs5-look). Шляхи від
  * `GameData/`. Окремі списки — щоб паралельні гілки не правили ті самі рядки.
  */
-export const NFS5_LOOK_FILES: string[] = [];
+export const NFS5_LOOK_FILES: string[] = [
+  // Фарба (`.clr` є не в усіх машин: без нього — текстура як є).
+  ...[
+    '356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'cop356',
+    'cop930', 'cop930_german', 'cop993', 'cop993_german', 'eas3', 'eden2', 'f901', 'f996', 'fboxster', 'gt1', 'gt2',
+    'gt3', 'postship',
+  ].map((c) => `CarModel/${c}.clr`),
+  // Небо (Track/Sky): опис шарів, текстури, налаштування атмосфери.
+  ...Object.values(NFS5_SKY).flatMap((n) => [`Track/Sky/${n.txt}`, `Track/Sky/${n.fsh}`, `Track/Sky/${n.bin}`]),
+];
 
 /** Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive). */
 export const NFS5_DRIVE_FILES: string[] = [];
