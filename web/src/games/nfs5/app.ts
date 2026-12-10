@@ -1,8 +1,7 @@
 /**
  * Need for Speed: Porsche Unleashed — вхід гри (Docs/nfs5/plan.md): меню, переглядач, їзда.
- * Адреса: `/nfs5/` — меню; `?mode=view&track=alps` / `?mode=view&car=356_1` — переглядач;
+ * Адреса: `/nfs5/` — оригінальні меню з FEData (fe/), `?mode=menu` — просте своє меню; `?mode=view&track=alps` / `?mode=view&car=356_1` — переглядач;
  * `?mode=drive&track=alps&car=996&style=0&color=1&opponents=3` — одразу в їзду (налагодження);
- * `?mode=fe` — оригінальні меню з FEData (у роботі; коли будуть готові — стануть типовими замість простого меню).
  */
 import { cachedSource } from '@shared/gameStore';
 import type { GameContext } from '@shared/gameContext';
@@ -12,7 +11,7 @@ import type { DriveOptions } from './drive';
 export async function runNfs5(ctx: GameContext): Promise<void> {
   const source = cachedSource(nfs5DevSource, NFS5_FILES);
   const params = new URLSearchParams(location.search);
-  const mode = params.get('mode') ?? (params.has('track') || params.has('car') ? 'view' : 'menu');
+  const mode = params.get('mode') ?? (params.has('track') || params.has('car') ? 'view' : 'fe');
   if (mode === 'view') return (await import('./ui/viewer')).runViewer(ctx, source);
   const toMenu = () => {
     const url = new URL(location.href);

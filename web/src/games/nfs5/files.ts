@@ -85,14 +85,15 @@ export const NFS5_MENU_FILES: string[] = [
     'gt2', 'gt3'].map((c) => `CarModel/${c}.clr`),
 ];
 
-export const NFS5_REQUIRED: string[] = [
+/** Усі потрібні файли (списки сесій можуть перетинатися — напр., `.clr` у вигляду й меню, тож без повторів). */
+export const NFS5_REQUIRED: string[] = [...new Set([
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.crp`, `Track/${t}.fsh`]),
   ...NFS5_CARS.flatMap((c) => [`CarModel/${c}.crp`, `CarModel/${c}.tpg`]),
   ...NFS5_CAR_SHARED.map((f) => `CarModel/${f}`),
   ...NFS5_LOOK_FILES,
   ...NFS5_DRIVE_FILES,
   ...NFS5_MENU_FILES,
-];
+])];
 
 export const NFS5_FILES: FileSet<'nfs5'> = {
   game: 'nfs5',
