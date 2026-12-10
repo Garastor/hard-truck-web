@@ -20,9 +20,10 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
-import { FONT_BUTTON, ScreenPainter, prepare, type Bindings, type Choice } from './screen';
+import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Choice } from './screen';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
+import { clearRecords, formatTime, loadRecords } from './records';
 
 const KEY = 'nfs5.fe.v1';
 
@@ -153,6 +154,7 @@ export async function runFrontEnd(
   await assets.init();
   const strings = new FeStrings(assets.loc);
   const listFont = await assets.font(FONT_BUTTON);
+  const smallFont = await assets.font(FONT_SMALL);
   const view = new FeView(ctx.overlay, () => listFont);
   const car3d = new Car3d(ctx.renderer, source);
   const car3dB = new Car3d(ctx.renderer, source);
@@ -372,7 +374,11 @@ export async function runFrontEnd(
   const watch = (acc: string): string => {
     if (/^(LoopedTrack|Track1)\.Track$/.test(acc)) return trackName(tracks[trackIndex()]);
     if (/\(DIFFICULTY\)$/.test(acc)) return OWN.difficulty[s.difficulty] ?? '';
-    if (/\(RECORDTIME\)$/.test(acc)) return OWN.none;
+    if (/\(RECORDTIME\)$/.test(acc)) {
+      const best = loadRecords(s.track, s.reverse)[0];
+      return best ? formatTime(best.time) : OWN.none;
+    }
+    if (acc === 'Record.Track') return `${trackName(tracks[trackIndex()])}, ${s.reverse ? OWN.backward : OWN.forward}`;
     const cmp = /^CarCompare\.Data\((.+)\)$/.exec(acc);
     if (cmp) {
       const m = metric(cmp[1]);
@@ -382,9 +388,9 @@ export async function runFrontEnd(
   };
 
   // Екрани.
-  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare';
+  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records';
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
   };
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
@@ -393,7 +399,7 @@ export async function runFrontEnd(
 
   const SOON_CALLBACKS = new Set(['SETTYPECAREERMODE', 'SETTYPEFACTORYDRIVER', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
     'SETTYPEKNOCKOUT', 'SETTYPEQUICKKNOCKOUT']);
-  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'garage', 'trackrecords', 'protocol',
+  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'garage', 'protocol',
     'selectname', 'knockout', 'quickknockout']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -446,6 +452,8 @@ export async function runFrontEnd(
     if (cb === 'OPTIONS') return void (current !== 'options' && show('options'));
     if (cb === 'PLAYGAME') return play();
     if (cb === 'CARCOMPARE.MERGEDCAR' || dest === 'carcompare') return void show('compare');
+    if (dest === 'trackrecords') return void show('records');
+    if (cb === 'RESETRECORDS') return clearRecords(s.track, s.reverse);
     if (cb === 'LOOPEDINC' || cb === 'LOOPEDDEC') {
       // Стрілки обабіч карти на екрані траси — гортання трас по колу.
       const n = tracks.length;
@@ -558,6 +566,7 @@ export async function runFrontEnd(
           drawLogo(g, which, lx, ly, lw, Math.min(lh, 30), align);
         }
         if (name === 'location') drawTrackArt(g);
+        if (name === 'records') drawRecords(g, layout);
         if (name === 'options') {
           // Смуга над полями (у налаштуваннях там логотип машини).
           const f = listFont;
@@ -612,6 +621,44 @@ export async function runFrontEnd(
       car3dB.render(t, false);
     };
   }
+
+  /**
+   * Таблиця рекордів у полі ListBox `trackrecords.lay`: стовпці між роздільниками ID_RECORDPLAYERPOS / CARPOS /
+   * TIMEPOS — місце, гравець, машина, час (fe/records.ts).
+   */
+  const drawRecords = (g: CanvasRenderingContext2D, layout: Layout) => {
+    const at = (n: string) => layPair(layout.items.find((i) => i.name === n) ?? { index: 0, id: '', name: '', props: new Map() }, 'pos');
+    const box = layout.items.find((i) => i.id === 'NFS5.ListBox');
+    const [bx, by] = (box && layPair(box, 'pos')) ?? [177, 223];
+    const bw = box ? layNum(box, 'width', 288) : 288;
+    const bh = box ? layNum(box, 'selectionboxmaxheight', 118) : 118;
+    const xPlayer = at('ID_RECORDPLAYERPOS')?.[0] ?? 193;
+    const xCar = at('ID_RECORDCARPOS')?.[0] ?? 281;
+    const xTime = at('ID_RECORDTIMEPOS')?.[0] ?? 402;
+    const f = smallFont;
+    const list = loadRecords(s.track, s.reverse);
+    if (!list.length) {
+      const t = OWN.noRecords;
+      f.draw(g, t, Math.round(bx + bw / 2 - f.measure(t) / 2), Math.round(by + bh / 2 - f.height / 2), '#101010');
+      return;
+    }
+    const row = Math.floor(bh / Math.max(list.length, 9));
+    const fit = (t: string, w: number) => {
+      let u = t;
+      while (u.length > 1 && f.measure(u) > w) u = u.slice(0, -1);
+      return u === t ? t : `${u.slice(0, -1)}…`;
+    };
+    list.slice(0, Math.floor(bh / row)).forEach((e, k) => {
+      const y = by + 1 + k * row;
+      const cells: [string, number, number][] = [
+        [String(k + 1), bx, xPlayer],
+        [fit(e.player, xCar - xPlayer - 6), xPlayer, xCar],
+        [fit(e.car, xTime - xCar - 6), xCar, xTime],
+        [formatTime(e.time), xTime, bx + bw],
+      ];
+      for (const [t, a, b] of cells) f.draw(g, t, Math.round((a + b) / 2 - f.measure(t) / 2), y, '#101010');
+    });
+  };
 
   /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
   const drawLogo = (
