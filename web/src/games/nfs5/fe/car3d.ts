@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import type { FileSource } from '@shared/source';
 import { NFS5_CAR_SHARED } from '../files';
+import type { ClrSection } from '../formats/clr';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
@@ -36,9 +37,9 @@ export class Car3d {
     this.scene.add(back);
   }
 
-  /** Показати машину (crp — модель, style — номер стилю з 0). Повторний виклик з тим самим — нічого. */
-  async show(crp: string, style: number): Promise<void> {
-    const key = `${crp}#${style}`;
+  /** Показати машину (crp — модель, style — номер стилю з 0, paint — секція `.clr`). Те саме вдруге — нічого. */
+  async show(crp: string, style: number, paint: ClrSection | null = null): Promise<void> {
+    const key = `${crp}#${style}#${paint ? paint.colors.map((c) => `${c.r},${c.g},${c.b}`).join(';') : '-'}`;
     if (key === this.wanted) return;
     this.wanted = key;
     this.shared ??= Promise.all(
@@ -51,7 +52,7 @@ export class Car3d {
     ]);
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
-    const car = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared).group;
+    const car = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint: paint ? { section: paint } : null }).group;
     const box = new THREE.Box3().setFromObject(car);
     const c = box.getCenter(new THREE.Vector3());
     car.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));

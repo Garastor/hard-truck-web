@@ -12,7 +12,7 @@ import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import type { DriveOptions } from '../drive';
 import { NFS5_CARS } from '../files';
-import { parseIni, type Ini } from '../formats/ini';
+import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
 import { playerCars, type CarRecord } from '../formats/carDb';
 import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
@@ -65,16 +65,14 @@ function save(s: Saved): void {
 interface Paint {
   main: string;
   stripe: string;
+  /** Секція `.clr` для фарбування 3D-машини (`buildCar(..., { paint: { section } })`). */
+  section: ClrSection;
 }
 
-function paints(ini: Ini): Paint[] {
-  const out: Paint[] = [];
-  for (let i = 1; ini.has(`section${i}`); i++) {
-    const s = ini.get(`section${i}`)!;
-    const rgb = (k: number) => `rgb(${s.get(`color${k}.r`) ?? 128},${s.get(`color${k}.g`) ?? 128},${s.get(`color${k}.b`) ?? 128})`;
-    out.push({ main: rgb(1), stripe: rgb(2) });
-  }
-  return out;
+/** Варіанти фарби з `CarModel/<crp>.clr` (formats/clr.ts): свотч — color1, смуга — color2. */
+function paints(sections: ClrSection[]): Paint[] {
+  const css = (c: ClrColor | undefined) => (c ? `rgb(${c.r},${c.g},${c.b})` : 'rgb(128,128,128)');
+  return sections.map((section) => ({ main: css(section.colors[0]), stripe: css(section.colors[1]), section }));
 }
 
 /** Ера машини для картинки в овалі (`C`, `G`, `E`, `M` + 1/2 — фони FEData/Art; межі років — *гіпотеза*). */
@@ -110,7 +108,7 @@ export async function runFrontEnd(
   const carPaints = (crp: string) => {
     let p = clrCache.get(crp.toLowerCase());
     if (!p) {
-      p = source.read(`CarModel/${crp}.clr`).then((d) => paints(parseIni(d))).catch(() => []);
+      p = source.read(`CarModel/${crp}.clr`).then((d) => paints(parseClr(d))).catch(() => []);
       clrCache.set(crp.toLowerCase(), p);
     }
     return p;
@@ -271,7 +269,7 @@ export async function runFrontEnd(
     const c = car();
     save(s);
     const opts: Omit<DriveOptions, 'onExit'> = {
-      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
+      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color + 1, reverse: s.reverse,
       opponents: s.opponents,
     };
     view.destroy();
@@ -402,14 +400,14 @@ export async function runFrontEnd(
     };
     view.setPainter(new ScreenPainter(prep, strings, bind));
     const car3dItem = layout.items.find((i) => i.id === 'NFS5.3DCAR');
-    if (car3dItem) void car3d.show(car().crp, car().style);
+    if (car3dItem) void car3d.show(car().crp, car().style, currentPaints[s.color]?.section ?? null);
     view.onFrame = (t) => {
       if (car3dItem && current === name) {
         const [x, y] = (car3dItem.props.get('pos') ?? '0,0').split(',').map(Number);
         const [w, h] = (car3dItem.props.get('size') ?? '0,0').split(',').map(Number);
         const r = view.rect;
         car3d.rect = { x: r.x + x * r.s, y: r.y + y * r.s, w: w * r.s, h: h * r.s };
-        void car3d.show(car().crp, car().style);
+        void car3d.show(car().crp, car().style, currentPaints[s.color]?.section ?? null);
       } else car3d.hide();
       car3d.render(t);
     };
