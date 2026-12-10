@@ -20,7 +20,9 @@ interface ListState {
   pick(i: number): void;
 }
 
-const ROW = 16;
+/** Висота рядка списку: 16 — як у меню на ПК; на телефоні (грубий вказівник чи низький екран) — під палець. */
+const rowHeight = (): number =>
+  matchMedia('(pointer: coarse)').matches || innerHeight < 500 ? 24 : 16;
 const LIST = { x: 150, y: 60, w: 340, h: 352 };
 
 export class FeView {
@@ -82,7 +84,7 @@ export class FeView {
 
   /** Відкрити список варіантів. */
   openList(title: string, labels: string[], index: number, pick: (i: number) => void, swatches?: string[]): void {
-    const visible = Math.floor((LIST.h - 24) / ROW);
+    const visible = Math.floor((LIST.h - 24) / rowHeight());
     this.list = { title, labels, swatches, index, scroll: Math.max(0, Math.min(index - (visible >> 1), labels.length - visible)), pick };
   }
 
@@ -170,7 +172,7 @@ export class FeView {
     if (this.list && this.listDrag) {
       const dy = y - this.listDrag.y;
       if (Math.abs(dy) > 4) this.listDrag.moved = true;
-      this.list.scroll = this.clampScroll(this.listDrag.scroll - dy / ROW);
+      this.list.scroll = this.clampScroll(this.listDrag.scroll - dy / rowHeight());
       return;
     }
     if (e.pointerType === 'mouse' && !this.list) this.hover = this.hitAt(x, y, false)?.hit.item ?? null;
@@ -205,7 +207,7 @@ export class FeView {
   };
 
   private visibleRows(): number {
-    return Math.floor((LIST.h - 24) / ROW);
+    return Math.floor((LIST.h - 24) / rowHeight());
   }
 
   private clampScroll(s: number): number {
@@ -219,7 +221,7 @@ export class FeView {
       this.list = null;
       return;
     }
-    const row = Math.floor((y - LIST.y - 22) / ROW + l.scroll);
+    const row = Math.floor((y - LIST.y - 22) / rowHeight() + l.scroll);
     if (y > LIST.y + 22 && row >= 0 && row < l.labels.length) {
       this.list = null;
       l.pick(row);
@@ -248,19 +250,19 @@ export class FeView {
     const first = Math.floor(l.scroll);
     const rows = this.visibleRows() + 1;
     for (let k = first; k < Math.min(l.labels.length, first + rows); k++) {
-      const ry = LIST.y + 22 + (k - l.scroll) * ROW;
+      const ry = LIST.y + 22 + (k - l.scroll) * rowHeight();
       if (k === l.index) {
         g.fillStyle = 'rgba(255,187,0,0.18)';
-        g.fillRect(LIST.x + 2, ry, LIST.w - 4, ROW);
+        g.fillRect(LIST.x + 2, ry, LIST.w - 4, rowHeight());
       }
       let tx = LIST.x + 10;
       const sw = l.swatches?.[k];
       if (sw) {
         g.fillStyle = sw;
-        g.fillRect(tx, ry + 3, 24, ROW - 6);
+        g.fillRect(tx, ry + 3, 24, rowHeight() - 6);
         tx += 30;
       }
-      f.draw(g, l.labels[k], tx, ry + Math.round((ROW - f.height) / 2), k === l.index ? '#ffbb00' : '#ffffff');
+      f.draw(g, l.labels[k], tx, ry + Math.round((rowHeight() - f.height) / 2), k === l.index ? '#ffbb00' : '#ffffff');
     }
     g.restore();
     // Смуга прокручування.
