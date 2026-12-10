@@ -81,6 +81,8 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   hud.append(back, pick, styleSel, prev, next);
 
   let current: THREE.Object3D | null = null;
+  /** Анімація поточної сцени (вода, небо). */
+  let animate: ((camera: THREE.Camera, dt: number) => void) | null = null;
   let road: THREE.Vector3[] = [];
   let roadAt = 0;
   let tpg: Tpg | null = null;
@@ -131,6 +133,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         const t = buildTrack(parseCrp(crpRaw), parseFsh(fshRaw));
         setObject(t.group);
         road = state.road = chainRoad(t.road);
+        animate = t.update;
         styleSel.hidden = true;
         prev.hidden = next.hidden = !road.length;
         scene.background = new THREE.Color(0x8fb4d8);
@@ -153,6 +156,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         );
         const c = buildCar(crp, tpg, st, shared);
         setObject(c.group);
+        animate = null;
         road = [];
         prev.hidden = next.hidden = true;
         scene.background = new THREE.Color(0x30343a);
@@ -187,8 +191,11 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     camera.updateProjectionMatrix();
   };
   window.addEventListener('resize', resize);
+  const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 0.1);
     controls.update();
+    animate?.(camera, dt);
     renderer.render(scene, camera);
   });
 

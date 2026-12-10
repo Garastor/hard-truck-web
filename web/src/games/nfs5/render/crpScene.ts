@@ -23,10 +23,40 @@ export function fshTexture(im: FshImage): THREE.DataTexture {
   return t;
 }
 
-const hasAlpha = (im: FshImage) => {
-  for (let i = 3; i < im.rgba.length; i += 4) if (im.rgba[i] < 250) return true;
-  return false;
-};
+/** Альфа текстури: `cut` — є повністю прозорі пікселі (вирізання), `blend` — помітна частка напівпрозорих. */
+export function alphaKind(im: FshImage): { cut: boolean; blend: boolean } {
+  let zero = 0;
+  let mid = 0;
+  for (let i = 3; i < im.rgba.length; i += 4) {
+    const a = im.rgba[i];
+    if (a < 16) zero++;
+    else if (a < 240) mid++;
+  }
+  const n = im.rgba.length / 4;
+  return { cut: zero > 0, blend: mid > n * 0.03 };
+}
+
+/**
+ * Матеріал траси за описом `mt` (16 символів, як класи шарів `Porsche.exe`) і альфою текстури:
+ * - `Opaque` — без альфи;
+ * - `Normal`, `NormMatState`, `S_Normal` — вирізання за альфою (дерева, огорожі);
+ * - `FakeSort` і напівпрозорі текстури будь-якого типу (тіні під кущами, наліпки, стрілки, вода) — змішування без
+ *   запису глибини (у грі — «підроблене» сортування; у нас — після непрозорих);
+ * - `FullAmbient`, `FullAmbMatState`, `FA_*` — самосвітні (нічні вікна Монако, ліхтарі): текстура без множення на
+ *   запечене світло кутів (у грі `LayerFullAmbient`);
+ * - `UVAnimate`, `S_UVAnimate`, `FA_UVAnim*` — текстура рухається (вода; швидкість — гіпотеза, див. `UV_SCROLL`).
+ */
+export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: boolean } | null) {
+  const fullAmbient = /^(FullAmb|FA_)/.test(name);
+  const uvAnim = /UVAn/.test(name);
+  const opaque = name === 'Opaque' || !alpha;
+  const blend = !opaque && (name === 'FakeSort' || alpha!.blend);
+  const cut = !opaque && !blend && alpha!.cut;
+  return { fullAmbient, uvAnim, blend, cut };
+}
+
+/** Швидкість руху текстури матеріалів UVAnimate, повторів за секунду (гіпотеза: параметр шукати в `RM` CRP). */
+export const UV_SCROLL = new THREE.Vector2(0, 0.05);
 
 /** Сітки, зібрані в одну геометрію (z дзеркально, порядок кутів — як у даних). */
 function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.BufferGeometry {
@@ -72,6 +102,8 @@ export interface TrackScene {
   /** Центри дорожніх ділянок (`RD…`) по порядку статей — точки огляду. */
   road: THREE.Vector3[];
   triangles: number;
+  /** Анімація в кадрі (вода, згодом — небо за камерою): викликати щокадру з часом кадру в секундах. */
+  update: (camera: THREE.Camera, dt: number) => void;
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -119,29 +151,42 @@ export function buildTrack(crp: Crp, fsh: Fsh): TrackScene {
       road.push(b.getCenter(new THREE.Vector3()));
     }
   }
-  const textures = new Map<string, { tex: THREE.Texture; alpha: boolean }>();
+  const textures = new Map<string, { tex: THREE.Texture; alpha: { cut: boolean; blend: boolean } }>();
   const group = new THREE.Group();
+  const scrolling: THREE.Texture[] = [];
   for (const [mi, meshes] of byMaterial) {
     const mat = crp.materials[mi];
     let t = mat ? textures.get(mat.texture) : undefined;
     const im = mat ? fsh.get(mat.texture) : null;
     if (!t && im && mat) {
-      t = { tex: fshTexture(im), alpha: hasAlpha(im) };
+      t = { tex: fshTexture(im), alpha: alphaKind(im) };
       textures.set(mat.texture, t);
     }
+    const mode = trackMaterialMode(mat?.name ?? '', t?.alpha ?? null);
+    let map = t?.tex ?? null;
+    if (map && mode.uvAnim) {
+      map = map.clone();
+      scrolling.push(map);
+    }
     const material = new THREE.MeshBasicMaterial({
-      map: t?.tex ?? null,
+      map,
       color: t ? 0xffffff : 0xff00ff,
-      vertexColors: meshes.every((m) => m.colors),
-      alphaTest: t?.alpha ? 0.5 : 0,
+      vertexColors: !mode.fullAmbient && meshes.every((m) => m.colors),
+      alphaTest: mode.cut ? 0.5 : mode.blend ? 0.02 : 0,
+      transparent: mode.blend,
+      depthWrite: !mode.blend,
       side: THREE.FrontSide,
     });
     material.name = mat ? `${mat.name} ${mat.texture}` : `#${mi}`;
     const mesh = new THREE.Mesh(mergeGeometry(meshes, null), material);
     mesh.name = material.name;
+    if (mode.blend) mesh.renderOrder = 1;
     group.add(mesh);
   }
-  return { group, road, triangles };
+  const update = (_camera: THREE.Camera, dt: number) => {
+    for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
+  };
+  return { group, road, triangles, update };
 }
 
 /**
