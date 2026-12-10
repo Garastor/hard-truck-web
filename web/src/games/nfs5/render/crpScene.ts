@@ -8,6 +8,7 @@
  * кутів лишаємо як є — у Three.js лицьова якраз та, що проти годинникової.
  */
 import * as THREE from 'three';
+import { createCarLight, litCarMaterial, type CarLight } from './carLight';
 import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
@@ -287,6 +288,11 @@ export function inStyle(a: CrpArticle, style: TpgStyle | null): boolean {
 
 export interface CarScene {
   group: THREE.Group;
+  /**
+   * Світло машини (render/carLight.ts): машину освітлюють ці кольори, а не світла сцени. На трасі — щокадру
+   * `trackCarLight(...).update(car.light, позиція)`; без траси — типове світло.
+   */
+  light: CarLight;
   triangles: number;
   /** Статті, що потрапили в модель (для налагодження). */
   shown: string[];
@@ -297,6 +303,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const pages = carPages(crp, tpg, shared, style, look);
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
+  const light = createCarLight();
   const materialFor = (mi: number) => {
     let m = materials.get(mi);
     if (!m) {
@@ -305,7 +312,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
       // напівпрозоре змішування.
       const glass = def?.name === 'CarWindow';
-      m = new THREE.MeshLambertMaterial({
+      const basic = new THREE.MeshBasicMaterial({
         map: tex,
         color: tex ? 0xffffff : 0x888888,
         alphaTest: glass ? 0 : 0.03,
@@ -313,6 +320,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         depthWrite: !glass,
         side: THREE.FrontSide,
       });
+      litCarMaterial(basic, light, def?.name === 'CarInt');
+      m = basic;
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       materials.set(mi, m);
     }
@@ -342,5 +351,5 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     group.add(node);
     shown.push(a.name);
   }
-  return { group, triangles, shown };
+  return { group, light, triangles, shown };
 }

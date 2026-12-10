@@ -48,6 +48,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ].map((c) => `CarModel/${c}.clr`),
   // Небо (Track/Sky): опис шарів, текстури, налаштування атмосфери.
   ...Object.values(NFS5_SKY).flatMap((n) => [`Track/Sky/${n.txt}`, `Track/Sky/${n.fsh}`, `Track/Sky/${n.bin}`]),
+  // Світло машини на трасі (`.map`) і текстури відблисків на кузові (`.env`).
+  ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
 ];
 
 /** Траси з точкою старту (`Track/<траса>_fstart.scn`, `_bstart.scn`); кола Монако й skidpad — без них. */
