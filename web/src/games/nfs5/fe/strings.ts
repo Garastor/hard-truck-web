@@ -120,6 +120,24 @@ export const OWN = {
   loading: 'завантаження...',
   race: 'старт',
   none: '—',
+  // Опції керування на телефоні (власний екран на макеті settings.lay).
+  options: 'опції',
+  optTitle: 'керування на телефоні',
+  optPedals: 'педалі',
+  optPedalsValues: ['праворуч', 'ліворуч'],
+  optPedalsHelp: 'Де газ і гальмо: праворуч (кермо ліворуч) чи навпаки',
+  optSteer: 'кермо',
+  optSteerValues: ['кнопки', 'нахил'],
+  optSteerHelp: 'Кермувати кнопками чи нахилом телефона',
+  optSens: 'чутливість',
+  optSensHelp: 'Як швидко кермо доходить до упору',
+  optSize: 'кнопки',
+  optSizeValues: ['малі', 'середні', 'великі'],
+  optSizeHelp: 'Розмір сенсорних кнопок у їзді',
+  optCamera: 'камера',
+  optCameraValues: ['ззаду', 'ззаду далеко', 'з капота', 'з кабіни'],
+  optCameraHelp: 'Камера на старті заїзду',
+  done: 'готово',
 };
 
 export class FeStrings {

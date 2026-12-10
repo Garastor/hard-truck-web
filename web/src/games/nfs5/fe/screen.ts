@@ -43,6 +43,8 @@ export interface Bindings {
   enabled?(item: LayItem): boolean;
   /** Перекрити текст елемента (власні пункти, «скоро»). */
   text?(item: LayItem): string | null;
+  /** Перекрити рядок підказки елемента (власні пункти). */
+  helpText?(item: LayItem): string | null;
   /** Чи показувати елемент. */
   visible?(item: LayItem): boolean;
   /** Підкладка під овалом/машиною: прямокутник у координатах 640×480. */
@@ -142,6 +144,8 @@ export class ScreenPainter {
   }
 
   private help(item: LayItem): string {
+    const own = this.bind.helpText?.(item);
+    if (own != null) return own;
     const id = layNum(item, 'helptext', 0);
     return id ? this.strings.get(id) : '';
   }

@@ -38,12 +38,61 @@ interface Saved {
   traction: number;
   roof: number;
   damage: number;
+  // Керування на телефоні (екран «опції»; читає їзда).
+  /** Газ і гальмо ліворуч, кермо праворуч. */
+  pedalsLeft: boolean;
+  /** Кермо: кнопки чи нахил телефона. */
+  steerMode: 'buttons' | 'tilt';
+  /** Множник швидкості керма з кнопок / кута нахилу, 0.5…1.5. */
+  steerSensitivity: number;
+  /** Множник розміру сенсорних кнопок: 0.8, 1, 1.25. */
+  buttonScale: number;
+  /** Камера на старті: 0 ззаду, 1 ззаду далеко, 2 з капота, 3 з кабіни (порядок CAMERAS у drive.ts). */
+  camera: number;
 }
 
 const DEFAULT: Saved = {
   car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
   transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
+  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, camera: 0,
 };
+
+/** Варіанти чутливості керма й розміру кнопок (опції). */
+const SENSITIVITY = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5];
+const BUTTON_SCALE = [0.8, 1, 1.25];
+
+/**
+ * Опції (кнопка «опції...» нижньої панелі) — власний екран порту на макеті `settings.lay`: ті самі п'ять полів,
+ * але з керуванням на телефоні замість налаштувань машини. В оригіналі опції — `Options.lay` з вкладками
+ * (графіка, звук, контролери) для ПК; для телефона вони не підходять.
+ */
+const OPTION_FIELDS: Record<string, { accessor: string; label: keyof typeof OWN; help: keyof typeof OWN }> = {
+  'Car.Transmission': { accessor: 'Opt.Pedals', label: 'optPedals', help: 'optPedalsHelp' },
+  'Car.ABS': { accessor: 'Opt.Steer', label: 'optSteer', help: 'optSteerHelp' },
+  'Car.Traction': { accessor: 'Opt.Sensitivity', label: 'optSens', help: 'optSensHelp' },
+  'Car.Roof': { accessor: 'Opt.ButtonSize', label: 'optSize', help: 'optSizeHelp' },
+  'Game.Damage': { accessor: 'Opt.Camera', label: 'optCamera', help: 'optCameraHelp' },
+};
+
+function optionsLayout(settings: Layout): Layout {
+  const items: LayItem[] = [];
+  for (const it of settings.items) {
+    if (it.id === 'NFS5.CarLogo') continue;
+    const f = OPTION_FIELDS[it.props.get('accessor') ?? ''];
+    if (!f) {
+      items.push(it);
+      continue;
+    }
+    const props = new Map(it.props);
+    props.set('accessor', f.accessor);
+    props.set('stringID', '0');
+    props.set('helptext', '0');
+    items.push({ ...it, name: `ID_OWN_${f.label}`, props });
+  }
+  items.push({ index: 901, id: 'NFS5.HEADER', name: 'ID_OWN_OPTIONSHEADER', props: new Map() });
+  return { screen: settings.screen, items };
+}
+
 
 function load(): Saved {
   try {
@@ -73,6 +122,12 @@ interface Paint {
 function paints(sections: ClrSection[]): Paint[] {
   const css = (c: ClrColor | undefined) => (c ? `rgb(${c.r},${c.g},${c.b})` : 'rgb(128,128,128)');
   return sections.map((section) => ({ main: css(section.colors[0]), stripe: css(section.colors[1]), section }));
+}
+
+function nearest(values: number[], v: number): number {
+  let best = 0;
+  for (let i = 1; i < values.length; i++) if (Math.abs(values[i] - v) < Math.abs(values[best] - v)) best = i;
+  return best;
 }
 
 /** Ера машини для картинки в овалі (`C`, `G`, `E`, `M` + 1/2 — фони FEData/Art; межі років — *гіпотеза*). */
@@ -156,6 +211,16 @@ export async function runFrontEnd(
       case 'zMergedList.Car':
       case 'GenericCar.Car':
         return { labels: cars.map(carLabel), index: carIndex() };
+      case 'Opt.Pedals':
+        return { labels: OWN.optPedalsValues, index: s.pedalsLeft ? 1 : 0 };
+      case 'Opt.Steer':
+        return { labels: OWN.optSteerValues, index: s.steerMode === 'tilt' ? 1 : 0 };
+      case 'Opt.Sensitivity':
+        return { labels: SENSITIVITY.map((v) => `${Math.round(v * 100)}%`), index: nearest(SENSITIVITY, s.steerSensitivity) };
+      case 'Opt.ButtonSize':
+        return { labels: OWN.optSizeValues, index: nearest(BUTTON_SCALE, s.buttonScale) };
+      case 'Opt.Camera':
+        return { labels: OWN.optCameraValues, index: s.camera };
       case 'GenericCar.Colour':
         return {
           labels: currentPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`),
@@ -237,6 +302,21 @@ export async function runFrontEnd(
       case 'Game.Damage':
         s.damage = i;
         break;
+      case 'Opt.Pedals':
+        s.pedalsLeft = i === 1;
+        break;
+      case 'Opt.Steer':
+        s.steerMode = i === 1 ? 'tilt' : 'buttons';
+        break;
+      case 'Opt.Sensitivity':
+        s.steerSensitivity = SENSITIVITY[i] ?? 1;
+        break;
+      case 'Opt.ButtonSize':
+        s.buttonScale = BUTTON_SCALE[i] ?? 1;
+        break;
+      case 'Opt.Camera':
+        s.camera = i;
+        break;
     }
     save(s);
   };
@@ -249,9 +329,9 @@ export async function runFrontEnd(
   };
 
   // Екрани.
-  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings';
+  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options';
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings',
   };
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
@@ -308,7 +388,7 @@ export async function runFrontEnd(
       }
       return;
     }
-    if (cb === 'OPTIONS') return void soon();
+    if (cb === 'OPTIONS') return void (current !== 'options' && show('options'));
     if (cb === 'PLAYGAME') return play();
     if (cb === 'LOOPEDINC' || cb === 'LOOPEDDEC') {
       // Стрілки обабіч карти на екрані траси — гортання трас по колу.
@@ -334,6 +414,8 @@ export async function runFrontEnd(
         return current !== 'main';
       case 'ID_PLAYGAMEBUTTON':
         return layout.screen.props.get('canplaygame') === '1';
+      case 'ID_OPTIONSBUTTON':
+        return current !== 'options';
       case 'ID_EXITBUTTON':
         return current === 'main' && !!ctx.exit;
       case 'ID_CASHBKGD':
@@ -347,7 +429,8 @@ export async function runFrontEnd(
   async function show(name: ScreenName, push = true): Promise<void> {
     if (push && name !== current) stack.push(current);
     current = name;
-    const layout = await assets.layout(LAYOUT[name]);
+    const base = await assets.layout(LAYOUT[name]);
+    const layout = name === 'options' ? optionsLayout(base) : base;
     const prep = await prepare(assets, layout, ['bottombar']);
     if (current !== name) return;
     const bottom = prep.layouts[prep.layouts.length - 1];
@@ -359,7 +442,17 @@ export async function runFrontEnd(
       watch,
       press,
       enabled: (it) => !isSoon(it),
-      text: (it) => (it === FREE ? OWN.freeRide : null),
+      text: (it) => {
+        if (it === FREE) return OWN.freeRide;
+        if (it.name === 'ID_OWN_OPTIONSHEADER') return OWN.options;
+        const f = name === 'options' ? Object.values(OPTION_FIELDS).find((o) => `ID_OWN_${o.label}` === it.name) : null;
+        return f ? (OWN[f.label] as string) : null;
+      },
+      helpText: (it) => {
+        if (it === FREE) return OWN.freeRideHelp;
+        const f = name === 'options' ? Object.values(OPTION_FIELDS).find((o) => `ID_OWN_${o.label}` === it.name) : null;
+        return f ? (OWN[f.help] as string) : null;
+      },
       // «гараж...» (ID_MERGEDLISTCARSETUP) — у кар'єрі на місці кольору; у швидких перегонах — колір.
       visible: (it) => (bottom.items.includes(it) ? bottomVisible(layout, it) : it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON'),
       underlay: (g, it, x, y, w, h) => {
@@ -387,6 +480,12 @@ export async function runFrontEnd(
           drawLogo(g, lx, ly, lw, Math.min(lh, 30), name === 'settings');
         }
         if (name === 'location') drawTrackArt(g);
+        if (name === 'options') {
+          // Смуга над полями (у налаштуваннях там логотип машини).
+          const f = listFont;
+          const t = OWN.optTitle;
+          f.draw(g, t, Math.round(320 - f.measure(t) / 2), 168, '#d8d8d8');
+        }
         if (toast && performance.now() < toast.until) {
           const f = listFont;
           const tw = f.measure(toast.text);
