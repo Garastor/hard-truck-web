@@ -50,6 +50,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ...Object.values(NFS5_SKY).flatMap((n) => [`Track/Sky/${n.txt}`, `Track/Sky/${n.fsh}`, `Track/Sky/${n.bin}`]),
   // Світло машини на трасі (`.map`) і текстури відблисків на кузові (`.env`).
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
+  // Частинки (дим шин, бризки, іскри) і спільні текстури ефектів (тінь SHAD, сліди SKDP, відблиски HEAD/GLAR).
+  'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh',
 ];
 
 /** Траси з точкою старту (`Track/<траса>_fstart.scn`, `_bstart.scn`); кола Монако й skidpad — без них. */
