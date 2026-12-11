@@ -28,6 +28,7 @@ import { parseFsh, type Fsh } from './formats/fsh';
 import { parseTpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
+import { loadPaintKit } from './render/carPaint';
 import { articleTypeCode, buildCar, buildTrack, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
 import type { ClrSection } from './formats/clr';
 import { createHud, type Hud } from './ui/hud';
@@ -124,6 +125,17 @@ export interface DriveOptions {
   opponentParts?: number[][];
   /** Особистості суперників — `id` записів `nfs5.per` для i-го суперника (у парі з `opponentCars[i]`); без поля — випадково. */
   opponentDrivers?: number[];
+  /**
+   * Кольори суперників — номер секції `.clr` (з 0) у парі з `opponentCars[i]` (нокаут: ті самі суперники в тих самих
+   * кольорах від заїзду до заїзду); без поля чи номера — по черзі. Адреса `&opponentColors=0,2,1`.
+   */
+  opponentColors?: number[];
+  /**
+   * Місце гравця на старті, 1…N + 1 (1 — перший ряд); без поля — останній, N + 1. Суперники займають решту місць у
+   * своєму порядку. Нокаут: перший заїзд — останній (0x4ddf30), далі — місце в попередньому (0x247, ГІПОТЕЗА).
+   * Адреса `&grid=3`.
+   */
+  grid?: number;
   /**
    * Випробування Factory Driver: номер запису `nfs5.fac` (0…33; адреса — `&mission=<номер>`). Решта береться із
    * запису (код сцени, ліміт часу, кола, суперники); `timeLimit` — заміна ліміту.
@@ -419,7 +431,18 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const showNeedles = (sc: CarScene, on: boolean) => {
     for (const j of sc.joints) if (j.joint === 11 || j.joint === 12) j.node.visible = on;
   };
-  const carScene = buildCar(carCrp, tpg, carStyle, shared, { paint: paint ? { section: paint } : null, scratches: await loadScratches(opts.car, paint), lod: carLod });
+  // Фарба за оригіналом (render/carPaint.ts «Вигляду»): пакети смуг, номерний знак і гоночний номер — спільні файли
+  // `CarModel/packages.ini`, `license.ffn`, `RaceDecal.ffn` (раз на заїзд; buildCar бере їх з кешу модуля).
+  await loadPaintKit(source);
+  // Перегони (є суперники чи заїзд випробування з суперниками) — машини з гоночними номерами: гравець 1, суперники
+  // 2…8 по черзі старту (ГІПОТЕЗА: як оригінал роздає номери, не знайдено). Знак гравця — ім'я профілю, як в оригіналі.
+  const racing = !testDrive && (oppWanted > 0 || missionRace) && path.pts.length > 1;
+  const carScene = buildCar(carCrp, tpg, carStyle, shared, {
+    paint: paint ? { section: paint, license: currentPlayerName() || null, raceNumber: racing ? 1 : null } : null,
+    race: racing,
+    scratches: await loadScratches(opts.car, paint),
+    lod: carLod,
+  });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
   const sim = parseSim(simRaw);
   // Деталі (physics/parts.ts): гравцю — `parts`, суперникам — `opponentParts[i]`; ім'я AI вимикає їх для 959/928/GT2/GT3.
@@ -545,12 +568,21 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     Array.from({ length: oppCount }, (_, i) => (oppIds.length ? loadModel(oppIds[i % oppIds.length]) : Promise.resolve(sameModel))),
   );
   const oppAi: (typeof playerAi)[] = [];
+  const oppColorIds = opts.opponentColors ?? parseIdList(params.get('opponentColors'));
   if (race) {
     for (let i = 0; i < oppCount; i++) {
       const opp = oppModels[i];
       oppAi.push(opp.ai);
-      const color = opp.colors.length ? opp.colors[(opp.firstColor + opp.used++) % opp.colors.length] : null;
-      const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, { paint: color ? { section: color } : null, scratches: await loadScratches(opp.name, color), lod: carLod });
+      const want = oppColorIds?.[i];
+      const color = !opp.colors.length ? null
+        : want !== undefined && Number.isFinite(want) ? opp.colors[Math.max(0, Math.min(opp.colors.length - 1, want))]
+        : opp.colors[(opp.firstColor + opp.used++) % opp.colors.length];
+      const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, {
+        paint: color ? { section: color, raceNumber: i + 2 } : null,
+        race: true,
+        scratches: await loadScratches(opp.name, color),
+        lod: carLod,
+      });
       showNeedles(sc, false);
       const g = carGeometry(sc.group);
       for (const n of g.views.driver) n.visible = n.userData.shown !== false;
@@ -631,7 +663,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const { m, minY, cz, cx } = scenes[c.model];
         const k = trafficViews.length;
         const color = m.colors.length ? m.colors[k % m.colors.length] : null;
-        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, lod: carLod });
+        // Трафік — без гоночного номера (`race: false`) і без знака.
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, race: false, lod: carLod });
         showNeedles(sc, false);
         for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
         sc.group.position.set(-cx, -minY, -cz);
@@ -686,8 +719,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const perNormUsed = opts.opponentDrivers?.length && perChosen.length ? perChosen.reduce((s, p) => s + p.skill[3], 0) / perChosen.length : perNorm;
   const oppSkill = clampSkill(opts.opponentSkill) ?? 1;
   if (race) {
-    // Решітка: суперники попереду, гравець — останній (ГІПОТЕЗА: порядок старту оригіналу не розібрано).
-    const spots = race.grid(route.start ?? 0, opponents.length + 1);
+    // Решітка: гравець — на місці `grid` (без нього — останній), суперники — на решті місць по черзі.
+    const all = race.grid(route.start ?? 0, opponents.length + 1);
+    const gridWant = opts.grid ?? (params.has('grid') ? Number(params.get('grid')) : NaN);
+    const mine = Number.isFinite(gridWant) ? Math.max(0, Math.min(opponents.length, Math.round(gridWant) - 1)) : opponents.length;
+    const spots = [...all.slice(0, mine), ...all.slice(mine + 1), all[mine]];
     opponents.forEach((o, i) => {
       const sp = spots[i];
       o.car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
