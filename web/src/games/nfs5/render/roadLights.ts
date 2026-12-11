@@ -29,6 +29,9 @@ export function parseNightMap(d: Uint8Array): { width: number; height: number; d
   return { width, height, data: d.slice(at + 0x10, at + 0x10 + width * height) };
 }
 
+/** Кутова швидкість мигалки на дорозі, рад/с (0,02 оберту × 128 Гц). */
+export const SIREN_SPIN = 0.02 * 128 * 2 * Math.PI;
+
 const Z_SCALE = 1.28;
 const X_SCALE = 3.62;
 const Y_PENALTY = 32;
@@ -43,7 +46,8 @@ export interface RoadLights {
   update(origin: THREE.Vector3, forward: THREE.Vector3, up: THREE.Vector3, on: boolean): void;
   /**
    * Мигалка міліції на дорозі: машина в погоні (null — немає), її напрям уперед і вгору, кут маячка, рад (обирає
-   * «Їзда» — найближча в погоні ближче 180 м до камери).
+   * «Їзда» — найближча в погоні ближче 180 м до камери; кут = `SIREN_SPIN` × час, 2,56 оберта/с — 0,02 оберту за
+   * тік 128 Гц, 0x5564a0).
    */
   siren(origin: THREE.Vector3 | null, forward: THREE.Vector3, up: THREE.Vector3, angle: number): void;
   readonly uniforms: {
