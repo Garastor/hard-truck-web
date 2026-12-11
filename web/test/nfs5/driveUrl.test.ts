@@ -34,3 +34,15 @@ describe('NFS5: сила суперників події (opponentSkill)', () =>
     expect(clampSkill(NaN)).toBeUndefined();
   });
 });
+
+import { testDriveKind } from '@nfs5/driveUrl';
+
+describe('NFS5: тест-драйв у адресі', () => {
+  it('new|used|setup — так, решта — ні', () => {
+    expect(testDriveKind('new')).toBe('new');
+    expect(testDriveKind('used')).toBe('used');
+    expect(testDriveKind('setup')).toBe('setup');
+    expect(testDriveKind('1')).toBeUndefined();
+    expect(testDriveKind(null)).toBeUndefined();
+  });
+});

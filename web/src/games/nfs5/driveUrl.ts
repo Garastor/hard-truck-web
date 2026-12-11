@@ -67,3 +67,10 @@ export function parseTuning(s: string | null): Record<string, number | number[]>
   }
   return Object.keys(out).length ? out : undefined;
 }
+
+/** Тест-драйв: нова машина салону, вживана, своя з екрана налаштувань (типи гри 6, 7, 8). */
+export type TestDriveKind = 'new' | 'used' | 'setup';
+export const TEST_DRIVE_KINDS: TestDriveKind[] = ['new', 'used', 'setup'];
+export function testDriveKind(s: string | null | undefined): TestDriveKind | undefined {
+  return TEST_DRIVE_KINDS.find((k) => k === s);
+}
