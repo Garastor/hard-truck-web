@@ -757,6 +757,99 @@ export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Pa
   }
 }
 
+/**
+ * Рухомі деталі машини — одна сітка на матеріал (оптимізація для телефона, не механізм оригіналу): вершини всіх
+ * деталей в одному буфері, «кістка» кожної — її вузол (`SkinnedMesh`, вага 1). Вузли й їхні сітки лишаються в групі
+ * (сітки сховані): «Їзда» крутить і ховає вузли як і раніше (колеса, кермо, стрілки, водій), шукає габарити за ними
+ * й навіть зсуває геометрію коліс у центр (`carGeometry` у drive.ts) — зсув видно з першої вершини, кістка його
+ * повторює. Схований вузол (чи його предок у групі) — кістка нульова. Вм'ятини (кермо) переходять у спільну сітку.
+ */
+function skinMovingParts(group: THREE.Object3D, nodes: THREE.Object3D[]): void {
+  const v = new THREE.Vector3();
+  interface Part { node: THREE.Object3D; mesh: THREE.Mesh; v0: THREE.Vector3 | null }
+  const buckets = new Map<THREE.Material, Part[]>();
+  for (const node of new Set(nodes)) {
+    if (node.parent !== group) continue;
+    for (const m of node.children) {
+      if (!(m instanceof THREE.Mesh) || !m.visible || !m.matrix.equals(IDENTITY)) continue;
+      const g = m.geometry as THREE.BufferGeometry;
+      if (g.getAttribute('position').count < 3 || Array.isArray(m.material)) continue;
+      const list = buckets.get(m.material) ?? [];
+      // Перша вершина — щоб помітити зсув геометрії «Їздою»; у деталей із вм'ятинами вершини рухає пошкодження.
+      const v0 = g.userData.dent ? null : new THREE.Vector3().fromBufferAttribute(g.getAttribute('position') as THREE.BufferAttribute, 0);
+      list.push({ node, mesh: m, v0 });
+      buckets.set(m.material, list);
+    }
+  }
+  const off = new THREE.Matrix4();
+  for (const [mat, parts] of buckets) {
+    if (parts.length < 2) continue;
+    // Вершини — у просторі групи (матриця вузла на момент злиття), кістка повертає їх від тієї пози до поточної.
+    // Вм'ятини (кермо) переходять у спільну сітку (повернуті матрицею вузла), сховані сітки їх втрачають.
+    const geos = parts.map((p) => {
+      const src = p.mesh.geometry as THREE.BufferGeometry;
+      const dent = src.userData.dent as Dent | undefined;
+      delete src.userData.dent;
+      const g = src.clone().applyMatrix4(p.node.matrix);
+      if (dent) {
+        const delta = dent.delta.slice();
+        const m3 = new THREE.Matrix3().setFromMatrix4(p.node.matrix);
+        for (let i = 0; i < delta.length; i += 3) v.fromArray(delta, i).applyMatrix3(m3).toArray(delta, i);
+        g.userData.dent = { base: dent.base, delta, zone: dent.zone };
+      }
+      return g;
+    });
+    const geo = concatGeometry(geos, geos.map(() => null));
+    const n = geo.getAttribute('position').count;
+    const index = new Uint16Array(n * 4);
+    const weight = new Float32Array(n * 4);
+    let k = 0;
+    parts.forEach((_, i) => {
+      for (let c = geos[i].getAttribute('position').count; c > 0; c--, k++) {
+        index[k * 4] = i;
+        weight[k * 4] = 1;
+      }
+    });
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(index, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weight, 4));
+    const bind = parts.map((p) => p.node.matrix.clone().invert());
+    const skeleton = new THREE.Skeleton(parts.map((p) => p.node) as THREE.Bone[], bind);
+    const shown = (p: Part) => {
+      for (let o: THREE.Object3D | null = p.node; o && o !== group; o = o.parent) if (!o.visible) return false;
+      return true;
+    };
+    skeleton.update = function (this: THREE.Skeleton) {
+      const out = this.boneMatrices!;
+      parts.forEach((p, i) => {
+        if (!shown(p)) {
+          out.fill(0, i * 16, i * 16 + 16);
+          return;
+        }
+        // Зсув геометрії після злиття (колеса «Їзда» переносить у центр): T(перша вершина зараз − тоді).
+        if (p.v0) {
+          v.fromBufferAttribute((p.mesh.geometry as THREE.BufferGeometry).getAttribute('position') as THREE.BufferAttribute, 0).sub(p.v0);
+          off.makeTranslation(v.x, v.y, v.z);
+        } else off.identity();
+        off.premultiply(p.node.matrix).multiply(bind[i]);
+        off.toArray(out, i * 16);
+      });
+      if (this.boneTexture) this.boneTexture.needsUpdate = true;
+    };
+    const mesh = new THREE.SkinnedMesh(geo, mat);
+    mesh.name = '#moving';
+    mesh.bindMode = THREE.DetachedBindMode;
+    mesh.bind(skeleton, new THREE.Matrix4());
+    geo.computeBoundingSphere();
+    mesh.boundingSphere = geo.boundingSphere!.clone();
+    mesh.boundingSphere.radius += 0.5;
+    mesh.raycast = () => {};
+    // Усі деталі сховані (стрілки суперників, водій у виді з кабіни) — сітка не малюється зовсім.
+    Object.defineProperty(mesh, 'visible', { get: () => parts.some(shown), set: () => {} });
+    group.add(mesh);
+    for (const p of parts) p.mesh.visible = false;
+  }
+}
+
 /** Статті, що рухаються чи ховаються окремо (колеса й протектор крутить «Їзда»). */
 const SEPARATE = /^(Wheel(Front|Rear)|Tread(Front|Rear))$/;
 
@@ -1066,6 +1159,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Рухомі суглоби з кількома сторінками (кермо) — одна сітка з атласа у своєму вузлі.
     // У кімнаті меню суглоби (планки щита трас) лишаються з окремими сторінками: картинки на гранях міняються.
     if (!look.room) for (const j of joints) if (j.node.children.filter((m) => m instanceof THREE.Mesh).length > 1) mergeNodes([j.node], j.node, target);
+    // Рухомі деталі (колеса, кермо, стрілки, водій) — одна сітка на матеріал із «кістками»-вузлами: 11 → 7 викликів.
+    if (!look.room) skinMovingParts(group, [...group.children.filter((n) => SEPARATE.test(n.name.trim())), ...joints.map((j) => j.node), ...(body ? [body] : [])]);
   }
   const compose = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
   // Подряпини малюються на сторінках — атлас злитих сіток переписується з них.
