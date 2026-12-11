@@ -408,8 +408,9 @@ export async function runFrontEnd(
     const c = car();
     save(s);
     const opts: Omit<DriveOptions, 'onExit'> = {
-      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color + 1, reverse: s.reverse,
-      opponents: s.opponents,
+      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
+      opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
+      difficulty: s.difficulty, damage: s.damage,
     };
     view.destroy();
     car3d.destroy();
