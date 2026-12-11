@@ -31,7 +31,7 @@ import { clearRecords, formatTime, loadRecords } from './records';
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILY, CHRON_WIDTH, chronIcon, chronItems, composeChron, type ChronItem } from './chronicle';
 import {
-  buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
 import { carParts, driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
@@ -281,6 +281,34 @@ export async function runFrontEnd(
   const strings = new FeStrings(assets.loc);
   const listFont = await assets.font(FONT_BUTTON);
   const smallFont = await assets.font(FONT_SMALL);
+  /**
+   * Вкладки епох над овалом на екранах кар'єри (знімки оригіналу: «CLASSIC ERA / 1950»): `careertabs.fsh` — три
+   * бурштинові (255,187,0, α 0,2) трапеції-підсвітки, світиться ера кар'єри; підписи — festrings 521…523, рік — під
+   * поточною. Положення — стик у стик над центром (за непрозорими краями картинок), *заміряно* на знімку.
+   */
+  const careerTabs = await assets.shapes('careertabs.fsh').catch(() => null);
+  const TAB_X = [159, 263, 351];
+  const TAB_TEXT_X = [213, 320, 427];
+  const drawEraTabs = (g: CanvasRenderingContext2D) => {
+    if (!cs || !careerTabs) return;
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, 640, 44);
+    g.clip();
+    const tab = careerTabs.get(Math.min(2, cs.era));
+    if (tab) g.drawImage(tab.canvas, TAB_X[Math.min(2, cs.era)], 0);
+    g.restore();
+    ERAS.forEach((id, k) => {
+      const t = strings.get(id);
+      const on = k === cs!.era;
+      smallFont.draw(g, t, Math.round(TAB_TEXT_X[k] - smallFont.measure(t) / 2), 5, on ? '#e8e8e8' : 'rgba(200,200,200,0.45)');
+      if (on) {
+        const y = String(careerYear(cs!, events, assets.cars));
+        listFont.draw(g, y, Math.round(TAB_TEXT_X[k] - listFont.measure(y) / 2) + 1, 17, 'rgba(0,0,0,0.7)');
+        listFont.draw(g, y, Math.round(TAB_TEXT_X[k] - listFont.measure(y) / 2), 16, '#e8c060');
+      }
+    });
+  };
   const view = new FeView(ctx.overlay, () => listFont);
   const car3d = new Car3d(ctx.renderer, source);
   const car3dB = new Car3d(ctx.renderer, source);
@@ -719,7 +747,7 @@ export async function runFrontEnd(
   const watch = (acc: string): string => {
     const fd = /^Factory\.Data\((\w+)\)$/.exec(acc);
     if (fd) return factoryWatch(fd[1]);
-    if (acc === 'Account.Cash') return cs && careerScreen() ? `${money(cs.cash)}    ${careerYear(cs, events, cars)} р.` : '';
+    if (acc === 'Account.Cash') return cs && careerScreen() ? money(cs.cash) : ''; // рік — у вкладці ери (як в оригіналі)
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
     if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
@@ -1482,6 +1510,7 @@ export async function runFrontEnd(
         // у налаштуваннях смуга симетрична відносно x 320, тож там логотип по центру (гіпотеза).
         // У порівнянні два логотипи: accessor=GenericCar2.Car — друга машина від x, othersource=CarCompare1 —
         // перша, align=2 — правим краєм до x.
+        if (careerScreen()) drawEraTabs(g);
         for (const it of layout.items) {
           if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
