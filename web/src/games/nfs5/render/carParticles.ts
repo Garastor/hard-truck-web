@@ -61,6 +61,8 @@ export function buildCarParticles(systems: ParticleSystem[], fsh: Fsh, detail = 
     const s = byTag.get(tag);
     if (!s) return null;
     const e = new ParticleEmitter(s, tex(s.material), detail);
+    // До першої частинки емітер не малюється (інакше — 22 порожні виклики на машину до першого update).
+    e.points.visible = false;
     object.add(e.points);
     return e;
   };

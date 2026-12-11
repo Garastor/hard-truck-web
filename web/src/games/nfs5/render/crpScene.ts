@@ -9,10 +9,11 @@
  */
 import * as THREE from 'three';
 import { createCarLight, litCarMaterial, type CarLight } from './carLight';
-import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMesh } from '../formats/crp';
+import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMaterial, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
 import { paintPixels, type CarPaint } from './carPaint';
+import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
 export function fshTexture(im: FshImage): THREE.DataTexture {
@@ -185,6 +186,11 @@ export interface TrackScene {
   triangles: number;
   /** Анімація в кадрі (вода, згодом — небо за камерою): викликати щокадру з часом кадру в секундах. */
   update: (camera: THREE.Camera, dt: number) => void;
+  /**
+   * Світло фар гравця на дорозі вночі: `roadLights.setMap(parseNightMap(Render/night.psh))` один раз, далі щокадру
+   * `roadLights.update(початок машини, уперед, угору, фари горять && нічна траса)`.
+   */
+  roadLights: RoadLights;
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -485,7 +491,17 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   const update = (_camera: THREE.Camera, dt: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
   };
-  return { group, road, triangles, update };
+  // Світло фар на дорозі вночі (render/roadLights.ts) — у всіх матеріалах із запеченими кольорами вершин.
+  const roadLights = createRoadLights();
+  const lit = new Set<THREE.Material>();
+  group.traverse((o) => {
+    const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+    if (m && !Array.isArray(m) && m.vertexColors && !lit.has(m)) {
+      lit.add(m);
+      attachRoadLights(m, roadLights);
+    }
+  });
+  return { group, road, triangles, update, roadLights };
 }
 
 /** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */
@@ -502,6 +518,9 @@ export interface CarLook {
   paint?: CarPaint | null;
   /** Подряпини: `CarModel/<crp><scratchVariant(paint)>.fsh` — накладаються на сторінки кузова в `damage.update`. */
   scratches?: Fsh | null;
+  /** Зливати нерухомі статті в сітку на матеріал (типово так; false чи `&carMerge=0` в адресі — сітка на
+   * статтю, для порівняння). */
+  merge?: boolean;
 }
 
 /**
@@ -715,6 +734,182 @@ export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Pa
   }
 }
 
+/** Статті, що рухаються чи ховаються окремо (колеса й протектор крутить «Їзда»). */
+const SEPARATE = /^(Wheel(Front|Rear)|Tread(Front|Rear))$/;
+
+/**
+ * Злиття нерухомих статей машини (оптимізація для телефона, не механізм оригіналу): одна сітка на матеріал замість
+ * сітки на статтю й матеріал. Колеса, протектор і рухомі суглоби (кермо, стрілки) лишаються окремими, водій
+ * зливається сам у себе (вузол `DriverBody`). Вузли злитих статей лишаються в групі (за іменами їх шукає drive.ts: габарити кузова, капот,
+ * кермо) — з невидимою сіткою-замісником, що має лише габарит (дві вершини). Вм'ятини (`userData.dent`)
+ * зливаються разом із вершинами.
+ */
+interface MergeTarget {
+  /** Місце сторінки в атласі (у частках атласа) чи null — сторінка поза атласом. */
+  rect(page: number): AtlasRect | null;
+  /** Матеріал атласа для виду матеріалу сторінки. */
+  material(m: THREE.Material): THREE.Material;
+}
+
+function mergeNodes(nodes: THREE.Object3D[], into: THREE.Object3D, target: MergeTarget): void {
+  const buckets = new Map<THREE.Material, { meshes: THREE.Mesh[]; rects: (AtlasRect | null)[] }>();
+  for (const node of nodes) {
+    for (const m of node.children) {
+      if (!(m instanceof THREE.Mesh)) continue;
+      let mat = m.material as THREE.Material;
+      const page = mat.userData.page as number | undefined;
+      const rect = page !== undefined && inUnit(m.geometry as THREE.BufferGeometry) ? target.rect(page) : null;
+      if (rect) mat = target.material(mat);
+      const b = buckets.get(mat) ?? { meshes: [], rects: [] };
+      b.meshes.push(m);
+      b.rects.push(rect);
+      buckets.set(mat, b);
+    }
+  }
+  for (const [mat, { meshes, rects }] of buckets) {
+    const geos = meshes.map((m) => m.geometry as THREE.BufferGeometry);
+    into.add(new THREE.Mesh(concatGeometry(geos, rects), mat));
+    for (const m of meshes) {
+      const g = m.geometry as THREE.BufferGeometry;
+      g.computeBoundingBox();
+      const b = g.boundingBox!;
+      const proxy = new THREE.BufferGeometry();
+      proxy.setAttribute('position', new THREE.Float32BufferAttribute([b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z], 3));
+      g.dispose();
+      m.geometry = proxy;
+      m.visible = false;
+    }
+  }
+}
+
+const IDENTITY = new THREE.Matrix4();
+
+/** Чи всі UV у [0, 1] (тоді сторінку можна брати з атласа без повторення). */
+function inUnit(g: THREE.BufferGeometry): boolean {
+  const uv = g.getAttribute('uv')?.array as Float32Array | undefined;
+  if (!uv) return false;
+  for (let i = 0; i < uv.length; i++) if (uv[i] < -1e-4 || uv[i] > 1 + 1e-4) return false;
+  return true;
+}
+
+interface AtlasRect {
+  u: number;
+  v: number;
+  w: number;
+  h: number;
+}
+
+/** Поле навколо сторінки в атласі (продовжені краї): mip-рівні не тягнуть сусідню сторінку. */
+const ATLAS_GUTTER = 4;
+
+/**
+ * Атлас сторінок машини (для злитих сіток): сторінки — полицями за спаданням висоти в канву ширини 512 (чи ширшої
+ * сторінки), висота — степінь двійки. `refresh()` — переписати сторінки (після подряпин).
+ */
+function carAtlas(pages: PageCanvases): { texture: THREE.CanvasTexture; rects: (AtlasRect | null)[]; refresh(): void } | null {
+  const list = pages.canvases.map((c, i) => ({ c, i })).filter(({ i }) => pages.textures[i]);
+  if (!list.length) return null;
+  const g2 = ATLAS_GUTTER * 2;
+  const W = Math.max(512, ...list.map(({ c }) => c.width + g2));
+  const order = [...list].sort((a, b) => b.c.height - a.c.height || b.c.width - a.c.width);
+  const at: { x: number; y: number }[] = [];
+  let x = 0;
+  let y = 0;
+  let shelf = 0;
+  for (const { c, i } of order) {
+    if (x + c.width + g2 > W) {
+      x = 0;
+      y += shelf;
+      shelf = 0;
+    }
+    at[i] = { x: x + ATLAS_GUTTER, y: y + ATLAS_GUTTER };
+    x += c.width + g2;
+    shelf = Math.max(shelf, c.height + g2);
+  }
+  let H = 1;
+  while (H < y + shelf) H *= 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const g = canvas.getContext('2d')!;
+  const rects: (AtlasRect | null)[] = pages.canvases.map((c, i) =>
+    at[i] ? { u: at[i].x / W, v: at[i].y / H, w: c.width / W, h: c.height / H } : null,
+  );
+  const draw = () => {
+    g.clearRect(0, 0, W, H);
+    for (const { c, i } of list) {
+      const { x: px, y: py } = at[i];
+      const w = c.width;
+      const h = c.height;
+      const e = ATLAS_GUTTER;
+      g.drawImage(c, px, py);
+      // Краї — розтягнуті смуги в 1 піксель, кути — розтягнуті кутові пікселі.
+      g.drawImage(c, 0, 0, w, 1, px, py - e, w, e);
+      g.drawImage(c, 0, h - 1, w, 1, px, py + h, w, e);
+      g.drawImage(c, 0, 0, 1, h, px - e, py, e, h);
+      g.drawImage(c, w - 1, 0, 1, h, px + w, py, e, h);
+      g.drawImage(c, 0, 0, 1, 1, px - e, py - e, e, e);
+      g.drawImage(c, w - 1, 0, 1, 1, px + w, py - e, e, e);
+      g.drawImage(c, 0, h - 1, 1, 1, px - e, py + h, e, e);
+      g.drawImage(c, w - 1, h - 1, 1, 1, px + w, py + h, e, e);
+    }
+  };
+  draw();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.flipY = false;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  return {
+    texture,
+    rects,
+    refresh() {
+      draw();
+      texture.needsUpdate = true;
+    },
+  };
+}
+
+/** Склеїти неіндексовані геометрії машини (position, uv, normal; кольорів вершин машина не вживає) з вм'ятинами. */
+function concatGeometry(geos: THREE.BufferGeometry[], rects: (AtlasRect | null)[]): THREE.BufferGeometry {
+  const n = geos.reduce((s, g) => s + g.getAttribute('position').count, 0);
+  const pos = new Float32Array(n * 3);
+  const uv = new Float32Array(n * 2);
+  const nor = new Float32Array(n * 3);
+  const withDent = geos.some((g) => g.userData.dent);
+  const dent: Dent | null = withDent ? { base: new Float32Array(n * 3), delta: new Float32Array(n * 3), zone: new Uint8Array(n).fill(255) } : null;
+  let k = 0;
+  let gi = 0;
+  for (const g of geos) {
+    const c = g.getAttribute('position').count;
+    pos.set(g.getAttribute('position').array as Float32Array, k * 3);
+    const src = g.getAttribute('uv').array as Float32Array;
+    const r = rects[gi++];
+    if (r) for (let i = 0; i < c; i++) {
+      uv[(k + i) * 2] = r.u + src[i * 2] * r.w;
+      uv[(k + i) * 2 + 1] = r.v + src[i * 2 + 1] * r.h;
+    }
+    else uv.set(src, k * 2);
+    nor.set(g.getAttribute('normal').array as Float32Array, k * 3);
+    const d = g.userData.dent as Dent | undefined;
+    if (dent && d) {
+      dent.delta.set(d.delta, k * 3);
+      dent.zone.set(d.zone, k);
+    }
+    k += c;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.computeBoundingSphere();
+  if (dent) {
+    dent.base.set(pos);
+    out.userData.dent = dent;
+  }
+  return out;
+}
+
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
 export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>, look: CarLook = {}): CarScene {
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
@@ -722,31 +917,50 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
   const light = createCarLight();
+  // Матеріали — за тим, що їх розрізняє (сторінка, скло/тінь, салон, env), а не за номером у .crp: у машини
+  // ≈30 номерів на ≈6 різних матеріалів, і злиття статей (mergeNodes) дає одну сітку на матеріал.
+  const byKey = new Map<string, THREE.Material>();
   const materialFor = (mi: number, shade = false) => {
     let m = materials.get(shade ? -1 - mi : mi);
     if (!m) {
       const def = crp.materials[mi];
-      const tex = def ? pages[def.page] ?? null : null;
-      // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
-      // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
-      // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
-      const glass = def?.name === 'CarWindow' || shade;
-      const basic = new THREE.MeshBasicMaterial({
-        map: tex,
-        color: tex ? 0xffffff : 0x888888,
-        alphaTest: glass ? 0 : 0.03,
-        transparent: glass,
-        depthWrite: !glass,
-        side: THREE.FrontSide,
-      });
-      litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv');
-      m = basic;
+      const key = def
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}`
+        : `#${mi}`;
+      const same = byKey.get(key);
+      if (same) {
+        materials.set(shade ? -1 - mi : mi, same);
+        return same;
+      }
+      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade);
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       if (shade) m.name += ' shadow';
       materials.set(shade ? -1 - mi : mi, m);
+      byKey.set(key, m);
     }
     return m;
   };
+  /** Матеріал за описом .crp з довільною текстурою (сторінка чи атлас). */
+  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean): THREE.Material {
+    // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
+    // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
+    // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
+    const glass = def?.name === 'CarWindow' || shade;
+    const basic = new THREE.MeshBasicMaterial({
+      map: tex,
+      color: tex ? 0xffffff : 0x888888,
+      alphaTest: glass ? 0 : 0.03,
+      transparent: glass,
+      depthWrite: !glass,
+      side: THREE.FrontSide,
+    });
+    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv');
+    basic.userData.page = def && tex ? def.page : undefined;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}`;
+    basic.userData.def = def;
+    basic.userData.shade = shade;
+    return basic;
+  }
   let triangles = 0;
   const shown: string[] = [];
   const joints: CarJoint[] = [];
@@ -784,6 +998,40 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     shown.push(a.name);
   }
   const driver = group.children.filter((o) => DRIVER.test(o.name.trim()));
-  const scratch = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
+  let pageRefresh: (() => void) | null = null;
+  if (look.merge ?? !/[?&]carMerge=0/.test(globalThis.location?.search ?? '')) {
+    const keep = new Set([...joints.map((j) => j.node), ...driver]);
+    const merged = new THREE.Group();
+    merged.name = '#merged';
+    const atlas = carAtlas(pageSet);
+    const atlasMaterials = new Map<string, THREE.Material>();
+    const target: MergeTarget = {
+      rect: (page) => atlas?.rects[page] ?? null,
+      material: (m) => {
+        const kind = m.userData.kind as string;
+        let a = atlasMaterials.get(kind);
+        if (!a) {
+          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean);
+          a.name = `атлас ${(m.userData.def as CrpMaterial | undefined)?.name ?? ''}${m.userData.shade ? ' shadow' : ''}`;
+          atlasMaterials.set(kind, a);
+        }
+        return a;
+      },
+    };
+    mergeNodes(group.children.filter((n) => !keep.has(n) && !SEPARATE.test(n.name.trim()) && n.matrix.equals(IDENTITY)), merged, target);
+    pageRefresh = atlas ? () => atlas.refresh() : null;
+    group.add(merged);
+    // Водія «Їзда» ховає цілим (вид з кабіни) — його статті в один вузол, `DriverBody`.
+    const body = driver.find((n) => /^DriverBody/.test(n.name.trim())) ?? driver[0];
+    if (body) mergeNodes(driver.filter((n) => n.matrix.equals(IDENTITY)), body, target);
+  }
+  const compose = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
+  // Подряпини малюються на сторінках — атлас злитих сіток переписується з них.
+  const scratch = compose
+    ? (zones: ArrayLike<number>) => {
+        compose(zones);
+        pageRefresh?.();
+      }
+    : null;
   return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch) };
 }
