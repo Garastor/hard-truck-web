@@ -4,6 +4,8 @@
  */
 import type { Loc } from '../formats/loc';
 import { CAREER_UK } from './careerStrings';
+import { CREDITS_UK } from './creditsStrings';
+import { FACTORY_UI_UK, FACTORY_UK } from './factoryStrings';
 
 const UK: Record<number, string> = {
   // Головне меню (GameSetup.lay)
@@ -179,11 +181,34 @@ export const OWN = {
   chronPhoto: 'фото',
   chronPress: 'преса',
   chronEmpty: 'немає',
+  // Гравці (fe/profiles.ts)
+  playerNone: 'немає гравців — створи нового',
+  playerEmpty: "введи ім'я",
+  playerTaken: "таке ім'я вже є",
+  playerFull: 'забагато гравців — видали когось',
+  playerNeed: 'спершу вибери гравця',
+  playerRemoved: 'гравця видалено',
+  // Factory Driver (fe/factory.ts)
+  factMission: 'завдання',
+  factLevel: 'рівень',
+  factLimit: 'ліміт',
+  factBest: 'найкраще',
+  factRivals: 'суперники',
+  factLocked: 'спершу виконай попередні завдання',
+  factPrizeTaken: 'машина в гаражі кар\'єри',
+  factApplicant: 'кандидат',
+  factNoDrive: 'Конусів і завдань їзда поки не має: зараховується фініш у межах ліміту часу',
+  // Нокаут (fe/knockout.ts)
+  koRound: 'заїзд',
+  koLeft: 'суперників',
+  koWon: 'нокаут виграно',
+  koOut: 'ти вибув',
+  koNew: 'нова серія',
 };
 
 export class FeStrings {
   constructor(private loc: Loc) {}
   get(id: number): string {
-    return UK[id] ?? CAREER_UK[id] ?? this.loc.get(id) ?? '';
+    return UK[id] ?? CAREER_UK[id] ?? FACTORY_UI_UK[id] ?? FACTORY_UK[id] ?? CREDITS_UK[id] ?? this.loc.get(id) ?? '';
   }
 }

@@ -21,7 +21,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
-import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Choice } from './screen';
+import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Choice, type Hit } from './screen';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
@@ -31,6 +31,12 @@ import {
   buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
+import { parseFac, type FacMission } from '../formats/fac';
+import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
+import {
+  NAME_MAX, createPlayer, currentProfile, loadPlayers, nameProblem, removePlayer, savePlayers, updateProfile, type Profile,
+} from './profiles';
+import { loadKnockout, newKnockout, saveKnockout, settleKnockout, type KnockoutState } from './knockout';
 
 const KEY = 'nfs5.fe.v1';
 
@@ -61,12 +67,14 @@ interface Saved {
   camera: number;
   /** Друга машина на екрані порівняння (id з nfs5.car; 0 — наступна після вибраної). */
   compareCar: number;
+  /** Суперників у нокауті (1…7). */
+  koOpponents: number;
 }
 
 const DEFAULT: Saved = {
   car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
   transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
-  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, camera: 0, compareCar: 0,
+  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, camera: 0, compareCar: 0, koOpponents: 3,
 };
 
 /** Варіанти чутливості керма й розміру кнопок (опції). */
@@ -182,12 +190,35 @@ export async function runFrontEnd(
     return t ? trackName(t) : f;
   };
 
-  // Кар'єра «Еволюція»: події nfs5.trn і стан nfs5.career.v1 (fe/career.ts).
+  // Гравці (слоти збережень, fe/profiles.ts): у кожного — своя кар'єра й Factory Driver.
+  const profile = (): Profile | null => currentProfile(loadPlayers());
+  const playerName = () => profile()?.name ?? '';
+
+  // Кар'єра «Еволюція»: події nfs5.trn і стан вибраного гравця (fe/career.ts).
   const events: TrnEvent[] = parseTrn(await assets.read('Data', 'nfs5.trn'));
   let cs: CareerState | null = loadCareer();
-  // Повернення з заїзду кар'єри — зарахувати результат і одразу відкрити «Еволюцію».
-  const backFromRace = !!cs && settlePending(cs, events, assets.cars, trackLabel);
+  // Factory Driver: завдання nfs5.fac і стан гравця (fe/factory.ts).
+  const missions: FacMission[] = parseFac(await assets.read('Data', 'nfs5.fac'));
+  let fs: FactoryState | null = profile()?.factory ?? null;
+  const saveFactory = () => {
+    const f = fs;
+    if (f) updateProfile((p) => (p.factory = f));
+  };
+  // Нокаут: поточна серія (fe/knockout.ts).
+  let ko: KnockoutState | null = loadKnockout();
+  // Повернення з заїзду, запущеного з меню, — зарахувати результат і відкрити екран режиму.
+  let backTo: 'career' | 'factory' | 'knockout' | null = null;
+  if (ko && settleKnockout(ko, trackLabel)) backTo = 'knockout';
+  else if (fs && settleMission(fs, missions, formatTime)) backTo = 'factory';
+  else if (cs && settlePending(cs, events, assets.cars, trackLabel)) backTo = 'career';
+  if (ko) saveKnockout(ko);
+  if (fs) saveFactory();
   if (cs) saveCareer(cs);
+  /** Після зміни гравця — його кар'єра й Factory Driver. */
+  const reloadPlayer = () => {
+    cs = loadCareer();
+    fs = profile()?.factory ?? null;
+  };
   /** Тип списку подій: 0 — турніри ер, 1 — клубні події. */
   let evType = cs && CLUBS.includes(events[cs.selected]?.era as 524) ? 1 : 0;
   const eventList = () => (cs ? visibleEvents(cs, events).filter((e) => (CLUBS.includes(e.era as 524) ? 1 : 0) === evType) : []);
@@ -312,6 +343,33 @@ export async function runFrontEnd(
     props: new Map([['pos', `${x},${y}`], ['width', String(w)], ['height', '18'], ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00']]),
   });
   const FREE = ownButton('ID_OWN_FREERIDE', 243, 230, 152);
+  /** Вибір завдання на екрані «заводський пілот» — на вільній сходинці 428,95 (як ComboBoxSlider). */
+  const MISSION_PICK: LayItem = {
+    index: 902, id: 'NFS5.ComboBoxSlider', name: 'ID_OWN_MISSION',
+    props: new Map([['pos', '428,95'], ['width', '162'], ['height', '18'], ['accessor', 'Factory.Mission'], ['stringID', '0']]),
+  };
+  const KO_NEW = ownButton('ID_OWN_KONEW', 9, 143, 152);
+
+  // Factory Driver: вибране завдання, хто дає брифінг, команда (профілі 3501…: ім'я, посада, вік, опис).
+  const mission = (): FacMission | null => (fs ? missions[Math.min(fs.selected, missions.length - 1)] ?? null : null);
+  const missionTitle = (m: FacMission) => strings.get(m.briefId + 1);
+  /** Обличчя `FactoryPeople.fsh` для профілів команди 0…5 (Дітер, Біллі, Франк, Стефані, Клаус, Рольф). */
+  const TEAM_FACE = [2, 0, 3, 1, 4, 5];
+  const TEAM = ['Dieter', 'Billy', 'Frank', 'Stephanie', 'Klaus', 'Rolf'];
+  /**
+   * Хто дає брифінг: в оригінальному тексті «I'm Frank» / «Klaus and I» тощо, інакше Дітер (керівник команди) —
+   * *гіпотеза*: поля оповідача в `nfs5.fac` не знайдено.
+   */
+  const narrator = (m: FacMission): number => {
+    const en = assets.loc.get(m.briefId) ?? '';
+    // «Thanks for helping me out on that bet with Frank» — Стефані.
+    if (/bet with Frank/.test(en)) return 3;
+    const k = TEAM.findIndex((n) => new RegExp(`I[’']m ${n}\\b|${n} and I\\b`).test(en));
+    return k >= 0 ? k : 0;
+  };
+  let teamIdx = 0;
+  /** Машина-нагорода, яку показує екран FactoryVictory. */
+  const prizeCar = () => (fs?.prizes[0] !== undefined ? carById(fs.prizes[0]) : undefined);
 
   const choice = (acc: string): Choice | null => {
     const base = acc.replace(/\(.*\)$/, '');
@@ -368,6 +426,13 @@ export async function runFrontEnd(
         return { labels: [OWN.forward, OWN.backward], index: s.reverse ? 1 : 0 };
       case 'Track1.Traffic':
         return { labels: [OWN.trafficOff, OWN.trafficOn], index: s.traffic };
+      case 'Factory.Mission':
+        return {
+          labels: missions.map((m, i) => `${m.name} ${missionTitle(m)}${fs && !playable(fs, i) ? ` (${OWN.careerLockedShort})` : fs?.best[i] !== undefined ? ' +' : ''}`),
+          index: fs?.selected ?? 0,
+        };
+      case 'Game.NumKOOpponents':
+        return { labels: ['1', '2', '3', '4', '5', '6', '7'], index: Math.max(0, s.koOpponents - 1) };
       case 'Game.NumOpponents':
         return { labels: Array.from({ length: 8 }, (_, i) => (i ? String(i) : `0 — ${OWN.freeRide.replace('...', '')}`)), index: s.opponents };
       case 'OpponentCar.Car':
@@ -414,6 +479,15 @@ export async function runFrontEnd(
         break;
       case 'Game.NumOpponents':
         s.opponents = i;
+        break;
+      case 'Game.NumKOOpponents':
+        s.koOpponents = i + 1;
+        break;
+      case 'Factory.Mission':
+        if (fs && playable(fs, i)) {
+          fs.selected = i;
+          saveFactory();
+        } else say(OWN.factLocked);
         break;
       case 'OpponentCar.Car':
         s.opponentCar = i;
@@ -481,6 +555,8 @@ export async function runFrontEnd(
   };
 
   const watch = (acc: string): string => {
+    const fd = /^Factory\.Data\((\w+)\)$/.exec(acc);
+    if (fd) return factoryWatch(fd[1]);
     if (acc === 'Account.Cash') return cs && careerScreen() ? `${money(cs.cash)}    ${careerYear(cs, events, cars)} р.` : '';
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
@@ -504,6 +580,39 @@ export async function runFrontEnd(
     }
     return '';
   };
+
+  /** Поля `Factory.Data(…)`: брифінг, карта, підвищення, профілі команди. */
+  function factoryWatch(field: string): string {
+    const m = mission();
+    const team = (k: number) => strings.get(3501 + teamIdx * 4 + k);
+    switch (field) {
+      case 'NARRNAME':
+        return current === 'flevel' ? strings.get(2502) : m ? team0(narrator(m)) : '';
+      case 'MISSONDESC':
+        return m ? format(strings.get(m.briefId)) : '';
+      case 'TRACKNAME': {
+        const t = m && trackById(m.track);
+        return t ? `${trackName(t)}${m!.laps ? `, ${m!.laps} кола` : ''}` : '';
+      }
+      case 'ENDOFLEVEL': {
+        const lv = fs?.event?.kind === 'level' ? fs.event.level : Math.max(1, (fs?.rank ?? 2) - 1);
+        const last = [...missions].reverse().find((x) => x.level === lv);
+        return last ? format(strings.get(last.levelDoneId)) : '';
+      }
+      case 'profilename':
+        return team(0);
+      case 'profiletitle':
+        return team(1);
+      case 'profileage':
+        return team(2);
+      case 'profiledesc':
+        return team(3);
+      default:
+        return '';
+    }
+  }
+  const team0 = (k: number) => strings.get(3501 + k * 4);
+  const format = (t: string) => t.replace(/%s/g, playerName() || OWN.factApplicant);
 
   /** Поля події для AccessorWatch `Tournament.Tournament(…)` (tournament.lay, prerace.lay). */
   function tournamentWatch(field: string): string {
@@ -546,25 +655,31 @@ export async function runFrontEnd(
 
   // Екрани.
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
-    | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress';
+    | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress'
+    | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
     main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia',
+    factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
+    ffirst: 'factfirst', flicense: 'firstlicense', flevel: 'levelvictory', fbadge: 'levelbadge', fprize: 'FactoryVictory',
+    fdone: 'factdone', players: 'selectname', newplayer: 'createplayer', knockout: 'knockout', qknockout: 'quickknockout',
+    credits: 'credits',
   };
+  const FACTORY_SCREENS: ScreenName[] = ['factory', 'fbrief', 'fmap', 'fteam', 'fwelcome', 'ffirst', 'flicense', 'flevel', 'fbadge', 'fprize', 'fdone'];
+  const KO_SCREENS: ScreenName[] = ['knockout', 'qknockout'];
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
   let toast: { text: string; until: number } | null = null;
   const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
   const soon = () => say(OWN.soon, 1400);
 
-  const SOON_CALLBACKS = new Set(['SETTYPEFACTORYDRIVER', 'GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
-    'SETTYPEKNOCKOUT', 'SETTYPEQUICKKNOCKOUT']);
-  const SOON_DEST = new Set(['chroniclemoviemain', 'credits', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
-    'paintshop', 'showcase', 'testdriveoval',
-    'selectname', 'knockout', 'quickknockout']);
+  const SOON_CALLBACKS = new Set(['GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER']);
+  const SOON_DEST = new Set(['chroniclemoviemain', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
+    'paintshop', 'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
@@ -629,13 +744,6 @@ export async function runFrontEnd(
     return items;
   };
 
-  /**
-   * Машини суперників для їзди (поля сесії «Їзда»: `opponentCarId` — одна для всіх, `opponentCars` — по черзі; номери
-   * `nfs5.car`). Тип — окремо, доки `DriveOptions` у цій гілці їх не має; через адресу їх передає `app.ts`.
-   */
-  type OpponentCars = { opponentCarId?: number; opponentCars?: number[] };
-  const withOpponents = (o: Omit<DriveOptions, 'onExit'>, extra: OpponentCars): Omit<DriveOptions, 'onExit'> => ({ ...o, ...extra });
-
   /** Кар'єра: випадкові машини з дозволених подією (*гіпотеза* — машин суперників з nfs5.trn не розібрано). */
   const eventOpponentCars = (e: TrnEvent): number[] => {
     const pool = e.cars.filter((id) => {
@@ -649,11 +757,11 @@ export async function runFrontEnd(
     const c = car();
     save(s);
     const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
-    const opts = withOpponents({
+    const opts: Omit<DriveOptions, 'onExit'> = {
       track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
-      difficulty: s.difficulty, damage: s.damage,
-    }, opp ? { opponentCarId: opp.id } : {});
+      difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
+    };
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
@@ -682,11 +790,12 @@ export async function runFrontEnd(
     car3d.destroy();
     car3dB.destroy();
     const oppCars = eventOpponentCars(e);
-    start(withOpponents({
+    start({
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: Math.min(2, skillLevel(race.skill)), damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
-    }, oppCars.length ? { opponentCars: oppCars } : {}));
+      ...(oppCars.length ? { opponentCars: oppCars } : {}),
+    });
   };
 
   /** «Тренування» на екрані заїздів: показаний заїзд без суперників і без зарахування (машина з гаража). */
@@ -707,6 +816,91 @@ export async function runFrontEnd(
       carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: s.difficulty, damage: s.damage,
     });
   };
+
+  /** Машини суперників, для яких є модель. */
+  const withModels = (ids: number[]) => ids.filter((id) => {
+    const r = carById(id);
+    return r && models.has(r.crp.toLowerCase());
+  });
+
+  /** Завдання Factory Driver: машина й траса з nfs5.fac, суперники — з запису; результат — `nfs5.result.v1`. */
+  const playMission = () => {
+    const m = mission();
+    if (!fs || !m) return;
+    if (!playable(fs, fs.selected)) return void say(OWN.factLocked);
+    const c = carById(m.car);
+    const t = trackById(m.track);
+    if (!c || !t) return;
+    const rivals = withModels(m.rivals.map((r) => r.car));
+    fs.pending = { mission: fs.selected, ts: Date.now() };
+    saveFactory();
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    start({
+      track: t.file, car: c.crp.toLowerCase(), style: c.style, color: 0, reverse: false, opponents: rivals.length,
+      carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: 1, damage: s.damage,
+      ...(m.laps ? { laps: m.laps } : {}), ...(rivals.length ? { opponentCars: rivals } : {}),
+    });
+  };
+
+  /** Заїзд нокауту: нова серія або наступний заїзд поточної. */
+  const playKnockout = () => {
+    const quick = current === 'qknockout';
+    if (!ko || ko.outcome || ko.quick !== quick)
+      ko = newKnockout(quick, s.koOpponents, s.track, tracks.map((t) => t.file), s.reverse);
+    ko.pending = { ts: Date.now() };
+    saveKnockout(ko);
+    const c = car();
+    const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    start({
+      track: ko.tracks[ko.round], car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: ko.reverse,
+      opponents: ko.remaining, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
+      difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
+    });
+  };
+
+  /** Режим, що потребує гравця: без вибраного — спершу екран гравців, після «далі» — сюди. */
+  let afterPlayer: (() => void) | null = null;
+  const needPlayer = (then: () => void) => {
+    if (profile()) return then();
+    afterPlayer = then;
+    say(OWN.playerNeed);
+    void show('players');
+  };
+  const openCareer = () => {
+    if (!cs) {
+      cs = newCareer(playerName());
+      saveCareer(cs);
+    }
+    void show(cs.garage.length ? 'career' : 'dealer');
+  };
+  const openFactory = () => {
+    if (!fs) {
+      fs = newFactory();
+      saveFactory();
+      return void show('fwelcome');
+    }
+    void show(factoryFinished(fs, missions) ? 'fdone' : 'factory');
+  };
+  /** Повернутися в «Заводського пілота» з довгого ланцюжка екранів: стек — головне меню → тут. */
+  const factoryHub = () => {
+    stack.length = 0;
+    current = 'main';
+    void show(fs && factoryFinished(fs, missions) ? 'fdone' : 'factory');
+  };
+  /** Ім'я й портрет нового гравця (createplayer.lay). */
+  let newName = '';
+  let newPicture = 0;
+  // Титри: зсув прокрутки (пікселі 640×480) і швидкість.
+  let credY = 0;
+  let credSpeed = 30;
+  let credT = 0;
 
   const back = () => {
     const prev = stack.pop();
@@ -738,7 +932,7 @@ export async function runFrontEnd(
       return;
     }
     if (isSoon(it)) return void soon();
-    if (cb === 'GOBACK' || cb === 'GOBACKMINUSONE') return back();
+    if ((cb === 'GOBACK' || cb === 'GOBACKMINUSONE') && !dest) return back();
     if (cb === 'QUIT') {
       if (ctx.exit) {
         view.destroy();
@@ -749,13 +943,98 @@ export async function runFrontEnd(
       return;
     }
     if (cb === 'OPTIONS') return void (current !== 'options' && show('options'));
-    if (cb === 'PLAYGAME') return careerScreen() ? playCareer() : play();
-    if (cb === 'SETTYPECAREERMODE') {
-      if (!cs) {
-        cs = newCareer();
-        saveCareer(cs);
+    if (cb === 'PLAYGAME')
+      return careerScreen() ? playCareer() : FACTORY_SCREENS.includes(current) ? playMission() : KO_SCREENS.includes(current) ? playKnockout() : play();
+    if (cb === 'SETTYPECAREERMODE') return needPlayer(openCareer);
+    if (cb === 'SETTYPEFACTORYDRIVER') return needPlayer(openFactory);
+    if (cb === 'SETTYPEKNOCKOUT') return void show('knockout');
+    if (cb === 'SETTYPEQUICKKNOCKOUT') return void show('qknockout');
+    if (it.name === 'ID_OWN_KONEW') {
+      ko = null;
+      saveKnockout(null);
+      return void say(OWN.koNew);
+    }
+    // Гравці (selectname / createplayer).
+    if (cb === 'LOADGAMEBUTTON' || dest === 'selectname') return void show('players');
+    if (cb === 'CREATEPLAYERENTER' || dest === 'createplayer') {
+      newName = '';
+      newPicture = 0;
+      return void show('newplayer');
+    }
+    if (cb === 'CANCELCREATEPLAYER') return back();
+    if (cb === 'CREATEPLAYERDONE') {
+      const pl = loadPlayers();
+      const why = nameProblem(pl, newName);
+      if (why) return void say({ empty: OWN.playerEmpty, taken: OWN.playerTaken, full: OWN.playerFull }[why]);
+      createPlayer(pl, newName, newPicture);
+      savePlayers(pl);
+      reloadPlayer();
+      return back();
+    }
+    if (cb === 'REMOVEPLAYER') {
+      const pl = loadPlayers();
+      if (pl.current < 0) return;
+      removePlayer(pl, pl.current);
+      savePlayers(pl);
+      reloadPlayer();
+      return void say(OWN.playerRemoved);
+    }
+    if (cb === 'SETNAMETHENBACK') {
+      if (!profile()) return void say(OWN.playerNone);
+      const then = afterPlayer;
+      afterPlayer = null;
+      if (!then) return back();
+      current = stack.pop() ?? 'main';
+      return then();
+    }
+    // Factory Driver.
+    if (FACTORY_SCREENS.includes(current)) {
+      if (dest === 'missionbrief') {
+        if (current === 'fwelcome' || current === 'flicense') {
+          factoryHub();
+          return void show('fbrief');
+        }
+        return void show('fbrief');
       }
-      return void show(cs.garage.length ? 'career' : 'dealer');
+      if (dest === 'missionmap') return void show('fmap');
+      if (dest === 'teamprofile') return void show('fteam');
+      if (dest === 'firstlicense') return void show('flicense', false);
+      if (dest === 'levelbadge') return void show('fbadge', false);
+      if (dest === 'levelvictory') return void show('flevel', false);
+      if (cb === 'PROFILEINC' || cb === 'PROFILEDEC') {
+        teamIdx = (teamIdx + (cb === 'PROFILEINC' ? 1 : TEAM.length - 1)) % TEAM.length;
+        return;
+      }
+      if (cb === 'FDMSGGOBACK') return void (fs?.prizes.length ? show('fprize', false) : factoryHub());
+      if (cb === 'ACCEPTPRIZECAR') {
+        const c = prizeCar();
+        if (fs && c) {
+          fs.prizes.shift();
+          saveFactory();
+          if (!cs) cs = newCareer(playerName());
+          if (!cs.garage.some((o) => o.carId === c.id)) cs.garage.push({ carId: c.id, color: 0, paid: 0 });
+          if (cs.current < 0) cs.current = 0;
+          saveCareer(cs);
+          say(`${c.name}: ${OWN.factPrizeTaken}`);
+        }
+        if (fs?.prizes.length) return void show('fprize', false);
+        return factoryHub();
+      }
+      if (cb === 'FACTORYDRIVERDONECONFIRM') {
+        stack.length = 0;
+        current = 'main';
+        return void show('main', false);
+      }
+      if (cb === 'GOBACKMINUSONE' && current === 'fbrief') return back();
+    }
+    // Титри: гортання.
+    if (it.name === 'ID_CREDSFWD') return void (credSpeed = credSpeed > 0 ? Math.min(144, credSpeed * 2) : 30);
+    if (it.name === 'ID_CREDSBACK') return void (credSpeed = credSpeed < 0 ? Math.max(-144, credSpeed * 2) : -36);
+    if (dest === 'credits') {
+      credY = 0;
+      credSpeed = 30;
+      credT = performance.now();
+      return void show('credits');
     }
     if (dest === 'chronicle') return void show('chronicle');
     if (dest === 'garage') return void show('garage');
@@ -805,6 +1084,7 @@ export async function runFrontEnd(
     }
     const target: Record<string, ScreenName> = {
       singleplayer: 'single', quickrace: 'quick', location: 'location', locationQK: 'location', settings: 'settings',
+      locationsetup: 'location',
     };
     const next = target[dest];
     if (next) void show(next);
@@ -816,6 +1096,8 @@ export async function runFrontEnd(
       case 'ID_BACKBUTTON':
         return current !== 'main';
       case 'ID_PLAYGAMEBUTTON':
+        // Factory Driver — старт лише з головного екрана режиму (factdone теж має canplaygame=1).
+        if (FACTORY_SCREENS.includes(current)) return current === 'factory';
         // canplaygame=2 — екрани кар'єри (старт наступного заїзду події).
         return layout.screen.props.get('canplaygame') === '1' || (layout.screen.props.get('canplaygame') === '2' && careerScreen());
       case 'ID_OPTIONSBUTTON':
@@ -838,7 +1120,10 @@ export async function runFrontEnd(
     const prep = await prepare(assets, layout, ['bottombar']);
     if (current !== name) return;
     const bottom = prep.layouts[prep.layouts.length - 1];
-    if (name === 'single') layout.items.push(FREE);
+    layoutCache.set(name, new Set(layout.items.map((i) => i.id)));
+    if (name === 'single' && !layout.items.includes(FREE)) layout.items.push(FREE);
+    if (name === 'factory' && !layout.items.includes(MISSION_PICK)) layout.items.unshift(MISSION_PICK);
+    if (KO_SCREENS.includes(name) && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
     if (name === 'chronicle' || name === 'chrphoto' || name === 'chrpress') {
       // Макет кешується (той самий об'єкт малює ScreenPainter) — замінюємо свої кнопки на місці.
       for (let i = layout.items.length - 1; i >= 0; i--) if (layout.items[i].name.startsWith('ID_OWN_CHR_')) layout.items.splice(i, 1);
@@ -853,11 +1138,15 @@ export async function runFrontEnd(
       choice,
       select,
       watch,
+      format,
+      custom: (g, it, x, y, hits) => drawCustom(g, name, it, x, y, hits),
       level: (src) => metric(src)?.level ?? null,
       press,
       enabled: (it) => !isSoon(it),
       text: (it) => {
         if (it === FREE) return OWN.freeRide;
+        if (it === MISSION_PICK) return OWN.factMission;
+        if (it === KO_NEW) return OWN.koNew;
         const chrLabel = chrLabels.get(it);
         if (chrLabel !== undefined) return chrLabel;
         if (it.name === 'ID_OWN_OPTIONSHEADER') return OWN.options;
@@ -870,6 +1159,7 @@ export async function runFrontEnd(
       },
       helpText: (it) => {
         if (it === FREE) return OWN.freeRideHelp;
+        if (it === MISSION_PICK) return OWN.factNoDrive;
         const f = name === 'options' ? Object.values(OPTION_FIELDS).find((o) => `ID_OWN_${o.label}` === it.name) : null;
         return f ? (OWN[f.help] as string) : null;
       },
@@ -881,7 +1171,11 @@ export async function runFrontEnd(
             // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
             it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
             // Заїзди події: «вийти з події» — лише коли подія триває.
-            (it.name !== 'ID_FORFEITBUTTON' || cs?.active?.event === selEvent()?.index),
+            (it.name !== 'ID_FORFEITBUTTON' || cs?.active?.event === selEvent()?.index) &&
+            // Нокаут: «нова серія» — лише коли серія триває.
+            (it !== KO_NEW || (!!ko && !ko.outcome && ko.quick === (name === 'qknockout'))) &&
+            // Гравці: «видалити» — коли є кого.
+            (it.name !== 'ID_REMOVEBUTTON' || !!profile()),
       underlay: (g, it, x, y, w, h) => {
         if (it.id === 'NFS5.3DCAR') {
           // Машину малює рендерер під прозорим меню. У порівнянні внутрішній овал FullOval непрозорий (в оригіналі
@@ -896,7 +1190,14 @@ export async function runFrontEnd(
           }
           return;
         }
-        // Відео в овалі → картинка ери.
+        // Відео в овалі → картинка ери (у титрах — темне тло під текст).
+        if (name === 'credits') {
+          g.fillStyle = 'rgba(0,0,0,0.85)';
+          g.beginPath();
+          g.ellipse(x + w / 2, y + h / 2, w / 2 + 4, h / 2 + 4, 0, 0, Math.PI * 2);
+          g.fill();
+          return;
+        }
         const era = eraReady?.shapes;
         if (!era) return;
         g.save();
@@ -918,7 +1219,9 @@ export async function runFrontEnd(
           if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
           const [lw, lh] = layPair(it, 'size') ?? [100, 30];
-          const which = it.props.get('accessor') === 'GenericCar2.Car' ? car2() : car();
+          const fc = name === 'fprize' ? prizeCar() : name === 'factory' ? carById(mission()?.car ?? -1) : undefined;
+          if (FACTORY_SCREENS.includes(name) && !fc) continue;
+          const which = fc ?? (it.props.get('accessor') === 'GenericCar2.Car' ? car2() : car());
           const align = name === 'settings' ? 'center' : layNum(it, 'align', 0) === 2 ? 'right' : 'left';
           drawLogo(g, which, lx, ly, lw, Math.min(lh, 30), align);
         }
@@ -927,6 +1230,14 @@ export async function runFrontEnd(
         if (name === 'chronicle') drawChronicle(g);
         if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
         if (name === 'career') drawRaces(g);
+        if (name === 'factory') drawMissionInfo(g);
+        if (name === 'flicense' || name === 'fbadge') drawRank(g);
+        if (KO_SCREENS.includes(name)) drawKnockout(g, name === 'qknockout');
+        if (name === 'credits') drawCredits(g);
+        if (name === 'players' && !loadPlayers().list.length) {
+          const t = OWN.playerNone;
+          smallFont.draw(g, t, Math.round(359 - smallFont.measure(t) / 2), 226, '#202020');
+        }
         if (name === 'prerace') {
           const e = selEvent();
           const t = e && trackById(e.races[viewRace(e)].track);
@@ -955,6 +1266,12 @@ export async function runFrontEnd(
       },
     };
     view.setPainter(new ScreenPainter(prep, strings, bind));
+    if (name === 'newplayer') {
+      const box = layout.items.find((i) => i.id === 'NFS5.INPUTBOX');
+      const [ix, iy] = (box && layPair(box, 'pos')) ?? [277, 162];
+      view.openInput(ix, iy - 3, box ? layNum(box, 'width', 157) : 157, 18, newName, NAME_MAX, (v) => (newName = v), () =>
+        press({ index: 0, id: 'NFS5.GOTOBUTTON', name: 'ID_OWN_ENTER', props: new Map([['callback', 'CREATEPLAYERDONE']]) }));
+    }
     // 3D-машини макета: у швидких перегонах — одна (вибрана), у порівнянні — дві (accessor=GenericCar2.Car — друга,
     // у фарбі 1 її .clr).
     const slots = layout.items
@@ -976,6 +1293,14 @@ export async function runFrontEnd(
         const c = dealerCar();
         if (!c) return sl.view3d.hide();
         return void sl.view3d.show(c.crp, c.style, dealerPaints[dealerColor]?.section ?? null);
+      }
+      if (acc === 'FactoryDriver.Car' || acc === 'FDPrizeCars.Car') {
+        const m = mission();
+        const c = acc === 'FDPrizeCars.Car' ? prizeCar() : m ? carById(m.car) : undefined;
+        if (!c) return sl.view3d.hide();
+        const p = ownedPaints.get(c.crp.toLowerCase());
+        if (!p) void carPaints(c.crp).then((x) => ownedPaints.set(c.crp.toLowerCase(), x));
+        return void sl.view3d.show(c.crp, c.style, p?.[0]?.section ?? null);
       }
       if (!sl.second) return void sl.view3d.show(car().crp, car().style, currentPaints[s.color]?.section ?? null);
       const c = car2();
@@ -1005,6 +1330,182 @@ export async function runFrontEnd(
       car3dB.render(t, false);
     };
   }
+
+  /** Портрет гравця `ALLdrivr.fsh` (0…7; 8 — без портрета). */
+  const portrait = (k: number) => getShapes('ALLdrivr.fsh')?.get(k)?.canvas ?? null;
+  const LICENSE = ['License.fsh', 'License.fsh', 'License2.fsh', 'License3.fsh', 'License4.fsh'];
+  /**
+   * Ліцензія тест-пілота (`License*.fsh` за званням) з портретом гравця у віконці (19,47 від кута картки — збігається з
+   * PLAYERPICTURE 215,257 при BADGE 197,210 у levelbadge.lay); `k` — масштаб.
+   */
+  const drawLicense = (g: CanvasRenderingContext2D, x: number, y: number, k: number, rank: number, pic: number) => {
+    const card = getShapes(LICENSE[Math.max(0, Math.min(4, rank))])?.get(0)?.canvas;
+    if (!card) return;
+    if (k === 1) {
+      const sh = getShapes('LicenseShadow.fsh');
+      const r = sh?.get(0)?.canvas;
+      const b = sh?.get(1)?.canvas;
+      if (r) g.drawImage(r, x + card.width, y + 6);
+      if (b) g.drawImage(b, x + 6, y + card.height);
+    }
+    g.drawImage(card, x, y, card.width * k, card.height * k);
+    const face = portrait(pic);
+    if (face) g.drawImage(face, x + 19 * k, y + 47 * k, face.width * k, face.height * k);
+  };
+
+  /** Віджети, яких ScreenPainter не знає: портрети, ліцензія, карта завдання, список гравців, поле імені. */
+  const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[]) => {
+    const [w, h] = layPair(it, 'size') ?? [0, 0];
+    const prof = profile();
+    const pic = prof?.picture ?? 8;
+    switch (it.id) {
+      case 'NFS5.FACTORYPIC': {
+        const m = mission();
+        const k = name === 'fteam' ? TEAM_FACE[teamIdx] : m ? TEAM_FACE[narrator(m)] : 2;
+        const face = getShapes('FactoryPeople.fsh')?.get(k)?.canvas;
+        if (face) g.drawImage(face, x + 1, y);
+        break;
+      }
+      case 'NFS5.FACTORYMAP': {
+        const m = mission();
+        const map = m && getShapes(`${m.name.toUpperCase()}.fsh`, 'Factory')?.get(0)?.canvas;
+        if (map) g.drawImage(map, x, y, w, h);
+        break;
+      }
+      case 'NFS5.PLAYERPICTURE': {
+        if (name === 'players') {
+          const face = prof && portrait(pic);
+          if (face) g.drawImage(face, x, y);
+          break;
+        }
+        // У ліцензії портрет малює drawLicense (BADGE); окремо — лише без картки.
+        if (!layoutHas(name, 'NFS5.BADGE')) {
+          const face = portrait(pic);
+          if (face) g.drawImage(face, x + 1, y + 1);
+        }
+        break;
+      }
+      case 'NFS5.BADGE':
+        drawLicense(g, x, y, 1, fs?.rank || 1, pic);
+        break;
+      case 'NFS5.MINIBADGE':
+        if (fs && fs.rank > 0) drawLicense(g, x, y, w / 245, fs.rank, pic);
+        break;
+      case 'NFS5.MINIPLAYERPICTURE':
+        break; // портрет уже у міні-ліцензії
+      case 'NFS5.ListBox': {
+        if (it.props.get('accessor') !== 'UserList.UserList') break;
+        const pl = loadPlayers();
+        const bw = layNum(it, 'width', 152);
+        const row = 14;
+        pl.list.slice(0, Math.floor(layNum(it, 'selectionboxmaxheight', 100) / row)).forEach((p, k) => {
+          const ry = y + 2 + k * row;
+          const on = k === pl.current;
+          if (on) {
+            g.fillStyle = 'rgba(255,187,0,0.45)';
+            g.fillRect(x, ry - 1, bw, row);
+          }
+          smallFont.draw(g, p.name, x + 6, ry + 1, on ? '#a00000' : '#101010');
+          hits.push({
+            x, y: ry - 1, w: bw, h: row, item: it, help: '',
+            run: () => {
+              const q = loadPlayers();
+              q.current = k;
+              savePlayers(q);
+              reloadPlayer();
+            },
+          });
+        });
+        break;
+      }
+      case 'NFS5.INPUTBOX':
+        break; // справжнє поле — view.openInput
+      case 'NFS5.PLAYERDRIVERPICTURE': {
+        const k = layNum(it, 'ournumber', 0);
+        const face = portrait(k);
+        if (face) g.drawImage(face, x, y);
+        g.strokeStyle = k === newPicture ? '#ffbb00' : 'rgba(255,255,255,0.3)';
+        g.lineWidth = k === newPicture ? 2 : 1;
+        g.strokeRect(x - 1, y - 1, 56, 66);
+        g.lineWidth = 1;
+        hits.push({ x, y, w: 54, h: 64, item: it, help: '', run: () => (newPicture = k) });
+        break;
+      }
+    }
+  };
+  const layoutCache = new Map<ScreenName, Set<string>>();
+  const layoutHas = (name: ScreenName, id: string) => layoutCache.get(name)?.has(id) ?? false;
+
+  /** Головний екран Factory Driver: завдання, траса, ліміт, найкращий час, звання. */
+  const drawMissionInfo = (g: CanvasRenderingContext2D) => {
+    const m = mission();
+    if (!m || !fs) return;
+    const f = smallFont;
+    const t = trackById(m.track);
+    const lines = [
+      `${OWN.factLevel} ${m.level} · ${OWN.factMission} ${m.number}: ${missionTitle(m)}`,
+      [
+        t ? `${trackName(t)}${m.laps ? `, ${m.laps} кола` : ''}` : '',
+        m.rivals.length ? `${OWN.factRivals}: ${m.rivals.length}` : m.timeLimit ? `${OWN.factLimit} ${formatTime(m.timeLimit)}` : '',
+        fs.best[fs.selected] !== undefined ? `${OWN.factBest} ${formatTime(fs.best[fs.selected])}` : '',
+      ].filter(Boolean).join(' · '),
+      `${playerName()}: ${fs.rank ? strings.get(RANK_TITLE[fs.rank]) : OWN.factApplicant}`,
+    ];
+    lines.forEach((l, k) => f.draw(g, l, Math.round(320 - f.measure(l) / 2), 140 + k * 13, k ? '#d8d8d8' : '#ffbb00'));
+  };
+
+  /** Звання біля підпису «ЗВАННЯ:» (firstlicense / levelbadge, 298,249). */
+  const drawRank = (g: CanvasRenderingContext2D) => {
+    const t = fs?.rank ? strings.get(RANK_TITLE[fs.rank]) : OWN.factApplicant;
+    smallFont.draw(g, t, 298, 263, '#ffbb00');
+    smallFont.draw(g, playerName(), 298, 277, '#e8e8e8');
+  };
+
+  /** Стан серії нокауту. */
+  const drawKnockout = (g: CanvasRenderingContext2D, quick: boolean) => {
+    const f = smallFont;
+    const run = ko && ko.quick === quick ? ko : null;
+    const t = !run
+      ? `${OWN.koLeft}: ${s.koOpponents} · ${quick ? trackName(tracks[trackIndex()]) : `${s.koOpponents} трас по черзі`}`
+      : run.outcome === 'won'
+        ? OWN.koWon
+        : run.outcome === 'out'
+          ? OWN.koOut
+          : `${OWN.koRound} ${run.round + 1}/${run.tracks.length} · ${trackLabel(run.tracks[run.round])} · ${OWN.koLeft}: ${run.remaining}`;
+    f.draw(g, t, Math.round(320 - f.measure(t) / 2), 150, '#ffbb00');
+  };
+
+  /** Титри (`festrings` 6000…6467) у овалі: `!` — роль, `#` — розділ, `*` — примітка; прокрутка за часом. */
+  const drawCredits = (g: CanvasRenderingContext2D) => {
+    const now = performance.now();
+    if (!credT) credT = now;
+    credY += (Math.min(1000, now - credT) / 1000) * credSpeed; // після паузи вкладки — не більше секунди за кадр
+    credT = now;
+    const f = smallFont;
+    const big = listFont;
+    const lines: { t: string; c: string; font: typeof f; gap: number }[] = [];
+    for (let id = 6000; id <= 6467; id++) {
+      const raw = strings.get(id);
+      if (!raw.trim()) lines.push({ t: '', c: '', font: f, gap: 8 });
+      else if (raw[0] === '#') lines.push({ t: raw.slice(1).trim(), c: '#ffbb00', font: big, gap: big.height + 6 });
+      else if (raw[0] === '!') lines.push({ t: raw.slice(1).trim(), c: '#d01010', font: f, gap: f.height + 3 });
+      else if (raw[0] === '*') lines.push({ t: raw.slice(1).trim(), c: '#a0a0a0', font: f, gap: f.height + 3 });
+      else lines.push({ t: raw.trim(), c: '#ffffff', font: f, gap: f.height + 3 });
+    }
+    const total = lines.reduce((a, l) => a + l.gap, 0);
+    if (credY > total + 360) credY = 0;
+    if (credY < 0) credY = credSpeed < 0 ? total + 360 : 0;
+    g.save();
+    g.beginPath();
+    g.ellipse(320, 274, 206, 172, 0, 0, Math.PI * 2);
+    g.clip();
+    let y = 440 - credY;
+    for (const l of lines) {
+      if (l.t && y > 90 && y < 460) l.font.draw(g, l.t, Math.round(320 - l.font.measure(l.t) / 2), Math.round(y), l.c);
+      y += l.gap;
+    }
+    g.restore();
+  };
 
   /**
    * Таблиця рекордів у полі ListBox `trackrecords.lay`: стовпці між роздільниками ID_RECORDPLAYERPOS / CARPOS /
@@ -1146,11 +1647,29 @@ export async function runFrontEnd(
   };
 
   await show('main', false);
-  if (backFromRace && cs) {
+  if (backTo === 'career' && cs) {
     await show('career');
     if (cs.news.length) say(cs.news.join(' · '), 6000);
     cs.news = [];
     saveCareer(cs);
+  }
+  if (backTo === 'factory' && fs) {
+    const ev = fs.event;
+    const news = fs.news.join(' · ');
+    fs.event = null;
+    fs.news = [];
+    saveFactory();
+    await show(factoryFinished(fs, missions) && !ev ? 'fdone' : 'factory');
+    if (ev?.kind === 'first') await show('ffirst');
+    else if (ev?.kind === 'level') await show('flevel');
+    if (news) say(news, 6000);
+  }
+  if (backTo === 'knockout' && ko) {
+    await show('single');
+    await show(ko.quick ? 'qknockout' : 'knockout');
+    if (ko.news.length) say(ko.news.join(' · '), 6000);
+    ko.news = [];
+    saveKnockout(ko);
   }
   // Налагодження: `?mode=fe&screen=quick` — одразу на екран (назад веде в головне меню).
   const first = new URLSearchParams(location.search).get('screen') as ScreenName | null;

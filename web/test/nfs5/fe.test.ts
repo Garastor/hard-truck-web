@@ -185,6 +185,12 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     expect([m.car, m.timeLimit, m.track]).toEqual([126, 32, 34]);
     expect(fac.find((x) => x.name === '3m08')!.laps).toBe(3);
     expect(fac.filter((x) => x.rivalCar !== null).map((x) => x.name)).toEqual(['2m05', '2m07', '2m10', '3m06', '3m09', '3m11']);
+    expect(fac.find((x) => x.name === '2m07')!.rivals.map((r) => r.car)).toEqual([158, 155, 158]);
+    expect(fac.find((x) => x.name === '3m09')!.rivals.length).toBe(4);
+    // Нагороди рівнів — службові машини 221…223 (тексти підвищення: Carrera RS, Boxster, 996 Turbo).
+    expect([1, 2, 3].map((l) => fac.find((x) => x.level === l)!.prizeCar)).toEqual([222, 221, 223]);
+    // Коди завдань — файли розкладки `<траса>_st<код>.scn`.
+    expect(fac.find((x) => x.name === '1m01')!.code).toBe(11);
   });
 
   it('хроніка: усі картинки Chron у списку, шматки складаються в рядки (період ширин)', () => {

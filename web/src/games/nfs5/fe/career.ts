@@ -12,13 +12,13 @@
  *   приз заїзду — за місце, приз турніру — за підсумкове місце за очками (10, 8, 6, 5, 4, 3, 2, 1 — *гіпотеза*).
  *   Продаж — 70 % від ціни купівлі (*гіпотеза*; знос і ремонт поки не враховуються).
  *
- * Збереження — localStorage `nfs5.career.v1` (CareerState). Результат заїзду їзда пише в `nfs5.result.v1`
+ * Збереження — у слоті вибраного гравця (`nfs5.players.v1`, fe/profiles.ts; раніше — `nfs5.career.v1`). Результат заїзду їзда пише в `nfs5.result.v1`
  * (RaceResult); меню при старті читає його, зараховує до активної події й стирає.
  */
+import { currentProfile, updateProfile } from './profiles';
 import type { CarRecord } from '../formats/carDb';
 import type { TrnEvent, TrnRace } from '../formats/trn';
 
-export const CAREER_KEY = 'nfs5.career.v1';
 export const RESULT_KEY = 'nfs5.result.v1';
 
 export const START_CASH = 15000;
@@ -95,21 +95,17 @@ export function newCareer(player = 'гравець'): CareerState {
   };
 }
 
+/** Кар'єра вибраного гравця (fe/profiles.ts; кожен гравець — свій слот). */
 export function loadCareer(): CareerState | null {
-  try {
-    const s = JSON.parse(localStorage.getItem(CAREER_KEY) ?? 'null') as CareerState | null;
-    return s && s.version === 1 ? { ...newCareer(), ...s } : null;
-  } catch {
-    return null;
-  }
+  const s = currentProfile()?.career;
+  return s && s.version === 1 ? { ...newCareer(s.player), ...s } : null;
 }
 
 export function saveCareer(s: CareerState): void {
-  try {
-    localStorage.setItem(CAREER_KEY, JSON.stringify(s));
-  } catch {
-    /* приватний режим */
-  }
+  updateProfile((p) => {
+    s.player = p.name;
+    p.career = s;
+  });
 }
 
 export function takeResult(): RaceResult | null {
