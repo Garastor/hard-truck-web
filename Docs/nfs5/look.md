@@ -194,6 +194,14 @@ EA MAD: блоки `MADk`/`MADm` (відео, YUV 4:2:0, 15,15 к/с) і `SCxl` 
   Тінь машини: у гаражі — шар `FESH` на ямі й плямі (`garageShadow`, лише сітки `CarIntShd`), в інших кімнатах —
   `SHAD` на підлозі (`render/carShadow.ts`). Виклики з машиною: гараж 25, салон 26, завод 21, перемога 36.
 - Не відтворено: прапорець на картинці траси, наближення «в машину», перший прохід салону (не відбиття, §6н).
+- **Головне меню на весь екран** (`fe/menuRoom.ts render`, 2026-12-11): кімната малюється на весь екран, макет кнопок
+  лишається 4:3 по центру. Вертикальний FOV розширено на поля: fov' = 2·atan(tan(fov/2)·h/(480·s)), де s — масштаб
+  макета, тож у рамці 4:3 кадр той самий, що в оригіналі, а з боків сцена продовжується. Канва меню на цей час
+  очищає весь екран (`view.fullBleed`, поля прозорі); під час вступного ролика — ні (інакше гараж видно з боків
+  логотипа). Камера, обертання (Spin 30 с/оберт, 0,21 рад/с) і об'єкти гаража — з оригіналу; знімок оригіналу
+  (`re/telemetry/nfs5/shots/20261211-214849-menu.jpg`) — той самий гараж під іншим кутом.
+- Пласкої заміни немає: помилка `buildRoom` (файл не прочитався, втрата контексту WebGL) — до 5 повторів через
+  1,5 с (`RETRIES`, `RETRY_S`) з попередженням у консолі; поки кімната збирається, видно чорне тло.
 
 ## 10в. Кінець ери й кімната перемоги — `render/endOfEra.ts`, `audio/eraSpeech.ts` (§6п)
 Те, що на екранах `endofera` і `VictoryRoom` малює exe, а не макет. Меню лише кличе ці функції.
@@ -253,6 +261,41 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
   source.read('Render/flare.dat').catch(() => null); if (flareRaw && commonFsh)
   trackScene.flares.setArt(parseFlareDat(flareRaw), commonFsh);`. У переглядачі (`?mode=view&track=…`) — уже.
 
+## 10д. Водій — `render/carDriver.ts` (§6с)
+- `buildCar` збирає водія сам (крім кімнат меню): `CarScene.driverRig` — `body` (вузол `DriverBody`: тіло, руки,
+  ноги — видно ззовні; за ним «Їзда» шукає голову для камери з кабіни), `hands` (кисті — лише з кабіни),
+  `update(pose, dt, view)`, `shift(с)`, `channels()`. Варіант — `CarLook.driver` (k 0…8, типово 8 = тип 1 як у
+  стилях; null — без водія), таблиці 0x43ae50 — `driverTypes`.
+- Кадри — частини `vt` з інфо рівень | кадр << 4 (`articleMeshes(crp, a, lod, кадр)`); позиція = A + (B − A)·частка
+  на CPU (сітки по 75–200 вершин), нормалі — з кадру 0. Канали статті (`Base+0x4D`): 5 — ліва рука й кисть від
+  керма; 4 — права (кермо, рука до важеля за `shift`, сигнал); 6 — тіло (нахил від бокового прискорення, вперед при
+  гальмуванні, поворот назад на задньому ходу); ноги — нерухомі.
+- `pose`: `steer` −1…1 (додатне — ліворуч, як `steerUnits`), `lateral` і `accel` м/с² (згладжування за тіками
+  64 Гц, як в оригіналі), `reverse`, `horn`. `view`: `'outside'` — тіло, `'cockpit'` — кисті, `'none'` — нічого
+  (вид з капота: в оригіналі машину камери не малюють). Ззовні — лише на рівнях деталізації lod < 4.
+- Під'єднання («Їзда», `drive.ts` — замість рядка, що ховає `views.driver`/`carScene.driver`):
+  ```ts
+  const rig = carScene.driverRig;
+  if (rig) {
+    if (car.gear !== lastGear) { if (lastGear !== null && car.gear !== 0) rig.shift(0.25); lastGear = car.gear; }
+    // прискорення в осях машини з різниці швидкостей (ліво = (cos ψ, 0, −sin ψ), уперед = (sin ψ, 0, cos ψ))
+    const ax = (car.vel[0] - prevVel[0]) / dt, az = (car.vel[2] - prevVel[2]) / dt;
+    prevVel[0] = car.vel[0]; prevVel[2] = car.vel[2];
+    rig.update({
+      steer: car.steerUnits / 127,
+      lateral: ax * Math.cos(car.yaw) - az * Math.sin(car.yaw),
+      accel: ax * Math.sin(car.yaw) + az * Math.cos(car.yaw),
+      reverse: car.gear === -1,
+    }, dt, camMode === 'cockpit' ? 'cockpit' : camMode === 'hood' ? 'none' : 'outside');
+  }
+  ```
+  (`let lastGear: number | null = null; const prevVel = [0, 0, 0];` — поруч зі станом камери; `rig.shift(0.25)` —
+  тривалість перемикання порту, гіпотеза.) Суперники — так само зі своєю машиною й `'outside'`.
+- Перевірка: `window.nfs5drive.carScene.driverRig` — `update({ steer: ±1 }, 0.5, 'outside')`, `shift(0.5)` +
+  `update(…, 0.5, 'cockpit')` (права кисть на важелі, `channels().right` = 15), `update({ steer: 0, reverse: true },
+  0.5, 'outside')` (голова назад); камера з пасажирського місця (−0,35; 1,05; −0,05) у системі машини або
+  `camera_('cockpit')`. Тест — `test/nfs5/lookDriver.test.ts`.
+
 ## 10б. Тінь машини на трасі — `render/carShadow.ts` (§6е)
 - `buildCarShadow(shadowTexture(common, 'SHAD'))` → `{ object, update({ matrix, halfWidth, halfLength, floor,
   cameraDistance, ground }) }`: прямокутник під машиною в її осях, сітка до 6×6 за відстанню до камери, вузли — на
@@ -288,6 +331,9 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
 | Кімнати меню | `feRoom.ts ROOMS`, `ROOM_CAR_LIGHT`, `ROOM_LAMPS`, `DEALER_STEP`, `PANEL_PERIOD` (з оригіналу) |
 | Тінь машини | `carShadow.ts SHADOW_MAX_CELLS`, `PROBE_UP`, `MAX_DEVIATION` (з оригіналу), `LIFT` (порт) |
 | Ліхтарі траси | `trackFlares.ts FLARE_FADE` (300, з оригіналу), `TICK_HZ` (64, гіпотеза); кольори й розміри — `flare.dat` |
+| Водій | `CarLook.driver` (k), `carDriver.ts driverTypes`, `TICK_HZ`; тривалість руки до важеля — `shift(с)` ×2 |
+| Головне меню | `fe/menuRoom.ts RETRIES`, `RETRY_S`; розширення FOV на поля — `render()` |
+| Шаблони трас | `crpScene.ts isTemplate` (20 м від нуля по горизонталі) |
 
 ## 12. Як перевірити
 - **Переглядач**: `/nfs5/?mode=view&car=993` (машина), `&track=alps` (траса); `&damage=N|z0,…,z9` — вм'ятини й
