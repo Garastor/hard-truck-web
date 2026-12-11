@@ -273,6 +273,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Кольори «як Direct3D» — до створення матеріалів (render/screenColors.ts).
   useScreenColors(renderer);
   const params = new URLSearchParams(location.search);
+  // Рівні деталізації машин (render/carLod.ts «Вигляду»): у їзді — завжди, CarDetail 2; `&carLod=0…2` — інший рівень
+  // для перевірки (crpScene читає його сам, якщо lod не задано). Заміри — Docs/nfs5/driving.md «LOD машин».
+  const carLod: true | undefined = params.has('carLod') ? undefined : true;
   const t = opts.track;
   ctx.setStatus(`Завантаження траси ${t}…`);
   const readText = async (p: string) => new TextDecoder('latin1').decode(await source.read(p));
@@ -413,7 +416,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const showNeedles = (sc: CarScene, on: boolean) => {
     for (const j of sc.joints) if (j.joint === 11 || j.joint === 12) j.node.visible = on;
   };
-  const carScene = buildCar(carCrp, tpg, carStyle, shared, { paint: paint ? { section: paint } : null, scratches: await loadScratches(opts.car, paint) });
+  const carScene = buildCar(carCrp, tpg, carStyle, shared, { paint: paint ? { section: paint } : null, scratches: await loadScratches(opts.car, paint), lod: carLod });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
   const sim = parseSim(simRaw);
   // Деталі (physics/parts.ts): гравцю — `parts`, суперникам — `opponentParts[i]`; ім'я AI вимикає їх для 959/928/GT2/GT3.
@@ -544,7 +547,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const opp = oppModels[i];
       oppAi.push(opp.ai);
       const color = opp.colors.length ? opp.colors[(opp.firstColor + opp.used++) % opp.colors.length] : null;
-      const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, { paint: color ? { section: color } : null, scratches: await loadScratches(opp.name, color) });
+      const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, { paint: color ? { section: color } : null, scratches: await loadScratches(opp.name, color), lod: carLod });
       showNeedles(sc, false);
       const g = carGeometry(sc.group);
       for (const n of g.views.driver) n.visible = n.userData.shown !== false;
@@ -609,7 +612,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const { m, minY, cz, cx } = scenes[c.model];
         const k = trafficViews.length;
         const color = m.colors.length ? m.colors[k % m.colors.length] : null;
-        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null });
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, lod: carLod });
         showNeedles(sc, false);
         for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
         sc.group.position.set(-cx, -minY, -cz);
