@@ -917,6 +917,9 @@ function addCarLod(
     merged.visible = near;
     for (const e of extras) e.visible = near;
     for (const [k, g] of far) g.visible = !near && k === lod;
+    // Машина не малюється — і відблиски її ламп (render/carGlares.ts, «Їзда» додає їх у групу й щокадру вмикає в
+    // `update`, тож тут лише гасимо на цей кадр). ГІПОТЕЗА: в оригіналі спільний виклик 0x437ab0 не малює й їх.
+    if (lod === null) for (const c of group.children) if (c.name === 'glares') c.visible = false;
   };
   class Switch extends THREE.LOD {
     update(camera: THREE.Camera): void {

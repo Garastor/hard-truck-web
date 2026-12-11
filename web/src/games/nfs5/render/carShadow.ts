@@ -69,14 +69,17 @@ export function buildCarShadow(texture: THREE.Texture | null): CarShadow {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const object = new THREE.Mesh(geometry, material);
   object.name = 'carShadow';
-  object.frustumCulled = false;
+  // Межа — лише за записаними вузлами (сфера навколо їхнього габариту): тінь поза кадром відсікається.
+  geometry.boundingSphere = new THREE.Sphere();
   object.renderOrder = 1;
   object.raycast = () => {};
   const p = new THREE.Vector3();
   const below = new THREE.Vector3();
+  const box = new THREE.Box3();
   return {
     object,
     update(s) {
@@ -84,6 +87,7 @@ export function buildCarShadow(texture: THREE.Texture | null): CarShadow {
       const floor = s.floor ?? 0;
       below.set(0, floor, 0).applyMatrix4(s.matrix);
       let k = 0;
+      box.makeEmpty();
       for (let j = 0; j <= n; j++) {
         for (let i = 0; i <= n; i++) {
           const u = i / n;
@@ -93,7 +97,9 @@ export function buildCarShadow(texture: THREE.Texture | null): CarShadow {
             const y = s.ground(p.x, p.z, below.y + PROBE_UP);
             if (y !== null && Math.abs(y - p.y) <= MAX_DEVIATION) p.y = y;
           }
-          positions.set([p.x, p.y + LIFT, p.z], k * 3);
+          p.y += LIFT;
+          positions.set([p.x, p.y, p.z], k * 3);
+          box.expandByPoint(p);
           uvs.set([u, v], k * 2);
           k++;
         }
@@ -110,7 +116,7 @@ export function buildCarShadow(texture: THREE.Texture | null): CarShadow {
       geometry.attributes.position.needsUpdate = true;
       geometry.attributes.uv.needsUpdate = true;
       geometry.index!.needsUpdate = true;
-      geometry.computeBoundingSphere();
+      box.getBoundingSphere(geometry.boundingSphere!);
     },
   };
 }
