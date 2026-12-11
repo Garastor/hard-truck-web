@@ -1,12 +1,16 @@
 /**
  * Need for Speed: Porsche Unleashed — вхід гри (Docs/nfs5/plan.md): меню, переглядач, їзда.
  * Адреса: `/nfs5/` — оригінальні меню з FEData (fe/), `?mode=menu` — просте своє меню; `?mode=view&track=alps` / `?mode=view&car=356_1` — переглядач;
- * `?mode=drive&track=alps&car=996&style=0&color=1&opponents=3` — одразу в їзду (налагодження);
+ * `?mode=drive&track=alps&car=996&style=0&color=1&opponents=3` (+ `carId`, `transmission`, `abs`, `traction`,
+ *   `difficulty`, `laps`, `damage`) — одразу в їзду (налагодження);
  */
 import { cachedSource } from '@shared/gameStore';
 import type { GameContext } from '@shared/gameContext';
 import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
+
+/** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
+const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage'] as const;
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
   const source = cachedSource(nfs5DevSource, NFS5_FILES);
@@ -28,6 +32,11 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
       opponents: Number(params.get('opponents') ?? 0),
       onExit: toMenu,
     };
+    // Необов'язкові налаштування заїзду (меню FEData): лише ті, що є в адресі.
+    for (const k of OPTIONAL) {
+      const v = params.get(k);
+      if (v !== null && Number.isFinite(Number(v))) opts[k] = Number(v);
+    }
     return (await import('./drive')).runDrive(ctx, source, opts);
   }
   if (mode === 'fe') {
@@ -36,6 +45,7 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
       url.search = new URLSearchParams({
         mode: 'drive', track: o.track, car: o.car, style: String(o.style), color: String(o.color),
         reverse: o.reverse ? '1' : '0', opponents: String(o.opponents),
+        ...Object.fromEntries(OPTIONAL.filter((k) => o[k] !== undefined).map((k) => [k, String(o[k])])),
       }).toString();
       location.href = url.toString();
     };

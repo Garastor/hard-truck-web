@@ -11,7 +11,8 @@ import { layNum, layPair, parseLay } from '@nfs5/formats/lay';
 import { parseLoc } from '@nfs5/formats/loc';
 import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
 import { parseTrackDb } from '@nfs5/formats/trackDb';
-import { NFS5_CARS, NFS5_TRACKS } from '@nfs5/files';
+import { carSpecs } from '@nfs5/formats/carSpecs';
+import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_TRACKS } from '@nfs5/files';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = NFS5_DIR;
@@ -114,5 +115,22 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
       expect(art.has(`${t.artSmall.toLowerCase()}.fsh`), t.artSmall).toBe(true);
     }
     expect(tracks.find((t) => t.file === 'alps')?.nameId).toBe(305);
+  });
+
+  it('тексти машин: у кожної машини гравця — свій .loc з технічними даними', () => {
+    const cars = playerCars(parseCarDb(read('FEData/Data/nfs5.car')));
+    const onDisk = new Map(readdirSync(join(GAME, 'FEData/Locale')).map((n) => [n.toLowerCase(), n]));
+    const listed = new Set(NFS5_CAR_LOCALE.map((n) => `${n}.loc`.toLowerCase()));
+    for (const c of cars) {
+      const f = onDisk.get(`${c.locFile}.loc`.toLowerCase());
+      expect(f, c.locFile).toBeTruthy();
+      expect(listed.has(f!.toLowerCase()), f).toBe(true);
+      const s = carSpecs(parseLoc(read(`FEData/Locale/${f}`)));
+      for (const v of Object.values(s)) expect(v, `${c.name}`).toBeGreaterThan(0);
+    }
+    const a1600 = cars.find((c) => c.name === "'56 356 A 1600 Coupé")!;
+    expect(carSpecs(parseLoc(read(`FEData/Locale/${onDisk.get(`${a1600.locFile}.loc`.toLowerCase())}`)))).toEqual({
+      power: 60, torque: 81, accel: 16.5, topSpeed: 100, mass: 850,
+    });
   });
 });

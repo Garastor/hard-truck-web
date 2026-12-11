@@ -39,7 +39,7 @@ export interface DriveOptions {
   /** Машина гравця (NFS5_CARS) і стиль кузова (номер з 0 у `.tpg`). */
   car: string;
   style: number;
-  /** Колір фарби: номер секції `.clr` з 1 (0 — перший). */
+  /** Колір фарби: номер секції `.clr` з 0 (`[section1]` — 0). */
   color: number;
   /** Напрямок траси: false — уперед, true — назад (`*_backwards.key`). */
   reverse: boolean;

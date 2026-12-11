@@ -71,8 +71,12 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
 
   const back = document.createElement('button');
   back.textContent = '← Вихід';
-  back.addEventListener('click', () => ctx.exit?.());
-  if (!ctx.exit) back.hidden = true;
+  // Вихід — у меню гри (`/nfs5/` без параметрів), як з їзди.
+  back.addEventListener('click', () => {
+    const url = new URL(location.href);
+    url.search = '';
+    location.href = url.toString();
+  });
   const pick = document.createElement('select');
   const tracks = document.createElement('optgroup');
   tracks.label = 'Траси';
