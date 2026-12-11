@@ -36,7 +36,18 @@ export interface RaceOptions {
   laps: number;
   /** Індекс точки шляху на лінії старту (з точки в точку: перед ним — розгін для решітки). */
   start?: number;
+  /** Складність 0…2 — для «гумової стрічки» лідерів (`RUBBER_LEAD`, `RUBBER_SCALE`). */
+  difficulty?: number;
 }
+
+/**
+ * «Гумова стрічка» (кінець `0x40b650`): суперник попереду гравця більше ніж на RUBBER_LEAD[складність] (ГІПОТЕЗА:
+ * частка кола) за умови, що гравець їде (середня швидкість > RUBBER_PLAYER_SPEED — ГІПОТЕЗА: поріг 35 оригіналу в
+ * невідомих одиницях), — ціль × RUBBER_SCALE[складність]. Лише гальмує лідерів, відсталих не підганяє.
+ */
+export const RUBBER_LEAD = [1.0, 0.07, 0.03];
+export const RUBBER_SCALE = [1.0, 0.98, 0.95];
+export const RUBBER_PLAYER_SPEED = 10;
 
 export class Race {
   readonly racers: Racer[] = [];
@@ -47,10 +58,19 @@ export class Race {
   /** Відстань від початку шляху до лінії старту, м. */
   private readonly s0: number;
 
-  constructor(readonly path: Path, opts: RaceOptions) {
+  constructor(readonly path: Path, private readonly opts: RaceOptions) {
     this.laps = path.loop ? Math.max(1, opts.laps) : 1;
     this.s0 = path.loop ? 0 : path.dist[opts.start ?? 0];
     this.length = path.length - this.s0;
+  }
+
+  /** Множник цілі суперника r за «гумовою стрічкою» (1 — без змін). */
+  rubber(r: Racer): number {
+    const d = Math.max(0, Math.min(2, Math.round(this.opts.difficulty ?? 1)));
+    const me = this.racers.find((x) => x.player);
+    if (!me || me.finish !== null || this.raceTime <= 1) return 1;
+    if (me.progress / this.raceTime <= RUBBER_PLAYER_SPEED) return 1;
+    return r.progress - me.progress > RUBBER_LEAD[d] * this.length ? RUBBER_SCALE[d] : 1;
   }
 
   get started(): boolean {
@@ -128,6 +148,7 @@ export class Race {
     const go = this.started;
     for (const r of this.racers) {
       const c = r.car;
+      if (!r.player) r.driver.rubber = this.rubber(r);
       if (!r.player || autopilot || r.finish !== null) r.driver.drive(c, c.controls);
       if (!go) {
         // Відлік: машини стоять на решітці (в оригіналі гальмо притиснуте; тут без кроку фізики — інакше автомат
