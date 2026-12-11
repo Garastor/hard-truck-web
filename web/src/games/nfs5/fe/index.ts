@@ -34,7 +34,7 @@ import {
   ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
-import { installedParts, install, partLabel, shopParts, slotOf } from './upgrades';
+import { driveParts, installedParts, install, partLabel, shopParts, slotOf } from './upgrades';
 import { inflatedPrice } from './repair';
 import type { PartRecord } from '../formats/prt';
 import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
@@ -378,6 +378,17 @@ export async function runFrontEnd(
   // Знос і ремонт (fe/repair.ts): прапорці QUICKFIX.<група> екрана ремонту, деталі й рік для цін.
   const quickfix = new Set<Group | 'OVERALL'>();
   const stock = stockParts(events);
+  // Деталі для фізики їзди (`DriveOptions.parts`, `opponentParts`; «Їзда», physics/parts.ts): увесь встановлений набір.
+  // Поле з'являється в DriveOptions гілки «Їзди» — тут об'єкт без типу поля, щоб збиралося й до злиття.
+  const partsOption = (c: CarRecord, ids?: number[]): { parts?: number[] } => {
+    const l = driveParts(c, ids, assets.parts, stock);
+    return l.length ? { parts: l } : {};
+  };
+  // Набір k-го суперника — лише коли його машина та сама, що в записі події (підмінена випадковою — без деталей).
+  const opponentPartsOption = (e: TrnEvent, cars: number[]): { opponentParts?: number[][] } => {
+    const l = cars.map((id, k) => (e.rivals[k]?.car === id ? e.rivals[k].parts.slice(0, 20) : []));
+    return l.some((x) => x.length) ? { opponentParts: l } : {};
+  };
   const ownedParts = () => {
     const c = ownedRec();
     return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
@@ -1046,6 +1057,8 @@ export async function runFrontEnd(
       ...(oppCars.length ? { opponentCars: oppCars } : {}),
       ...(oppCars.length ? { opponentDrivers: e.rivals.slice(0, e.opponents).map((r) => r.driver) } : {}),
       ...(o.wear && overallDamage(o.wear) > 0 ? { wear: driveWear(o.wear) } : {}),
+      ...partsOption(c, o.parts),
+      ...(oppCars.length ? opponentPartsOption(e, oppCars) : {}),
     });
   };
 

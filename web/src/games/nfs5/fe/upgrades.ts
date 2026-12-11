@@ -57,6 +57,16 @@ export function installedParts(car: CarRecord, ids: number[] | undefined, parts:
   return carParts(car, parts, stock);
 }
 
+/**
+ * Деталі для їзди (`DriveOptions.parts`): номери всього встановленого набору (заводські й куплені, до 20 — слоти
+ * `car+0x768`). Моделі без своїх деталей у `nfs5.prt` (959, 928, GT2, GT3) — порожньо: оригінал їм деталей не застосовує.
+ */
+export function driveParts(car: CarRecord, ids: number[] | undefined, parts: PartRecord[], stock?: Map<number, number[]>): number[] {
+  const model = modelOf(car);
+  if (!parts.some((p) => p.model === model)) return [];
+  return installedParts(car, ids, parts, stock).slice(0, 20).map((p) => p.id);
+}
+
 /** Що продається для машини в рік `year`: деталі її моделі, не новіші за рік; за типом, назвою, ціною. */
 export function shopParts(car: CarRecord, parts: PartRecord[], year: number): PartRecord[] {
   const model = modelOf(car);
