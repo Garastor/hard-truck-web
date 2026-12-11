@@ -10,7 +10,7 @@ import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
-const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage'] as const;
+const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId'] as const;
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
   const source = cachedSource(nfs5DevSource, NFS5_FILES);
@@ -37,6 +37,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
       const v = params.get(k);
       if (v !== null && Number.isFinite(Number(v))) opts[k] = Number(v);
     }
+    const list = params.get('opponentCars');
+    if (list) opts.opponentCars = list.split(',').map(Number).filter(Number.isFinite);
     return (await import('./drive')).runDrive(ctx, source, opts);
   }
   if (mode === 'fe') {
@@ -46,6 +48,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         mode: 'drive', track: o.track, car: o.car, style: String(o.style), color: String(o.color),
         reverse: o.reverse ? '1' : '0', opponents: String(o.opponents),
         ...Object.fromEntries(OPTIONAL.filter((k) => o[k] !== undefined).map((k) => [k, String(o[k])])),
+        // Машини суперників кар'єри — рядком через кому (drive.ts розбирає `opponentCars` з адреси).
+        ...(o.opponentCars?.length ? { opponentCars: o.opponentCars.join(',') } : {}),
       }).toString();
       location.href = url.toString();
     };
