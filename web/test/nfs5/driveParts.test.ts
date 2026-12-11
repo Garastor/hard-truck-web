@@ -70,3 +70,26 @@ describe.skipIf(!has)('NFS5: деталі у фізиці', () => {
     expect(b.s.mass).toBeLessThan(b.sim.mass);
   });
 });
+
+describe.skipIf(!has)('NFS5: налаштування гаража', () => {
+  it('заводські значення: притиск, тиск, баланс нейтральні; μ × (ж + 9)/10 як в оригіналі', async () => {
+    const { applyTuning } = await import('@nfs5/physics/parts');
+    const sim = parseSim(read('GameData/Simulation/CarData/996coupe34.sim'));
+    const s = applyTuning(sim, {});
+    expect(s.topSpeedMph).toBeCloseTo(sim.topSpeedMph, 4);
+    expect(s.brakeFront).toBeCloseTo(sim.brakeFront, 5);
+    expect(s.weightFront).toBeCloseTo(sim.weightFront, 5);
+    expect(s.grip).toBeCloseTo(sim.grip * (sim.stiffness + 9) * 0.1, 5);
+    expect(s.lowering).toBe(sim.lowering);
+    const t = applyTuning(sim, { downforceF: 100, downforceR: 100, brakeBias: 70, tireF: 45, tireR: 25, rideHeight: -20, gears: [0.5, 0.1] });
+    expect(t.downforceFront).toBeCloseTo(sim.downforceFront * 1.5, 5);
+    expect(t.topSpeedMph).toBeCloseTo(sim.topSpeedMph / 1.2, 3);
+    expect(t.brakeFront).toBeCloseTo(sim.brakeFront + 10, 5);
+    expect(t.finalDrive).toBeCloseTo(sim.finalDrive + 0.5, 5);
+    expect(t.gears[2]).toBeCloseTo(sim.gears[2] + 0.1, 5);
+    expect(t.weightFront).toBeGreaterThan(sim.weightFront);
+    expect(t.lowering).toBe(-20);
+    // Межі: поза повзунком — обрізається.
+    expect(applyTuning(sim, { brakeBias: 99 }).brakeFront).toBeCloseTo(sim.brakeFront + 10, 5);
+  });
+});

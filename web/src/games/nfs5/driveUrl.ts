@@ -49,3 +49,21 @@ export function parseIdList(s: string | null): number[] | undefined {
   const v = s.split(',').map((x) => (x.trim() === '' ? NaN : Number(x))).filter(Number.isFinite);
   return v.length ? v : undefined;
 }
+
+/** Налаштування гаража з адреси (`&tuning=<JSON>`): лише числові поля й масив `gears`; решта відкидається. */
+export function parseTuning(s: string | null): Record<string, number | number[]> | undefined {
+  if (!s) return undefined;
+  let o: unknown;
+  try {
+    o = JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+  if (!o || typeof o !== 'object') return undefined;
+  const out: Record<string, number | number[]> = {};
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+    if (k === 'gears' && Array.isArray(v)) out.gears = v.map(Number).map((x) => (Number.isFinite(x) ? x : 0));
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}

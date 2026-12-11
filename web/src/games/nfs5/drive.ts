@@ -15,9 +15,9 @@ import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
-import { clampSkill, parseIdList, type DriveWear } from './driveUrl';
+import { clampSkill, parseIdList, parseTuning, type DriveWear } from './driveUrl';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
-import { applyParts, parsePartPhysics, type PartPhysics } from './physics/parts';
+import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -109,6 +109,11 @@ export interface DriveOptions {
    * `&parts=13,27,…`): змінюють `.sim` як `0x49cb50` (physics/parts.ts). Без поля — чистий `.sim`.
    */
   parts?: number[];
+  /**
+   * Налаштування гаража гравця (physics/parts.ts `DriveTuning`: значення повзунків оригіналу; адреса `&tuning=<JSON>`).
+   * Без поля — без налаштувань (в оригіналі заводські діють завжди — відступ, Docs/nfs5/driving.md).
+   */
+  tuning?: DriveTuning;
   /** Деталі суперників (у парі з `opponentCars[i]`; адреса `&opponentParts=13,27|40,41`). */
   opponentParts?: number[][];
   /** Особистості суперників — `id` записів `nfs5.per` для i-го суперника (у парі з `opponentCars[i]`); без поля — випадково. */
@@ -157,7 +162,7 @@ function readFeOptions(): InputOptions & {
   hudMap?: boolean;
   hudLayout?: 'auto' | 'phone' | 'original';
   hudDamage?: boolean;
-  /** Дальність огляду (`ADJUSTABLEVIEWDISTANCE` оригіналу), рівні 0…3; немає — 3. */
+  /** Дальність огляду (`Graphics.ViewDistance` меню, 1…4 → рівні 0…3 оригіналу); немає — рівень 3. */
   viewDistance?: number;
 } {
   try {
@@ -404,7 +409,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const withParts = (s: typeof sim, ids: number[] | undefined, ai: string) =>
     partDb && ids?.length ? applyParts(s, ids.map((i) => partDb.get(i)).filter((p): p is PartPhysics => !!p), ai) : s;
   const aiName = (p: string) => p.replace(/^.*\//, '').replace(/\.ais$/i, '');
-  const car = new Car(carSpec(withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family))), geo));
+  const tuning: DriveTuning | undefined = opts.tuning ?? (parseTuning(params.get('tuning')) as DriveTuning | undefined);
+  const playerSim = withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family)));
+  const car = new Car(carSpec(tuning ? applyTuning(playerSim, tuning) : playerSim, geo));
   car.automatic = opts.transmission !== 1;
   car.abs = opts.abs !== 0;
   car.traction = opts.traction !== 0;
@@ -1382,7 +1389,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // рівень — опція `nfs5.fe.v1.viewDistance` (0…3, типово 3). Зріз камери — пошук біля попереднього, повний — зрідка.
   const keyFile = VIEW_KEY_FILES.find((f) => f.toLowerCase() === `track/${t}_${opts.reverse ? 'backwards' : 'forward'}.key`.toLowerCase());
   const viewKey: ViewKey | null = keyFile ? await source.read(keyFile).then(parseViewKey).catch(() => null) : null;
-  const viewLevel = Number.isInteger(fe.viewDistance) ? Math.max(0, Math.min(3, fe.viewDistance!)) : 3;
+  // Меню пише 1…4 (`Graphics.ViewDistance`), рівень множника — 0…3; немає — 3 (повна).
+  const viewLevel = Number.isInteger(fe.viewDistance) ? Math.max(0, Math.min(3, fe.viewDistance! - 1)) : 3;
   let camSlice = -1;
   const cameraSlice = () => {
     if (!slices.length) return 0;
