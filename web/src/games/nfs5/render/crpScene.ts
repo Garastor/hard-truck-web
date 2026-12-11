@@ -13,6 +13,7 @@ import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, ty
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
 import { paintPixels, type CarPaint } from './carPaint';
+import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
 export function fshTexture(im: FshImage): THREE.DataTexture {
@@ -185,6 +186,11 @@ export interface TrackScene {
   triangles: number;
   /** Анімація в кадрі (вода, згодом — небо за камерою): викликати щокадру з часом кадру в секундах. */
   update: (camera: THREE.Camera, dt: number) => void;
+  /**
+   * Світло фар гравця на дорозі вночі: `roadLights.setMap(parseNightMap(Render/night.psh))` один раз, далі щокадру
+   * `roadLights.update(початок машини, уперед, угору, фари горять && нічна траса)`.
+   */
+  roadLights: RoadLights;
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -485,7 +491,17 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   const update = (_camera: THREE.Camera, dt: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
   };
-  return { group, road, triangles, update };
+  // Світло фар на дорозі вночі (render/roadLights.ts) — у всіх матеріалах із запеченими кольорами вершин.
+  const roadLights = createRoadLights();
+  const lit = new Set<THREE.Material>();
+  group.traverse((o) => {
+    const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+    if (m && !Array.isArray(m) && m.vertexColors && !lit.has(m)) {
+      lit.add(m);
+      attachRoadLights(m, roadLights);
+    }
+  });
+  return { group, road, triangles, update, roadLights };
 }
 
 /** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */
