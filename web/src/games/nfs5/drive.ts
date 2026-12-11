@@ -16,6 +16,7 @@ import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
 import { clampSkill, parseIdList, type DriveWear } from './driveUrl';
+import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
 import { applyParts, parsePartPhysics, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
@@ -156,6 +157,8 @@ function readFeOptions(): InputOptions & {
   hudMap?: boolean;
   hudLayout?: 'auto' | 'phone' | 'original';
   hudDamage?: boolean;
+  /** Дальність огляду (`ADJUSTABLEVIEWDISTANCE` оригіналу), рівні 0…3; немає — 3. */
+  viewDistance?: number;
 } {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
@@ -1375,9 +1378,33 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     for (const o of opponents) updateFx(o.car, o.fx, o.root, o.wheelNodes, dt, h, night, wet);
   };
 
+  // Дальність огляду (formats/viewKey.ts): ключі `Track/<траса>_forward|backwards.key`, східчасті за зрізом камери;
+  // рівень — опція `nfs5.fe.v1.viewDistance` (0…3, типово 3). Зріз камери — пошук біля попереднього, повний — зрідка.
+  const keyFile = VIEW_KEY_FILES.find((f) => f.toLowerCase() === `track/${t}_${opts.reverse ? 'backwards' : 'forward'}.key`.toLowerCase());
+  const viewKey: ViewKey | null = keyFile ? await source.read(keyFile).then(parseViewKey).catch(() => null) : null;
+  const viewLevel = Number.isInteger(fe.viewDistance) ? Math.max(0, Math.min(3, fe.viewDistance!)) : 3;
+  let camSlice = -1;
+  const cameraSlice = () => {
+    if (!slices.length) return 0;
+    const p = camera.position;
+    const d = (i: number) => (slices[i].pos.x - p.x) ** 2 + (slices[i].pos.y - p.y) ** 2 * 4 + (-slices[i].pos.z - p.z) ** 2;
+    if (camSlice < 0 || Math.random() < 0.02) camSlice = nearestSlice(p.x, p.y, p.z);
+    else {
+      const n = slices.length;
+      let best = camSlice;
+      let bd = d(camSlice);
+      for (let k = -24; k <= 24; k++) {
+        const i = (((camSlice + k) % n) + n) % n;
+        const v = d(i);
+        if (v < bd) [bd, best] = [v, i];
+      }
+      camSlice = best;
+    }
+    return camSlice;
+  };
   /** Кадр: вода й анімації траси, небо (купол за камерою, туман), світ. */
   const draw = (dt: number) => {
-    trackScene.update?.(camera, dt);
+    trackScene.update?.(camera, dt, viewDistanceAt(viewKey, cameraSlice(), viewLevel));
     if (atmosphere) {
       atmosphere.update(camera, dt);
       atmosphere.render(renderer, scene, camera);
@@ -1433,6 +1460,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     precip,
     rainDrops,
     trackScene,
+    /** Поточна дальність огляду, м (зріз камери, рівень опції). */
+    viewDistance: () => viewDistanceAt(viewKey, cameraSlice(), viewLevel),
     renderer,
     layers,
     mission,

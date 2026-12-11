@@ -65,7 +65,10 @@ export function applyParts(sim: SimData, parts: PartPhysics[], ai?: string | nul
   if (!parts.length || (ai && NO_PARTS.test(ai))) return s;
   const peak0 = Math.max(0, ...sim.torqueLbFt);
   const muScale = (k: number) => (s.grip *= k);
-  for (const x of parts.slice(0, 20)) {
+  // Заміна двигуна — першою, додатки (вихлоп, чип…) — після неї (ГІПОТЕЗА: слоти оригіналу мають сталий порядок, у
+  // меню порту куплений двигун дописується в кінець і інакше стер би додатки).
+  const order = parts.slice(0, 20).sort((a, b) => +(b.type === 1 && b.name === 'Engine') - +(a.type === 1 && a.name === 'Engine'));
+  for (const x of order) {
     if (!x.type) continue;
     s.mass += x.mass;
     s.topSpeedMph /= x.vmaxPct * 0.01 + 1;

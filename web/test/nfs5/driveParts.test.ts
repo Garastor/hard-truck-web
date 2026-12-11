@@ -40,6 +40,11 @@ describe.skipIf(!has)('NFS5: деталі у фізиці', () => {
     const sp = applyParts(sim, [part({ type: 4, p: 1, q: 80 })]);
     expect(sp.stiffness).toBeCloseTo(sim.stiffness, 5);
     expect(sp.lowering).toBe(80);
+    // Двигун замінює криву першим, хоч і стоїть після додатка.
+    const curve = Array.from({ length: 21 }, (_, i) => (i < 12 ? 50 : 0));
+    const add = Array.from({ length: 21 }, (_, i) => (i < 12 ? 9 : 0));
+    const eng = applyParts(sim, [part({ type: 1, name: 'Exhaust', torque: add }), part({ type: 1, name: 'Engine', torque: curve })]);
+    expect(eng.torqueLbFt[0]).toBeCloseTo(50 + 9 * 0.67, 4);
     // 959/928/GT2/GT3 — без деталей.
     expect(applyParts(sim, [part({ type: 2, p: 5 })], '959').brakeDecel).toBe(sim.brakeDecel);
   });
