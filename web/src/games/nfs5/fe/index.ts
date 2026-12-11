@@ -12,6 +12,7 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
+import { fullscreenMovies, MOVIES, ovalMovie, stopOvalMovie } from './movies';
 import type { DriveOptions } from '../drive';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
@@ -189,6 +190,8 @@ function nearest(values: number[], v: number): number {
 function eraLetter(year: number): string {
   return year < 1965 ? 'C' : year < 1978 ? 'G' : year < 1994 ? 'E' : 'M';
 }
+/** Номер ролика ери `er1…4pc-av.mad` за тими самими межами (*гіпотеза*). */
+const eraMovie = (year: number) => 'CGEM'.indexOf(eraLetter(year)) + 1;
 
 export async function runFrontEnd(
   ctx: GameContext,
@@ -200,6 +203,7 @@ export async function runFrontEnd(
   void playMusic('menu');
   const start = (opts: Omit<DriveOptions, 'onExit'>) => {
     stopMusic();
+    stopOvalMovie();
     startDrive(opts);
   };
   const assets = new FeAssets(source);
@@ -245,6 +249,7 @@ export async function runFrontEnd(
   let ko: KnockoutState | null = loadKnockout();
   // Повернення з заїзду, запущеного з меню, — зарахувати результат і відкрити екран режиму.
   let backTo: 'career' | 'factory' | 'knockout' | null = null;
+  let intro: ReturnType<typeof fullscreenMovies> = null;
   if (ko && settleKnockout(ko, trackLabel)) backTo = 'knockout';
   else if (fs && settleMission(fs, missions, formatTime)) backTo = 'factory';
   else if (cs && settlePending(cs, events, assets.cars, trackLabel)) backTo = 'career';
@@ -1247,6 +1252,17 @@ export async function runFrontEnd(
           g.fill();
           return;
         }
+        // Відео (коли «Вигляд» під'єднає програвач — fe/movies.ts): ролик ери замість картинки.
+        const mv = ovalMovie(eraMovie(car().year))?.frame();
+        if (mv) {
+          g.save();
+          g.beginPath();
+          g.ellipse(x + w / 2, y + h / 2, w / 2 + 4, h / 2 + 4, 0, 0, Math.PI * 2);
+          g.clip();
+          g.drawImage(mv, x - 4, y - 4, w + 8, h + 8);
+          g.restore();
+          return;
+        }
         const era = eraReady?.shapes;
         if (!era) return;
         g.save();
@@ -1260,6 +1276,15 @@ export async function runFrontEnd(
         g.restore();
       },
       overlay: (g) => {
+        // Вступні ролики поверх усього меню (дотик — пропустити).
+        if (intro?.done) intro = null;
+        const iv = intro?.current()?.frame();
+        if (intro) {
+          g.fillStyle = '#000';
+          g.fillRect(0, 0, 640, 480);
+          if (iv) g.drawImage(iv, 0, 0, 640, 480);
+          return;
+        }
         // Логотип машини — віджет CarLogo макета: у швидких перегонах pos — лівий край у смузі праворуч,
         // у налаштуваннях смуга симетрична відносно x 320, тож там логотип по центру (гіпотеза).
         // У порівнянні два логотипи: accessor=GenericCar2.Car — друга машина від x, othersource=CarCompare1 —
@@ -1695,6 +1720,23 @@ export async function runFrontEnd(
     g.strokeRect(x + 0.5, y + 0.5, mw - 1, mh - 1);
   };
 
+  // Вступ (EA, потім inPC) — лише при відкритті меню, не після заїзду; без програвача відео — одразу меню.
+  if (!backTo) {
+    intro = fullscreenMovies([MOVIES.logo, MOVIES.intro]);
+    if (intro) {
+      // Дотик під час ролика лише пропускає його — до кнопок меню під ним не доходить.
+      const swallow = (e: Event) => {
+        if (!intro || intro.done) {
+          for (const t of ['pointerdown', 'pointerup', 'click']) window.removeEventListener(t, swallow, true);
+          return;
+        }
+        e.stopPropagation();
+        e.preventDefault();
+        if (e.type === 'pointerdown') intro.skip();
+      };
+      for (const t of ['pointerdown', 'pointerup', 'click']) window.addEventListener(t, swallow, true);
+    }
+  }
   await show('main', false);
   if (backTo === 'career' && cs) {
     await show('career');

@@ -2,7 +2,7 @@
  * Музика NFS5 (`GameData/Music/zzzymus.viv`, 28 потоків EA ASF — formats/asf.ts): меню `menu01…05`, перегони
  * `game01…14`, після гонки — `win01…04` (перемога), `lose01…04` (поразка), `vic01` (кінець ери/турніру, *гіпотеза*).
  *
- * Архів 117 МБ читається один раз: з нього копіюються лише потрібні сторінці треки (меню — 5 × ~5 МБ; їзда — 3
+ * Файл необов'язковий (`NFS5_EXTRAS` у files.ts): без нього все працює мовчки. Архів 117 МБ читається один раз: з нього копіюються лише потрібні сторінці треки (меню — 5 × ~5 МБ; їзда — 3
  * випадкові `game` + `win`/`lose`), решта звільняється. Трек декодується повністю перед грою (~5 млн відліків,
  * десятки мс) в AudioBuffer; по закінченні — наступний трек списку. Гучність — `musicVolume` у `nfs5.fe.v1`
  * (0…1; звуки гри — `soundVolume`, їх застосовує їзда).
@@ -51,6 +51,8 @@ let wanted: MusicKind[] = [];
 let playing: { kind: MusicKind; node: AudioBufferSourceNode; index: number } | null = null;
 let volume = volumes().music;
 let paused = false;
+/** Архіву немає (необов'язковий файл — NFS5_EXTRAS) чи він не читається: більше не пробувати. */
+let unavailable = false;
 
 /** Звідки читати архів (FileSource гри). Повторний виклик нічого не робить. */
 export function initMusic(src: FileSource): void {
@@ -113,14 +115,16 @@ function startTrack(kind: MusicKind, index: number): void {
  */
 export async function playMusic(kind: MusicKind): Promise<void> {
   wanted = [kind];
-  if (playing?.kind === kind) return;
+  if (unavailable || playing?.kind === kind) return;
   stopNode();
   const kinds: MusicKind[] = kind === 'race' ? ['race', 'win', 'lose', 'victory'] : [kind];
   try {
     loading = (loading ?? Promise.resolve()).then(() => ensure(kinds));
     await loading;
   } catch (e) {
-    console.warn('NFS5 музика:', e);
+    unavailable = true;
+    loading = null;
+    console.info('NFS5: музики немає — граємо без неї', e);
     return;
   }
   if (wanted[0] !== kind || playing) return;

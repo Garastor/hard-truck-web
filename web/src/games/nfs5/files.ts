@@ -167,9 +167,13 @@ export const NFS5_MENU_FILES: string[] = [
     'gt2', 'gt3', 'f901', 'f996', 'fboxster'].map((c) => `CarModel/${c}.clr`),
   ...NFS5_CAR_LOCALE.map((f) => `FEData/Locale/${f}.loc`),
   ...NFS5_CHRON.map((f) => `FEData/Chron/${f}.fsh`),
-  // Музика меню й перегонів (fe/music.ts; 117 МБ — 28 потоків EA ASF).
-  'Music/zzzymus.viv',
 ];
+
+/**
+ * Необов'язкові файли (`FileSet.extras`): імпорт бере їх, якщо є, «Опції» рахують поряд із потрібними, але гра без
+ * них запускається. Музика (fe/music.ts; 117 МБ — 28 потоків EA ASF): без неї меню й їзда просто мовчать.
+ */
+export const NFS5_EXTRAS: string[] = ['Music/zzzymus.viv'];
 
 /** Усі потрібні файли (списки сесій можуть перетинатися — напр., `.clr` у вигляду й меню, тож без повторів). */
 export const NFS5_REQUIRED: string[] = [...new Set([
@@ -184,8 +188,9 @@ export const NFS5_REQUIRED: string[] = [...new Set([
 export const NFS5_FILES: FileSet<'nfs5'> = {
   game: 'nfs5',
   required: NFS5_REQUIRED,
+  extras: NFS5_EXTRAS,
   prefix: 'nfs5/',
-  canonical: (path) => matchRequired(NFS5_REQUIRED, path),
+  canonical: (path) => matchRequired(NFS5_REQUIRED, path) ?? matchRequired(NFS5_EXTRAS, path),
 };
 
 /** Dev-сервер ПК: `GameData/` гри за `/game5/` (vite.config.ts). */
