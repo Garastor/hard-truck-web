@@ -1295,7 +1295,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         v.root.position.set(p.x + (c.x - p.x) * a, p.y + (c.y - p.y) * a, p.z + (c.z - p.z) * a);
         let dy = c.yaw - p.yaw;
         dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
-        v.root.rotation.set(0, p.yaw + dy * a, 0);
+        // Нахил за дорогою (race/traffic.ts: тангаж і крен рамки дороги).
+        v.root.rotation.set(c.pitch, p.yaw + dy * a, c.roll, 'YXZ');
         carLighting?.update(v.light, v.root.position);
       });
   };
