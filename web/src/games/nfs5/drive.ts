@@ -962,13 +962,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       ticks: recorder.ticks,
       finish: me?.finish ?? null,
     };
+    // Усе для списку — зараз: стиснення асинхронне, а гонка йде далі.
+    const place = me && race ? race.standings().indexOf(me) + 1 : undefined;
     void packReplay(header, recorder.encode())
       .then((b) =>
         saveReplay(
           {
             date: Date.now(), track: t, car: record?.name.replace(/^'/, '') ?? opts.car, reverse: !!opts.reverse,
-            duration: recorder.ticks * STEP, finish: header.finish, params: header.params,
-            player: currentPlayerName() || undefined, place: me && race ? race.standings().indexOf(me) + 1 : undefined,
+            duration: header.ticks * STEP, finish: header.finish, params: header.params,
+            player: currentPlayerName() || undefined, place,
           },
           b,
         ),
@@ -1006,7 +1008,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (autopilot) usedAutopilot = true;
       race.step(ground, walls, autopilot);
       simTime += STEP;
-      if (recorder && race.started) recorder.push(replayCars().map(carFrame));
+      if (recorder && race.started && replaySaved === null) recorder.push(replayCars().map(carFrame));
       const me = race.racers.find((r) => r.player)!;
       // Запис — ще 4 с після фінішу гравця (проїзд за лінію), потім у сховище; задовгий — одразу.
       if (me.finish !== null && replayTail < 0) replayTail = 32 * 4;
