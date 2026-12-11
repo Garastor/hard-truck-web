@@ -79,6 +79,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ...VIEW_KEY_FILES,
   // Фарба (render/carPaint.ts): пакети смуг, шрифти номерного знака й гоночного номера.
   'CarModel/packages.ini', 'CarModel/license.ffn', 'CarModel/RaceDecal.ffn',
+  // Кінець ери (render/endOfEra.ts): дуги, що блимають, і рамка ролика (фони ер і MovieOval — у списку меню).
+  ...['curves', 'curves2', 'movieline'].map((f) => `FEData/Art/${f}.fsh`),
   // 3D-кімнати меню й картинки щита зали трас (render/feRoom.ts).
   ...FE_ROOM_FILES,
 ];
