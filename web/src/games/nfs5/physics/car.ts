@@ -43,6 +43,9 @@ export interface WheelState {
   spin: number;
   /** Межа зчеплення, м/с² (частка ваги з перенесенням). */
   load: number;
+  /** Сили колеса минулого тіку в системі машини, м/с²: уліво й уперед (для телеметрії й звірки). */
+  fLat: number;
+  fLong: number;
   /** Ковзання 0…1 (для диму й вереску, `+0xb8`), кут ковзання в 1/256 оберту. */
   slip: number;
   slipAngle: number;
@@ -173,7 +176,7 @@ export class Car {
     const cz = w.reduce((s, x) => s + x[2], 0) / w.length;
     this.offs = w.map((x) => [x[0] - cx, x[2] - cz]);
     this.track = Math.abs(w[0][0] - w[1][0]) || 1.5;
-    this.wheels = w.map(() => ({ compression: 0, contact: false, omega: 0, spin: 0, load: 0, slip: 0, slipAngle: 0, material: 0, locked: false }));
+    this.wheels = w.map(() => ({ compression: 0, contact: false, omega: 0, spin: 0, load: 0, fLat: 0, fLong: 0, slip: 0, slipAngle: 0, material: 0, locked: false }));
   }
 
   /** Центр коліс у системі моделі — сюди drive.ts зсуває модель. */
@@ -538,10 +541,11 @@ export class Car {
       let k = k0;
       if (driven && (throttle >= 0.99 || this.rpm - Math.abs(vf * p.rpmPerMs[this.gear + 1]) > 250)) k = 4;
       if (locked) {
-        // Юз: сила проти швидкості точки, модуль лім − лім/k.
+        // Юз: сила проти швидкості точки, модуль лім − лім/k — без ×μ (телеметрія: 0,86 межі), тож після ділення
+        // поздовжньої суми на μ юз гальмує слабше, ніж колесо, що котиться.
         const sp = Math.hypot(pw, qw) || 1;
         const m = L - L / k;
-        Fx = (-qw / sp) * m * mu;
+        Fx = (-qw / sp) * m;
         Fy = (-pw / sp) * m;
       } else {
         // Коло тертя.
@@ -563,6 +567,8 @@ export class Car {
       // Назад у систему машини.
       const fLeft = Fx * sn + Fy * cs;
       const fFwd = Fx * cs - Fy * sn;
+      w.fLat = fLeft;
+      w.fLong = fFwd;
       sumLat += fLeft;
       sumLong += fFwd;
       if (isFront) frontLat += fLeft;
@@ -579,7 +585,10 @@ export class Car {
     }
     const aLat = sumLat;
     const aLong = sumLong / mu - aDrag;
-    const M = (frontLat - rearLat - (leftLong - rightLong)) / (3.2 * p.base);
+    // Момент рискання `[(Fx_перед − Fx_зад) − (Fz_лів − Fz_прав)]`: бічна вісь оригіналу — «вправо», у порту — «вліво»,
+    // тож поздовжній доданок береться з протилежним знаком (телеметрія: сильніше гальмо зовнішнього колеса під
+    // ручником докручує поворот).
+    const M = (frontLat - rearLat + (leftLong - rightLong)) / (3.2 * p.base);
     this.lastLat = aLat;
     this.lastLong = sumLong / mu;
     for (let k = 0; k < 3; k++) {
