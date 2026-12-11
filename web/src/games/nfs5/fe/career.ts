@@ -18,6 +18,8 @@
 import { currentProfile, updateProfile } from './profiles';
 import type { CarRecord } from '../formats/carDb';
 import type { TrnEvent, TrnRace } from '../formats/trn';
+import type { PartRecord } from '../formats/prt';
+import { addRaceWear, carParts, valueFactor, type Wear } from './repair';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -37,6 +39,8 @@ export interface OwnedCar {
   color: number;
   /** Ціна купівлі ($; 0 — виграна). */
   paid: number;
+  /** Пошкодження груп вузлів 0…100 (fe/repair.ts); немає — машина ціла. */
+  wear?: Wear;
 }
 
 /** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, очки 8 учасників (0 — гравець). */
@@ -90,6 +94,9 @@ export interface RaceResult {
   penalties?: number;
   failed?: boolean;
   mission?: number;
+  /** Пошкодження машини гравця наприкінці заїзду: 10 зон (0…100) і, можливо, вузли (`engine`, `brakes`…). */
+  damageZones?: number[];
+  damageNodes?: Record<string, number>;
 }
 
 export function newCareer(player = 'гравець'): CareerState {
@@ -182,7 +189,8 @@ export function buyCar(s: CareerState, c: CarRecord, color: number): boolean {
   return true;
 }
 
-export const sellValue = (o: OwnedCar) => Math.round(o.paid * SELL_RATE);
+/** Ціна продажу: частка ціни купівлі, зменшена за пошкодженням (як вартість машини в оригіналі). */
+export const sellValue = (o: OwnedCar) => Math.round(o.paid * SELL_RATE * valueFactor(o.wear));
 
 export function sellCar(s: CareerState, k: number): boolean {
   const o = s.garage[k];
@@ -221,12 +229,12 @@ export function forfeit(s: CareerState): void {
  * Після повернення з їзди: якщо з меню було запущено заїзд кар'єри — зарахувати результат (`nfs5.result.v1`) або,
  * якщо його немає чи він старий, повідомити, що заїзд не завершено. Повертає true, коли був заїзд кар'єри.
  */
-export function settlePending(s: CareerState, all: TrnEvent[], cars: CarRecord[], trackName: (file: string) => string): boolean {
+export function settlePending(s: CareerState, all: TrnEvent[], cars: CarRecord[], trackName: (file: string) => string, parts?: PartRecord[]): boolean {
   const p = s.pending;
   if (!p) return false;
   s.pending = null;
   const r = takeResult();
-  if (r && r.ts >= p.ts && s.active?.event === p.event && s.active.race === p.race) applyResult(s, all, r, cars, trackName);
+  if (r && r.ts >= p.ts && s.active?.event === p.event && s.active.race === p.race) applyResult(s, all, r, cars, trackName, parts);
   else s.news.push('Заїзд не завершено — результат не зараховано');
   return true;
 }
@@ -248,12 +256,18 @@ function fillOrder(n: number, place: number, seed: number): number[] {
  * Зарахувати результат заїзду до активної події: приз заїзду, очки; після останнього заїзду — підсумкове місце,
  * приз турніру, «пройдено» (місце 1…3), бонусна машина, наступна ера. Повідомлення — у `s.news`.
  */
-export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars: CarRecord[], trackName: (file: string) => string): void {
+export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars: CarRecord[], trackName: (file: string) => string, parts?: PartRecord[]): void {
   const a = s.active;
   if (!a) return;
   const e = all[a.event];
   const race = e.races[a.race];
   if (!race) return;
+  // Знос: пошкодження заїзду додаються до машини й лишаються до ремонту (і після незавершеного заїзду).
+  const own = s.garage[a.car];
+  const rec = own && cars.find((c) => c.id === own.carId);
+  if (own && rec && parts && (r.damageZones || r.damageNodes)) {
+    own.wear = addRaceWear(own.wear, carParts(rec, parts), r.damageZones, r.damageNodes);
+  }
   const n = a.points.length;
   if (!r.finished) {
     s.news.push(`${trackName(r.track)}: заїзд не завершено — спробуйте ще раз`);

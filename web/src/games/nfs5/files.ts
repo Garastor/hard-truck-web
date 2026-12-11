@@ -155,7 +155,7 @@ export const NFS5_MENU_FILES: string[] = [
     'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',
     'factorydriver', 'missionbrief', 'missionmap', 'teamprofile', 'factwelcome', 'factfirst', 'firstlicense',
     'levelvictory', 'levelbadge', 'FactoryVictory', 'factdone', 'selectname', 'createplayer', 'knockout',
-    'quickknockout', 'credits',
+    'quickknockout', 'credits', 'repair',
   ].map((f) => `FEData/Layouts/${f}.lay`),
   // Карти завдань Factory Driver (назви — як `nfs5.fac`, великими: `1M01`).
   ...['0M01', ...[1, 2, 3].flatMap((l) => Array.from({ length: l === 2 ? 10 : 12 }, (_, i) => `${l}M${String(i + 1).padStart(2, '0')}`))]
@@ -165,6 +165,7 @@ export const NFS5_MENU_FILES: string[] = [
   'FEData/Data/nfs5.trk',
   'FEData/Data/nfs5.trn',
   'FEData/Data/nfs5.fac',
+  'FEData/Data/nfs5.prt',
   ...['Monaco1Sp', 'Monaco2Sp', 'Monaco3Sp', 'Monaco4Sp', 'Monaco5Sp', 'alpsSp', 'autobahnSp', 'canySp', 'castleSp',
     'coastalSp', 'farmSp', 'foothiSp', 'forestSp', 'industsp'].map((f) => `FEData/TrackArt/${f}.fsh`),
   ...['356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'gt1',
