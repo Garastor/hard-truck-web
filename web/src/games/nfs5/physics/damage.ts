@@ -57,9 +57,9 @@ export class Damage {
   }
 
   /**
-   * Знос машини кар'єри на старті (групи меню `fe/repair.ts` 0…100, `DriveOptions.wear`). Вузол = знос групи +
+   * Знос машини кар'єри на старті (ключі меню 0…100, `DriveOptions.wear`). Вузол = знос групи +
    * внесок зон заїзду (≤ 100) — ГІПОТЕЗА: в оригіналі деталі зберігають своє пошкодження між заїздами, як саме воно
-   * складається із зонами, не з'ясовано. Підвіска — середнє SUSPENSION, SHOCKS, SWAYBARS; аеро — BODYWORK.
+   * складається із зонами, не з'ясовано. Підвіска — середнє suspension, shocks, swaybars; аеро — bodywork; cosmetic — лише вигляд (`visualZones`).
    */
   wear: Partial<Record<string, number>> = {};
 
@@ -67,6 +67,18 @@ export class Damage {
     const v = groups.map((g) => this.wear[g]).filter((x): x is number => typeof x === 'number');
     const w = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
     return Math.min(100, base + Math.max(0, w));
+  }
+
+  /**
+   * Зони для вигляду (вм'ятини й подряпини): зони заїзду, але кузовне кільце 0…7 — не менше `cosmetic` зносу
+   * (ГІПОТЕЗА). Самі `zones` (і `damageZones` результату) — лише цей заїзд, від 0.
+   */
+  visualZones(): Float32Array {
+    const c = Math.min(100, Math.max(0, this.wear.cosmetic ?? 0));
+    if (!c) return this.zones;
+    const v = this.zones.slice();
+    for (let i = 0; i < 8; i++) v[i] = Math.max(v[i], c);
+    return v;
   }
 
   /** Вузли лише від зон цього заїзду (без зносу) — для результату `damageNodes`. */
@@ -77,27 +89,27 @@ export class Damage {
 
   /** Двигун 0…100: момент × (1 − E/300). */
   get engine(): number {
-    return this.worn((this.zones[1] + this.avg(this.engineMask)) / 2, 'ENGINE');
+    return this.worn((this.zones[1] + this.avg(this.engineMask)) / 2, 'engine');
   }
   /** Коробка: момент × (1 − G·0,005), гальмування двигуном × min(5, 1 + G·0,02). */
   get gearbox(): number {
-    return this.worn(this.avg(this.engineMask), 'TRANSMISSION');
+    return this.worn(this.avg(this.engineMask), 'transmission');
   }
   /** Гальма: сила × (1 − B·0,005). */
   get brakes(): number {
-    return this.worn(this.avg([0, 2, 4, 6]), 'BRAKES');
+    return this.worn(this.avg([0, 2, 4, 6]), 'brakes');
   }
   /** Шини: межа зчеплення × (1 − T·0,005). */
   get tires(): number {
-    return this.worn(this.avg([0, 2, 4, 6]), 'TIRES');
+    return this.worn(this.avg([0, 2, 4, 6]), 'tires');
   }
   /** Аеро: притискна сила × (1 − A·0,005). */
   get aero(): number {
-    return this.worn(this.avg([1, 5]), 'BODYWORK');
+    return this.worn(this.avg([1, 5]), 'bodywork');
   }
   /** Підвіска: смикання керма раз на 4 тіки. */
   get suspension(): number {
-    return this.worn(this.avg([0, 2, 4, 6]), 'SUSPENSION', 'SHOCKS', 'SWAYBARS');
+    return this.worn(this.avg([0, 2, 4, 6]), 'suspension', 'shocks', 'swaybars');
   }
   /** Загальне (табло, 0x493cc0): середнє всіх 10 зон. */
   get total(): number {

@@ -15,6 +15,7 @@ import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
+import type { DriveWear } from './driveUrl';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -90,10 +91,12 @@ export interface DriveOptions {
   opponentCars?: number[];
   damage?: number;
   /**
-   * Знос машини кар'єри на старті: групи `fe/repair.ts` (ENGINE, BRAKES, TRANSMISSION, SUSPENSION, SHOCKS, BODYWORK,
-   * SWAYBARS, TIRES, COSMETIC) 0…100; адреса — `&wear=` 9 чисел через кому в цьому порядку. Діє лише з пошкодженнями.
+   * Знос машини кар'єри на старті, 0…100 (`engine`, `brakes`, `transmission`, `suspension`, `shocks`, `bodywork`,
+   * `swaybars`, `tires`, `cosmetic`); адреса — `&wear=` JSON (driveUrl.ts). Діє лише з пошкодженнями.
    */
-  wear?: Partial<Record<string, number>>;
+  wear?: DriveWear;
+  /** Особистості суперників — `id` записів `nfs5.per` для i-го суперника (у парі з `opponentCars[i]`); без поля — випадково. */
+  opponentDrivers?: number[];
   /**
    * Випробування Factory Driver: номер запису `nfs5.fac` (0…33; адреса — `&mission=<номер>`). Решта береться із
    * запису (код сцени, ліміт часу, кола, суперники); `timeLimit` — заміна ліміту.
@@ -575,7 +578,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const perAll = perRaw ? parsePer(perRaw) : [];
   const perGroup = perAll.filter((p) => p.group === Math.max(0, Math.min(2, difficulty)));
   const perNorm = perGroup.length ? perGroup.reduce((s, p) => s + p.skill[3], 0) / perGroup.length : 1;
-  const personalities = pickPersonalities(perAll, Math.max(0, Math.min(2, difficulty)), opponents.length);
+  // Задані меню (`opponentDrivers`, події кар'єри) — за `id`; невідомий id чи без поля — випадково з групи.
+  const randomPers = pickPersonalities(perAll, Math.max(0, Math.min(2, difficulty)), opponents.length);
+  const personalities = opponents.map((_, i) => {
+    const id = opts.opponentDrivers?.[i];
+    return (id !== undefined ? perAll.find((p) => p.id === id) : undefined) ?? randomPers[i];
+  });
+  const perChosen = personalities.filter(Boolean);
+  // Задані особистості — ділене за ними самими (група може бути будь-яка).
+  const perNormUsed = opts.opponentDrivers?.length && perChosen.length ? perChosen.reduce((s, p) => s + p.skill[3], 0) / perChosen.length : perNorm;
   if (race) {
     // Решітка: суперники попереду, гравець — останній (ГІПОТЕЗА: порядок старту оригіналу не розібрано).
     const spots = race.grid(route.start ?? 0, opponents.length + 1);
@@ -583,7 +594,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const sp = spots[i];
       o.car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
       const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0],
-        personality: personalities[i] && { skill: personalities[i].skill, range: personalities[i].range, norm: perNorm } };
+        personality: personalities[i] && { skill: personalities[i].skill, range: personalities[i].range, norm: perNormUsed } };
       race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(path, style));
     });
     const sp = spots[opponents.length];
@@ -938,7 +949,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const tmp = new THREE.Vector3();
   const qPrev = new THREE.Quaternion();
   /** Малювання між тіками фізики (32 Гц): a — частка кроку від попереднього стану. */
-  let playerDmgSum = 0;
+  // −1 — намалювати косметичний знос (`visualZones`) уже в першому кадрі.
+  let playerDmgSum = car.damage?.wear.cosmetic ? -1 : 0;
   const updateVisuals = (a = 1) => {
     const pp = car.prevPos, cp = car.pos;
     carRoot.position.set(pp[0] + (cp[0] - pp[0]) * a, pp[1] + (cp[1] - pp[1]) * a, pp[2] + (cp[2] - pp[2]) * a);
@@ -968,7 +980,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const pd = dmgSum(car);
     if (pd !== playerDmgSum) {
       playerDmgSum = pd;
-      carScene.damage.update(car.damage!.zones);
+      carScene.damage.update(car.damage!.visualZones());
     }
     for (const o of opponents) {
       const od = dmgSum(o.car);

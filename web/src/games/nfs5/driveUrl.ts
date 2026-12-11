@@ -1,0 +1,46 @@
+/**
+ * Поля їзди, що йдуть через адресу й не є простими числами (app.ts: меню → `?mode=drive&…`): знос машини кар'єри
+ * (`&wear=` — JSON) і списки номерів (`&opponentCars=`, `&opponentDrivers=` — через кому). Легкий модуль без
+ * залежностей — його вантажить оболонка гри до коду їзди.
+ */
+
+/** Групи зносу (ключі меню, fe/repair.ts у нижньому регістрі). */
+export const WEAR_KEYS = ['engine', 'brakes', 'transmission', 'suspension', 'shocks', 'bodywork', 'swaybars', 'tires', 'cosmetic'] as const;
+export type WearKey = (typeof WEAR_KEYS)[number];
+export type DriveWear = Partial<Record<WearKey, number>>;
+
+/** Знос → значення параметра (JSON; `URLSearchParams` сам кодує символи). Порожній — null. */
+export function wearParam(w: DriveWear | undefined): string | null {
+  if (!w) return null;
+  const out: DriveWear = {};
+  for (const k of WEAR_KEYS) {
+    const v = w[k];
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.min(100, Math.round(v * 10) / 10);
+  }
+  return Object.keys(out).length ? JSON.stringify(out) : null;
+}
+
+/** Параметр `wear` → знос (лише відомі ключі, 0…100); зіпсований — undefined. */
+export function parseWear(s: string | null): DriveWear | undefined {
+  if (!s) return undefined;
+  let o: unknown;
+  try {
+    o = JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+  if (!o || typeof o !== 'object') return undefined;
+  const out: DriveWear = {};
+  for (const k of WEAR_KEYS) {
+    const v = Number((o as Record<string, unknown>)[k]);
+    if (Number.isFinite(v) && v > 0) out[k] = Math.min(100, v);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Список номерів через кому (`opponentCars`, `opponentDrivers`); порожній — undefined. */
+export function parseIdList(s: string | null): number[] | undefined {
+  if (!s) return undefined;
+  const v = s.split(',').map((x) => (x.trim() === '' ? NaN : Number(x))).filter(Number.isFinite);
+  return v.length ? v : undefined;
+}

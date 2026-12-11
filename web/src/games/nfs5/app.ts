@@ -8,10 +8,9 @@ import { cachedSource } from '@shared/gameStore';
 import type { GameContext } from '@shared/gameContext';
 import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
+import { parseIdList, parseWear, wearParam } from './driveUrl';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
-/** Порядок груп зносу в адресі (`&wear=`) — як `GROUPS` у fe/repair.ts. */
-const WEAR_GROUPS = ['ENGINE', 'BRAKES', 'TRANSMISSION', 'SUSPENSION', 'SHOCKS', 'BODYWORK', 'SWAYBARS', 'TIRES', 'COSMETIC'];
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic'] as const;
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
@@ -41,14 +40,13 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
     }
     const mission = params.get('mission');
     if (mission !== null && Number.isFinite(Number(mission))) opts.mission = { index: Number(mission) };
-    // Знос кар'єри: 9 чисел через кому в порядку груп fe/repair.ts GROUPS.
-    const wear = params.get('wear');
-    if (wear) {
-      const v = wear.split(',').map(Number);
-      opts.wear = Object.fromEntries(WEAR_GROUPS.flatMap((g, i) => (Number.isFinite(v[i]) && v[i] > 0 ? [[g, v[i]]] : [])));
-    }
-    const list = params.get('opponentCars');
-    if (list) opts.opponentCars = list.split(',').map(Number).filter(Number.isFinite);
+    // Знос кар'єри (JSON) і списки суперників (через кому) — driveUrl.ts.
+    const wear = parseWear(params.get('wear'));
+    if (wear) opts.wear = wear;
+    const cars = parseIdList(params.get('opponentCars'));
+    if (cars) opts.opponentCars = cars;
+    const drivers = parseIdList(params.get('opponentDrivers'));
+    if (drivers) opts.opponentDrivers = drivers;
     return (await import('./drive')).runDrive(ctx, source, opts);
   }
   if (mode === 'fe') {
@@ -60,8 +58,10 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...Object.fromEntries(OPTIONAL.filter((k) => o[k] !== undefined).map((k) => [k, String(o[k])])),
         // Машини суперників кар'єри — рядком через кому (drive.ts розбирає `opponentCars` з адреси).
         ...(o.opponentCars?.length ? { opponentCars: o.opponentCars.join(',') } : {}),
-        // Знос машини кар'єри — 9 чисел у порядку груп fe/repair.ts.
-        ...(o.wear ? { wear: WEAR_GROUPS.map((g) => Math.round(o.wear?.[g] ?? 0)).join(',') } : {}),
+        // Особистості суперників (`id` записів nfs5.per) — через кому, у парі з opponentCars.
+        ...(o.opponentDrivers?.length ? { opponentDrivers: o.opponentDrivers.join(',') } : {}),
+        // Знос машини кар'єри — JSON (driveUrl.ts).
+        ...(wearParam(o.wear) ? { wear: wearParam(o.wear)! } : {}),
         // Випробування Factory Driver — номер запису nfs5.fac (решту drive.ts бере із запису).
         ...(o.mission ? { mission: String(o.mission.index) } : {}),
       }).toString();

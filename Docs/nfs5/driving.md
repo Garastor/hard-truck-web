@@ -93,11 +93,16 @@ DEFAULT ± RANGE, інакше SKILL типу ± RANGE; на старті 1. М�
 «Гумова стрічка» (`race/race.ts` `rubber`, кінець `0x40b650`): суперник попереду гравця більше ніж на 0,07 / 0,03
 кола (складність 1 / 2; 0 — ніколи) при середній швидкості гравця > 10 м/с — ціль × 0,98 / 0,95. Лише гальмує лідерів.
 
-**Знос кар'єри на старті** (`DriveOptions.wear`, адреса `&wear=` — 9 чисел у порядку `GROUPS` fe/repair.ts: ENGINE,
-BRAKES, TRANSMISSION, SUSPENSION, SHOCKS, BODYWORK, SWAYBARS, TIRES, COSMETIC; діє лише з пошкодженнями). `Damage.wear`:
-вузол = знос групи + внесок зон заїзду (≤ 100) — ГІПОТЕЗА; підвіска — середнє SUSPENSION/SHOCKS/SWAYBARS, аеро —
-BODYWORK, COSMETIC — лише вигляд (не діє). Зони на старті нульові (подряпин і вм'ятин від зносу немає). У результат
-`damageNodes` — лише цей заїзд (`raceNodes()`), меню додає його до збереженого.
+**Знос кар'єри на старті** (`DriveOptions.wear`: `engine`, `brakes`, `transmission`, `suspension`, `shocks`,
+`bodywork`, `swaybars`, `tires`, `cosmetic`, 0…100; адреса `&wear=` — JSON, `driveUrl.ts`; діє лише з пошкодженнями).
+`Damage.wear`: вузол = знос групи + внесок зон заїзду (≤ 100) — ГІПОТЕЗА; підвіска — середнє suspension/shocks/swaybars,
+аеро — bodywork. `cosmetic` — лише вигляд: кузовне кільце зон 0…7 на вигляд не менше за нього (`visualZones()`,
+ГІПОТЕЗА). Самі зони стартують з 0, тож `damageZones` і `damageNodes` результату — лише цей заїзд; меню додає їх до
+збереженого зносу.
+
+**Особистості з меню** (`DriveOptions.opponentDrivers`, адреса `&opponentDrivers=31,37,…`): `id` записів `nfs5.per`
+для i-го суперника (у парі з `opponentCars[i]`); заданий — береться за `id`, ділене множника — середнє DEFAULT
+заданих; без поля чи невідомий `id` — випадково з групи складності.
 
 **Краплі на склі** (render/rainDrops.ts від «Вигляду»): `buildRainDrops(windshieldPoints(carCrp), SPLT з
 common.fsh)` у групі машини, щокадру — опади 1/2, швидкість, вид із салону. Блискавки вмикає `atmosphere.update`.
@@ -178,8 +183,11 @@ d.run(2, { throttle: 0, brake: 1, steer: 0, handbrake: false }); // 2 с на г
 - **Розкид суперників**: `&laps=1&opponents=3` на Monaco 1, `d.run(1, 'auto')` до фінішу всіх тричі — порядок
   різний (перевірено: 0-2-1, 1-0-2, 1-0-2; часи 103–113 с). Тест — `test/nfs5/drivePer.test.ts`.
 - **Краплі на склі**: Autobahn, `d.camera_('cockpit')`, `d.rainDrops.count()` ≈ 25 за кілька секунд.
-- **Знос**: `&damage=1&wear=60,50,0,0,0,0,0,0,0` — `d.car.damage.engine` = 60, швидкість на автопілоті через 4 с
-  16,2 м/с проти 18,6 без зносу (Autobahn, 993).
+- **Знос**: `&damage=1&wear=` + `encodeURIComponent('{"engine":60,"cosmetic":40}')` — `d.car.damage.engine` = 60,
+  `zones` — нулі, `visualZones()` — 40 на кільці; швидкість на автопілоті через 4 с 16,2 м/с проти 18,6 без зносу
+  (Autobahn, 993). Розбір адреси — `test/nfs5/driveUrl.test.ts`.
+- **Особистості за id**: `&opponents=3&opponentDrivers=31,37,1` —
+  `d.race.racers[i].driver.style.personality.skill` = записи 31 (0,99), 37 (0,69…0,72), 1 (0,57…0,60).
 - **Гумова стрічка**: Monaco 1, `&laps=1&opponents=3`, `d.run(10, 'auto')` — у лідерів далі 263 м від гравця
   `driver.rubber` = 0,98.
 - **Фари, опади, мигалка**: Monaco 2 — ніч: `d.trackScene.roadLights.uniforms.roadLightOn.value` = 1; Autobahn —
