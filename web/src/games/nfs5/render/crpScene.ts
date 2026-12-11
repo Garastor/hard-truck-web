@@ -538,6 +538,12 @@ export interface CarLook {
   /** Зливати нерухомі статті в сітку на матеріал (типово так; false чи `&carMerge=0` в адресі — сітка на
    * статтю, для порівняння). */
   merge?: boolean;
+  /**
+   * Кімната меню (`FEData/Models`, render/feRoom.ts): `joints` — рухомі суглоби замість салонних (вентилятори,
+   * поворотний стіл, планки щита), `blendPages` — сторінки з напівпрозорими текстурами (конуси світла, скло,
+   * підлога салону) — змішування без запису глибини.
+   */
+  room?: { joints: ReadonlySet<number>; blendPages: ReadonlySet<number> };
 }
 
 /**
@@ -969,7 +975,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
-    const glass = def?.name === 'CarWindow' || shade;
+    const glass = def?.name === 'CarWindow' || shade || (!!def && !!look.room?.blendPages.has(def.page));
     const basic = new THREE.MeshBasicMaterial({
       map: tex,
       color: tex ? 0xffffff : 0x888888,
@@ -1006,7 +1012,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     const basePart = a.parts.find((p) => p.tag === 'Base');
     const joint = basePart && basePart.length > 0x4b ? dv.getUint8(basePart.offset + 0x4b) : 0;
     // Рухомі деталі салону: геометрія в осях статті, матриця — на вузлі (F·M·F, F — дзеркалення z).
-    const movable = matrix && COCKPIT_JOINTS.has(joint);
+    const movable = matrix && (look.room?.joints ?? COCKPIT_JOINTS).has(joint);
     if (movable) {
       const base = FLIP_Z.clone().multiply(matrix).multiply(FLIP_Z);
       node.matrixAutoUpdate = false;
@@ -1058,7 +1064,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       mergeNodes(tread ? [wheel, tread] : [wheel], wheel, target);
     }
     // Рухомі суглоби з кількома сторінками (кермо) — одна сітка з атласа у своєму вузлі.
-    for (const j of joints) if (j.node.children.filter((m) => m instanceof THREE.Mesh).length > 1) mergeNodes([j.node], j.node, target);
+    // У кімнаті меню суглоби (планки щита трас) лишаються з окремими сторінками: картинки на гранях міняються.
+    if (!look.room) for (const j of joints) if (j.node.children.filter((m) => m instanceof THREE.Mesh).length > 1) mergeNodes([j.node], j.node, target);
   }
   const compose = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
   // Подряпини малюються на сторінках — атлас злитих сіток переписується з них.

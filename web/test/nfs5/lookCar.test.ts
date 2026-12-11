@@ -20,7 +20,8 @@ const read = (p: string) => new Uint8Array(readFileSync(join(DATA, p)));
 
 describe.skipIf(!has)('NFS5: вигляд машин', () => {
   it('файли вигляду є в грі', () => {
-    for (const f of NFS5_LOOK_FILES) expect(existsSync(join(DATA, f)), f).toBe(true);
+    // `FEData/…` (кімнати меню) лежить поруч із GameData.
+    for (const f of NFS5_LOOK_FILES) expect(existsSync(f.startsWith('FEData/') ? join(NFS5_DIR, f) : join(DATA, f)), f).toBe(true);
   });
 
   it('усі .clr: секції з чотирма кольорами, HSV і RGB у 0–255', () => {
