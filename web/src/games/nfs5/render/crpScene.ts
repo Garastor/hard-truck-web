@@ -73,6 +73,17 @@ export function uvInUnit(meshes: CrpMesh[]): boolean {
   return true;
 }
 
+/**
+ * Бік граней траси. Непрозорі — лише лицьовий (зворотні копії стін, де треба, є в даних). Вирізання й змішування
+ * (кущі, листя, дерева, огорожі, сітки) — обидва: у даних у них зворотних копій немає зовсім (Alps 0 з 17 489
+ * трикутників, Autobahn 0 з 16 587, Farmland 22 з 22 817), а в оригіналі кущ видно з будь-якого боку (кадр
+ * 20261211-225954, Alps: кущ BUSH біля скелі, у порту з лицьовим боком — невидимий). ГІПОТЕЗА щодо механізму
+ * (відсікання вимкнене для шарів з альфою) — у коді не знайдено.
+ */
+function trackSide(mode: { cut: boolean; blend: boolean }): THREE.Side {
+  return mode.cut || mode.blend ? THREE.DoubleSide : THREE.FrontSide;
+}
+
 /** Швидкість руху текстури матеріалів UVAnimate, повторів за секунду (гіпотеза: параметр шукати в `RM` CRP). */
 export const UV_SCROLL = new THREE.Vector2(0, 0.05);
 
@@ -363,7 +374,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
       alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? 0.02 : 0,
       transparent: b.mode.blend,
       depthWrite: !b.mode.blend,
-      side: THREE.FrontSide,
+      side: trackSide(b.mode),
     });
     material.name = `шари ${b.key} (${b.images.length})`;
     material.onBeforeCompile = (shader) => {
@@ -493,7 +504,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       alphaTest: mode.cut ? 0.5 : mode.blend ? 0.02 : 0,
       transparent: mode.blend,
       depthWrite: !mode.blend,
-      side: THREE.FrontSide,
+      side: trackSide(mode),
     });
     material.name = mat ? `${mat.name} ${mat.texture}` : `#${mi}`;
     // Злиття за матеріалом і клітинкою TRACK_CELL м (за центром підсітки — трикутники не ріжуться): злита на всю
