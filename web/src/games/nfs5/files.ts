@@ -1,6 +1,6 @@
 import { matchRequired, type FileSet } from '@shared/gameStore';
 import { httpSource, type FileSource } from '@shared/source';
-import { NFS5_AIS, NFS5_SIMS } from './physics/carSpecs';
+import { NFS5_AIS, NFS5_ENGINE_SOUNDS, NFS5_SIMS } from './physics/carSpecs';
 
 /**
  * Файли Need for Speed: Porsche Unleashed на пристрої (етап 0 — переглядач: траси й моделі машин). Шляхи — від
@@ -66,6 +66,7 @@ export const NFS5_DRIVE_FILES: string[] = [
   ...NFS5_START_TRACKS.flatMap((t) => [`Track/${t}_fstart.scn`, `Track/${t}_bstart.scn`]),
   ...NFS5_SIMS.map((s) => `CarData/${s}.sim`),
   ...NFS5_AIS.map((s) => `AICarData/${s}.ais`),
+  ...NFS5_ENGINE_SOUNDS.map((s) => `Sounds/${s}.viv`),
 ];
 
 /**

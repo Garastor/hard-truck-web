@@ -42,6 +42,12 @@ export function pickCar(db: CarRecord[], crp: string, style: number, id?: number
   return model.find((c) => c.style === style && c.name.startsWith("'")) ?? model.find((c) => c.style === style) ?? model[0] ?? null;
 }
 
+/** Банки звуку двигуна `GameData/Sounds/<звук>.viv` (поле `sound` запису nfs5.car; `…16.viv` — не вживаються). */
+export const NFS5_ENGINE_SOUNDS = [
+  'sd1a', 'sd1b', 'sd1c', 'sd2', 'sd3a', 'sd3b', 'sd4a', 'sd4b', 'sd5', 'sd6a', 'sd6b', 'sd7a', 'sd7b', 'sd8a', 'sd8b',
+  'sd8c', 'sd9', 'sdxa', 'sdxb', 'sdxc',
+] as const;
+
 /** Усі `Simulation/AICarData/*.ais` (характер суперника для моделі; регістр — як на диску). */
 export const NFS5_AIS = [
   '356', '356A', '356B', '550a', '901', '914', '928', '930t', '935', '944', '959', '964', '965t', '993', '993t', '996',

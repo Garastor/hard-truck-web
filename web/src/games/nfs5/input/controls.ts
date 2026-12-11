@@ -5,8 +5,23 @@
  * Клавіші: стрілки чи WASD — кермо, газ, гальмо (стоячи — задній хід); пробіл — ручне гальмо; C — камера; R —
  * поставити на дорогу; A/Z — передача вгору/вниз (ручна коробка), M — автомат/ручна; Esc — вихід.
  * Сенсорно: ліворуч унизу — ◀ ▶ (кермо), праворуч — газ (▲) і гальмо (▼), над ними — ручне гальмо; угорі — камера,
- * на дорогу, вихід.
+ * на дорогу, вихід. Опції меню (`nfs5.fe.v1`, `InputOptions`): педалі ліворуч (дзеркально), кермо нахилом телефона,
+ * чутливість керма, розмір кнопок.
  */
+
+export interface InputOptions {
+  /** Педалі ліворуч, кермо праворуч. */
+  pedalsLeft?: boolean;
+  /** Кермо: кнопки чи нахил телефона (DeviceOrientation; на iOS дозвіл — з першого дотику). */
+  steerMode?: 'buttons' | 'tilt';
+  /** Чутливість керма 0,5…1,5. */
+  steerSensitivity?: number;
+  /** Розмір кнопок 0,8 / 1 / 1,25. */
+  buttonScale?: number;
+}
+
+/** Кут нахилу (градуси) для повного керма при чутливості 1 (ГІПОТЕЗА; власне рішення для телефона). */
+const TILT_FULL = 28;
 
 export type DriveCommand = 'camera' | 'reset' | 'exit' | 'gearUp' | 'gearDown' | 'gearbox' | 'pause' | 'autopilot';
 type Action = 'left' | 'right' | 'gas' | 'brake' | 'handbrake';
@@ -53,6 +68,10 @@ const CSS = `
   width: 84px; height: 84px; }
 .nfs5-touch .hand { right: calc(118px + env(safe-area-inset-right)); bottom: calc(108px + env(safe-area-inset-bottom));
   width: 84px; height: 48px; font-size: 13px; }
+.nfs5-touch.mirror .left { left: auto; right: calc(118px + env(safe-area-inset-right)); }
+.nfs5-touch.mirror .right { left: auto; right: calc(14px + env(safe-area-inset-right)); }
+.nfs5-touch.mirror .gas { right: auto; left: calc(14px + env(safe-area-inset-left)); }
+.nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(118px + env(safe-area-inset-left)); }
 .nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; }
 `;
 
@@ -71,6 +90,17 @@ export class DriveInput {
   handbrake = false;
   onCommand: ((c: DriveCommand) => void) | null = null;
   private touch: HTMLElement | null = null;
+  /** Кермо нахилом: останнє значення −1…1 (null — датчик ще не дав даних). */
+  private tilt: number | null = null;
+  private readonly opts: Required<InputOptions>;
+  private readonly onTilt = (e: DeviceOrientationEvent) => {
+    if (e.beta === null) return;
+    // У ландшафті кермо — нахил уздовж довгої осі (beta); знак — від того, яким боком повернуто телефон.
+    const angle = (screen.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 90) as number;
+    const portrait = angle === 0 || angle === 180;
+    const raw = portrait ? (e.gamma ?? 0) : e.beta * (angle === 90 ? 1 : -1);
+    this.tilt = Math.max(-1, Math.min(1, (raw / TILT_FULL) * this.opts.steerSensitivity));
+  };
   private style: HTMLStyleElement | null = null;
   private readonly onKey = (e: KeyboardEvent) => {
     if (e.repeat && e.type === 'keydown' && COMMANDS[e.code]) return;
@@ -88,7 +118,14 @@ export class DriveInput {
   };
   private readonly onBlur = () => this.held.clear();
 
-  constructor() {
+  constructor(opts: InputOptions = {}) {
+    this.opts = {
+      pedalsLeft: !!opts.pedalsLeft,
+      steerMode: opts.steerMode === 'tilt' ? 'tilt' : 'buttons',
+      steerSensitivity: Math.max(0.5, Math.min(1.5, opts.steerSensitivity ?? 1)),
+      buttonScale: Math.max(0.6, Math.min(1.6, opts.buttonScale ?? 1)),
+    };
+    if (this.opts.steerMode === 'tilt') window.addEventListener('deviceorientation', this.onTilt);
     window.addEventListener('keydown', this.onKey);
     window.addEventListener('keyup', this.onKey);
     window.addEventListener('blur', this.onBlur);
@@ -102,11 +139,26 @@ export class DriveInput {
     this.style.textContent = CSS;
     document.head.append(this.style);
     const root = document.createElement('div');
-    root.className = 'nfs5-touch';
+    root.className = this.opts.pedalsLeft ? 'nfs5-touch mirror' : 'nfs5-touch';
+    const scale = this.opts.buttonScale;
+    const tilt = this.opts.steerMode === 'tilt';
+    // iOS: доступ до нахилу — лише з жесту користувача.
+    const askTilt = () => {
+      const D = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+      if (tilt && D.requestPermission) D.requestPermission().catch(() => undefined);
+      root.removeEventListener('pointerdown', askTilt);
+    };
+    root.addEventListener('pointerdown', askTilt);
     const hold = (cls: string, action: Action, html: string) => {
       const b = document.createElement('button');
       b.className = cls;
       b.innerHTML = html;
+      if (scale !== 1) {
+        // Масштаб від найближчого кута екрана.
+        const right = cls.includes('gas') || cls.includes('brake') || cls.includes('hand') ? !this.opts.pedalsLeft : this.opts.pedalsLeft;
+        b.style.transform = `scale(${scale})`;
+        b.style.transformOrigin = right ? 'right bottom' : 'left bottom';
+      }
       const down = (e: PointerEvent) => {
         e.preventDefault();
         b.setPointerCapture?.(e.pointerId);
@@ -125,8 +177,10 @@ export class DriveInput {
       b.addEventListener('contextmenu', (e) => e.preventDefault());
       root.append(b);
     };
-    hold('steer left', 'left', ICON.left);
-    hold('steer right', 'right', ICON.right);
+    if (!tilt) {
+      hold('steer left', 'left', ICON.left);
+      hold('steer right', 'right', ICON.right);
+    }
     hold('gas', 'gas', ICON.gas);
     hold('brake', 'brake', ICON.brake);
     hold('hand', 'handbrake', 'Ручне');
@@ -153,8 +207,11 @@ export class DriveInput {
   update(dt: number, v: number): void {
     const h = this.held;
     const dir = (h.has('right') ? 1 : 0) - (h.has('left') ? 1 : 0);
-    const slow = 1 - (1 - STEER_FAST) * Math.min(1, Math.abs(v) / 50);
-    if (dir !== 0) {
+    const slow = (1 - (1 - STEER_FAST) * Math.min(1, Math.abs(v) / 50)) * this.opts.steerSensitivity;
+    if (dir === 0 && this.tilt !== null) {
+      // Нахил телефона: кермо прямо з кута (клавіші мають перевагу).
+      this.steer = this.tilt;
+    } else if (dir !== 0) {
       // Протилежний бік — спершу швидко до нуля.
       const rate = (Math.sign(this.steer) === -dir ? STEER_RETURN : STEER_RATE * slow) * dt;
       this.steer = Math.max(-1, Math.min(1, this.steer + dir * rate));
@@ -172,6 +229,7 @@ export class DriveInput {
     window.removeEventListener('keydown', this.onKey);
     window.removeEventListener('keyup', this.onKey);
     window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('deviceorientation', this.onTilt);
     this.touch?.remove();
     this.style?.remove();
   }
