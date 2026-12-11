@@ -962,13 +962,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       ticks: recorder.ticks,
       finish: me?.finish ?? null,
     };
+    // Усе для списку — зараз: стиснення асинхронне, а гонка йде далі.
+    const place = me && race ? race.standings().indexOf(me) + 1 : undefined;
     void packReplay(header, recorder.encode())
       .then((b) =>
         saveReplay(
           {
             date: Date.now(), track: t, car: record?.name.replace(/^'/, '') ?? opts.car, reverse: !!opts.reverse,
-            duration: recorder.ticks * STEP, finish: header.finish, params: header.params,
-            player: currentPlayerName() || undefined, place: me && race ? race.standings().indexOf(me) + 1 : undefined,
+            duration: header.ticks * STEP, finish: header.finish, params: header.params,
+            player: currentPlayerName() || undefined, place,
           },
           b,
         ),
@@ -1006,7 +1008,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (autopilot) usedAutopilot = true;
       race.step(ground, walls, autopilot);
       simTime += STEP;
-      if (recorder && race.started) recorder.push(replayCars().map(carFrame));
+      if (recorder && race.started && replaySaved === null) recorder.push(replayCars().map(carFrame));
       const me = race.racers.find((r) => r.player)!;
       // Запис — ще 4 с після фінішу гравця (проїзд за лінію), потім у сховище; задовгий — одразу.
       if (me.finish !== null && replayTail < 0) replayTail = 32 * 4;
@@ -1593,6 +1595,45 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       updateHud();
       draw(0);
       return api.info();
+    },
+    /**
+     * Час частин кадру, мс (медіана й 95-й перцентиль за n кадрів; крок фізики — один на кадр, з автопілотом).
+     * `render` — лише CPU (без очікування GPU); `gpu` — рендер із readPixels (з очікуванням).
+     */
+    profile(n = 60) {
+      const parts: Record<string, number[]> = { tick: [], visuals: [], camera: [], hud: [], fx: [], track: [], render: [], gpu: [] };
+      const time = (k: string, f: () => void) => {
+        const t0 = performance.now();
+        f();
+        parts[k].push(performance.now() - t0);
+      };
+      const wasAuto = autopilot;
+      autopilot = true;
+      const gl = renderer.getContext();
+      const px = new Uint8Array(4);
+      for (let i = 0; i < n; i++) {
+        time('tick', tick);
+        time('visuals', () => updateVisuals(1));
+        time('camera', () => updateCamera(1 / 60));
+        time('hud', updateHud);
+        time('fx', () => {
+          updateAllFx(1 / 60);
+          updateCones(1 / 60);
+        });
+        time('track', () => trackScene.update?.(camera, 1 / 60, viewDistanceAt(viewKey, cameraSlice(), viewLevel)));
+        time('render', () => (atmosphere ? (atmosphere.update(camera, 1 / 60), atmosphere.render(renderer, scene, camera)) : renderer.render(scene, camera)));
+        time('gpu', () => {
+          renderer.render(scene, camera);
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        });
+      }
+      autopilot = wasAuto;
+      const out: Record<string, [number, number]> = {};
+      for (const [k, v] of Object.entries(parts)) {
+        v.sort((x, y) => x - y);
+        out[k] = [+v[v.length >> 1].toFixed(3), +v[Math.floor(v.length * 0.95)].toFixed(3)];
+      }
+      return { ...out, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, pixelRatio: renderer.getPixelRatio() };
     },
     teleport(i: number) {
       placeOnSlice(Math.max(0, Math.min(slices.length - 1, i)));

@@ -45,6 +45,8 @@ export interface TrafficCar {
   chase: number;
   hold: number;
   attack: number;
+  /** Скільки стоїть, затиснута машиною гонки впритул, с (TRAFFIC_BLOCKED — переставляється). */
+  blocked: number;
 }
 
 /** Шикування тактики 0 (0x5cbee8): (бік, уперед) відносно гравця, м; + праворуч. */
@@ -56,6 +58,14 @@ export const COP_CALM = 10;
 export const COP_LOSE = 216;
 
 export const TRAFFIC_RANGE = 320;
+/**
+ * Запобіжник порту від взаємного блокування: трафік, що стоїть із машиною гонки впритул попереду (< 7 м) довше
+ * стількох секунд, переставляється наперед, як відстала (машина гонки впиралася в зустрічну, а та чекала на неї —
+ * обидві стояли до кінця гонки). В оригіналі не знайдено.
+ */
+export const TRAFFIC_BLOCKED = 4;
+/** Повторне «оглушення» трафіку — лише від удару, не слабшого за цей, м/с (інакше дотик тримав би його вічно). */
+export const TRAFFIC_STUN_HIT = 1;
 /** Удар (для звуку/пошкоджень): машина гонки, швидкість удару вздовж нормалі, м/с, нормаль (від машини). */
 export type TrafficImpact = (car: Car, speed: number, nx: number, nz: number) => void;
 
@@ -88,7 +98,7 @@ export class Traffic {
       const cruise = 11 + this.random() * 8;
       this.cars.push({
         s: 0, dir: i % 2 ? -1 : 1, speed: cruise, cruise, x: 0, y: 0, z: 0, yaw: 0,
-        prev: { x: 0, y: 0, z: 0, yaw: 0 }, ...sizes[model], stunned: 0, model, chase: -1, hold: 0, attack: 0,
+        prev: { x: 0, y: 0, z: 0, yaw: 0 }, ...sizes[model], stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0,
       });
     }
   }
@@ -163,14 +173,19 @@ export class Traffic {
       // Що попереду в смузі: машини гонки й трафік у межах 18 м по курсу, ±2,2 м убік.
       const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
       let gap = Infinity;
-      const look = (x: number, z: number) => {
+      let raceGap = Infinity;
+      const look = (x: number, z: number, race: boolean) => {
         const dx = x - c.x, dz = z - c.z;
         const along = dx * fx + dz * fz;
         const side = Math.abs(dx * fz - dz * fx);
-        if (along > 0 && along < 18 && side < 2.2) gap = Math.min(gap, along);
+        if (along > 0 && along < 18 && side < 2.2) {
+          gap = Math.min(gap, along);
+          if (race) raceGap = Math.min(raceGap, along);
+        }
       };
-      for (const a of all) look(a.pos[0], a.pos[2]);
-      for (const o of this.cars) if (o !== c) look(o.x, o.z);
+      for (const a of all) look(a.pos[0], a.pos[2], true);
+      for (const o of this.cars) if (o !== c) look(o.x, o.z, false);
+      c.blocked = c.speed < 0.5 && raceGap < 7 ? c.blocked + dt : 0;
       const want = c.stunned > 0 ? 0 : gap < 18 ? c.cruise * Math.max(0, (gap - 7) / 11) : c.cruise;
       c.stunned = Math.max(0, c.stunned - dt);
       c.speed += Math.max(-8 * dt, Math.min(2.5 * dt, want - c.speed));
@@ -179,7 +194,10 @@ export class Traffic {
       let rel = c.s - ps;
       if (this.path.loop) rel = ((rel + L * 1.5) % L) - L / 2;
       const outside = Math.abs(rel) > TRAFFIC_RANGE || (!this.path.loop && (c.s <= 0 || c.s >= L));
-      if (outside) {
+      if (outside || c.blocked > TRAFFIC_BLOCKED) {
+        if (!outside) rel = -1;
+        c.blocked = 0;
+        c.stunned = 0;
         c.s = this.wrap(ps + (rel < 0 ? 1 : -1) * (TRAFFIC_RANGE - 20) * (this.random() * 0.3 + 0.7));
         c.speed = c.cruise;
         this.place(c);
@@ -335,7 +353,8 @@ export class Traffic {
         a.impact = Math.max(a.impact, -vn);
         a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
         if (c.chase < 0) c.speed *= 0.3;
-        c.stunned = c.chase >= 0 ? 0 : 2;
+        if (c.chase >= 0) c.stunned = 0;
+        else if (-vn >= TRAFFIC_STUN_HIT) c.stunned = 2;
         if (this.cops.has(c.model) && a === this.player) this.copHit = true;
         this.onImpact?.(a, -vn, nx, nz);
         return;
