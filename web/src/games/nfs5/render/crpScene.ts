@@ -12,7 +12,7 @@ import { createCarLight, litCarMaterial, type CarLight } from './carLight';
 import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMaterial, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
-import { paintPixels, type CarPaint } from './carPaint';
+import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixels, raceDecalColor, raceNumberText, type CarPaint } from './carPaint';
 import { carLodIndex, carScreenSize } from './carLod';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 
@@ -582,7 +582,7 @@ export function imageShown(tpg: Tpg, file: number, name: string, style: TpgStyle
 
 /**
  * Сторінки текстур машини: шматки вбудованих FSH (чи спільних — `global` у `.tpg`, за іменем файлу) на своїх місцях
- * (лише зображення, які показує `imageShown`), пофарбовані за `look.paint`; дзеркальні сторінки — віддзеркалені копії.
+ * (лише зображення, які показує `imageShown`), пофарбовані за `look.paint`; дзеркальні сторінки — копії джерела.
  */
 export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null = null, look: CarLook = {}): (THREE.Texture | null)[] {
   return pageCanvases(crp, tpg, shared, style, look).textures;
@@ -593,13 +593,19 @@ interface PageCanvases {
   textures: (THREE.CanvasTexture | null)[];
 }
 
+/**
+ * Дзеркальна сторінка (`sourcetpage`, у джерела `mirrortpage`; файл із `mirror=1`) — **копія** джерела на тих самих
+ * місцях (+ `mirroroffsetx/y` файлу), не віддзеркалена: дзеркалять UV геометрії (0x442d50 малює картинки ще раз зі
+ * зсувом). Перевернута ціла сторінка давала чужі шматки на місці бампера 993 (там у джерелі — наліпка `decr`).
+ */
 function mirrorPage(tpg: Tpg, canvases: HTMLCanvasElement[], i: number): void {
   const p = tpg.pages[i];
+  const src = p.mirrorOf!;
+  const file = tpg.files.findIndex((f, k) => f.page === src && tpg.ini.get(`file${k + 1}.details`)?.get('mirror') === '1');
+  const det = file >= 0 ? tpg.ini.get(`file${file + 1}.details`) : undefined;
   const g = canvases[i].getContext('2d')!;
-  g.setTransform(-1, 0, 0, 1, p.width, 0);
   g.clearRect(0, 0, p.width, p.height);
-  g.drawImage(canvases[p.mirrorOf!], 0, 0, p.width, p.height);
-  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.drawImage(canvases[src], Number(det?.get('mirroroffsetx') ?? 0), Number(det?.get('mirroroffsety') ?? 0));
 }
 
 function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null, look: CarLook): PageCanvases {
@@ -610,22 +616,49 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
     return c;
   });
   const filled = canvases.map(() => false);
+  // Фарба (render/carPaint.ts): кольори смуг один раз на машину; `[styleN] stripe=1` — смуга 6 кольором S1.
+  const paint = look.paint ?? null;
+  const styleIni = style ? [...tpg.ini].find(([k, v]) => /^style\d+$/.test(k) && v.get('name') === style.name)?.[1] : undefined;
+  const bands = paint ? bandColors(paint, styleIni?.get('stripe') === '1') : null;
+  const kit = paint ? paint.kit ?? paintKit() : null;
+  const PAINTED = /^(exterior|interior|extint)\.fsh$/i;
+  // Номери — текстом поверх своїх картинок (0x444880), перед копіюванням дзеркальних сторінок.
+  const decals: { page: number; x: number; y: number; w: number; h: number; draw: (px: Uint8ClampedArray, w: number) => void }[] = [];
   tpg.files.forEach((f, i) => {
     const raw = crp.fsh.get(i);
     const fsh = f.global !== null ? shared.get(f.name.toLowerCase()) : raw ? parseFsh(raw) : undefined;
     const page = canvases[f.page];
     if (!fsh || !page) return;
     const g = page.getContext('2d')!;
-    // Фарбуємо лише зовнішні текстури кузова (exterior.fsh); салон має свої рівні альфи (50, 205) — гіпотеза: не фарба.
-    const paintable = f.name.toLowerCase() === 'exterior.fsh' && look.paint ? look.paint : null;
+    // Фарбуються кузов і салон (смуги в альфі); спільні й інші файли — як є (ГІПОТЕЗА, render/carPaint.ts).
+    const paintable = bands && f.global === null && PAINTED.test(f.name.trim());
     for (const im of fsh.images) {
       if (!imageShown(tpg, i, im.name, style, look)) continue;
       const px = new Uint8ClampedArray(im.rgba);
-      if (paintable) paintPixels(px, paintable);
+      if (paintable) paintPixels(px, bands);
+      // Номери (0x444880): номерний знак і гоночний номер — текстом по центру картинки.
+      const sec = paint ? tpg.ini.get(`file${i + 1}.${im.name.trim().toLowerCase()}`) : undefined;
+      const at = { page: f.page, x: im.x, y: im.y, w: im.width, h: im.height };
+      const rect = { x: 0, y: 0, w: im.width, h: im.height };
+      if (sec?.get('license') === '1' && paint?.license && kit?.license) {
+        const [font, text] = [kit.license, paint.license];
+        decals.push({ ...at, draw: (d, w) => drawFfnText(d, w, rect, font, text, licenseColor) });
+      }
+      if (sec?.get('racedecal') === '1' && paint && (paint.raceNumber ?? -1) >= 0 && kit?.raceDecal) {
+        const [font, text, color] = [kit.raceDecal, raceNumberText(paint.raceNumber!), raceDecalColor(paint)];
+        decals.push({ ...at, draw: (d, w) => drawFfnText(d, w, rect, font, text, color) });
+      }
       g.putImageData(new ImageData(px, im.width, im.height), im.x, im.y);
     }
     filled[f.page] = true;
   });
+  for (const d of decals) {
+    const g = canvases[d.page]?.getContext('2d');
+    if (!g) continue;
+    const img = g.getImageData(d.x, d.y, d.w, d.h);
+    d.draw(img.data, d.w);
+    g.putImageData(img, d.x, d.y);
+  }
   tpg.pages.forEach((p, i) => {
     if (p.mirrorOf === null || !filled[p.mirrorOf]) return;
     mirrorPage(tpg, canvases, i);
@@ -648,8 +681,8 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
  * (`<car>L.fsh`), інакше темний (`<car>D.fsh`). Без фарби (текстура світло-сіра) — світлий.
  */
 export function scratchVariant(paint: CarPaint | null | undefined): 'D' | 'L' {
-  const c = paint?.section.colors[0];
-  if (!c) return 'L';
+  const c = paint ? paintColors(paint)[0] : null;
+  if (!c || !(paint?.colors ?? paint?.section?.colors)?.length) return 'L';
   return Math.max(c.r, c.g, c.b) > 80 ? 'L' : 'D';
 }
 
@@ -1122,6 +1155,9 @@ function concatGeometry(geos: THREE.BufferGeometry[], rects: (AtlasRect | null)[
 
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
 export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>, look: CarLook = {}): CarScene {
+  // Наліпки гоночного номера (`Decal*`, геометрія 10) — тип 1, коли номер є (0x437b00, 0x4d1160: тип = номер ≥ 0).
+  const decal = (look.paint?.raceNumber ?? -1) >= 0 ? 1 : 0;
+  if ((style?.types.get(10) ?? 0) !== decal) style = { ...(style ?? { name: '' }), types: new Map(style?.types ?? []).set(10, decal) };
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
   const pages = pageSet.textures;
   const group = new THREE.Group();

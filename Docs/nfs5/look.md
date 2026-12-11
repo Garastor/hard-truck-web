@@ -25,7 +25,7 @@
 | Машина (статті, сторінки, злиття, атлас) | `render/crpScene.ts buildCar` | `CarModel/<car>.crp`, `.tpg`, спільні FSH |
 | Світло машини, env-відблиски | `render/carLight.ts` | `Track/<траса>.map`, `.env` |
 | Світло фар на дорозі | `render/roadLights.ts` | `Render/night.psh` |
-| Фарба кузова | `render/carPaint.ts` | `CarModel/<car>.clr` |
+| Фарба, смуги, номери | `render/carPaint.ts` | `CarModel/<car>.clr`, `packages.ini`, `license.ffn`, `RaceDecal.ffn` |
 | Відблиски ламп | `render/carGlares.ts` | записи `ef` статей `Glare*`, `Render/common.fsh` |
 | Частинки | `render/particleSystem.ts`, `render/carParticles.ts` | `Render/particle.ini`/`.dat`, `carpart.*`, `particle.fsh` |
 | Пошкодження (вм'ятини, подряпини) | `render/crpScene.ts carDamage`, `scratchComposer` | `vt`/`dz` у CRP, `CarModel/<car>D|L.fsh` |
@@ -106,10 +106,34 @@
   міліцейські).
 - **Рухомі деталі салону**: `setCockpit(car, {steer, needles})`; водій — `car.driver`.
 
-## 6. Фарба — `carPaint.ts`
-Текстури кузова світло-сірі (≈ 220), **альфа кодує зону фарби**: 204 — основний колір, 153/230/179/77/166 —
-смуги й облямівки (`STRIPE_ZONES`). Колір — секція `.clr` (`CarLook.paint`). Фарбуються лише `exterior.fsh`;
-салон має свої рівні альфи (гіпотеза: не фарба).
+## 6. Фарба, смуги, номери — `carPaint.ts` (нотатки §6о)
+**Як працює.** Оригінал фарбує на процесорі, коли збирає сторінки текстур (`crpScene.ts pageCanvases`):
+- Текстури кузова й салону сірі, **альфа — номер смуги**: q = ⌊(α+1)·20/256⌋; q ∈ {0, 10, 20} — піксель як є
+  (прозоре, скло, хром); інакше смуга 19−q (q ≥ 11) чи 18−q (q 1…9), 18 смуг (`bandOf`). У даних: 204 → 3
+  (кузов), 230 → 1, 153 → 7, 179 → 5, 77 → 12, 166 → 6, 50/51 → 15/14 (салон).
+- Кожна смуга бере один із 4 кольорів машини: 0 кузов, 1 смуга S1, 2 смуга S2, 3 салон. Яка — **пакет смуг** із
+  `CarModel/packages.ini` (`[packageN] bandK = 0…3`; без ключа — 0, смуги 14/15 — 3). У `.tpg` стилю
+  `stripe=1` — смуга 6 = S1.
+- Піксель = колір смуги × R / 256, альфа 255 (`paintPixels`). Фарбуються лише `exterior`/`interior`/`extint.fsh`.
+- **Номерний знак**: картинка з `license=1` у `.tpg` (`file3.lice`) — чорний текст по центру шрифтом
+  `license.ffn`. **Гоночний номер**: картинка `racedecal=1` (`file1.decr`, порожня) — «0N» для N < 10 шрифтом
+  `RaceDecal.ffn`; заливка біла з чорним контуром, якщо кузов темний (max RGB < 190), інакше навпаки. Наліпки
+  номера (`Decal*`, геометрія 10) показуються, лише коли номер є (`buildCar` ставить їм тип 1).
+- Дзеркальна сторінка (`sourcetpage`) — **копія** джерела на тих самих місцях (+ `mirroroffsetx/y`), не
+  перевернута: дзеркалять UV. Номери малюються до копіювання.
+
+**API (меню й їзда).**
+```ts
+await loadPaintKit(source);                                   // раз на старті: packages.ini + 2 шрифти
+const paint = await loadCarPaint(source, '993', колір,       // колір — індекс секції .clr (з 0)
+  { package: 2, license: імʼяПрофілю, raceNumber: 7 });      // або свої colors: [кузов, S1, S2, салон]
+buildCar(crp, tpg, style, shared, { paint, race: true });
+```
+- `CarPaint`: `section` (з `.clr`) чи `colors` (4 RGB — напр., з `nfs5.car`), `package` (типово —
+  `stripepackage` секції), `license` (текст знака, `null` — без тексту), `raceNumber` (`null`/<0 — без номера й
+  наліпок), `kit` (типово — завантажений `loadPaintKit`). Без `loadPaintKit` смуг немає: усі смуги — кузов,
+  14/15 — салон.
+- Кеш текстур (напр., `fe/car3d.ts`) має враховувати колір, пакет, знак і номер.
 
 ## 7. Частинки — `particleSystem.ts`, `carParticles.ts` (§6д)
 - Емітер живе в тіках 32 Гц (`PARTICLE_TICK`); частинок за тік = numparticles/lifetime × інтенсивність; гравітація
@@ -184,6 +208,7 @@ EA MAD: блоки `MADk`/`MADm` (відео, YUV 4:2:0, 15,15 к/с) і `SCxl` 
 | Що | Де |
 |---|---|
 | Деталізація машин | `CarLook.lod` (CarDetail 0…2), `carLod.ts` (формула з оригіналу) |
+| Фарба й смуги | `CarPaint.package`/`colors` (дані — `packages.ini`, `.clr`), колір номера — `raceDecalColor` |
 | Дальня площина, туман | `sky.ts VIEW_DISTANCE` (400), доріжка атмосфери `.bin` (дані) |
 | Дальність огляду (відсікання) | `Track/*.key` (дані), рівень — `viewDistanceAt(key, зріз, рівень)`, `VIEW_LEVELS` |
 | Швидкість хмар | `sky.ts TICKS`, поріг вітру 0,25 |
@@ -218,6 +243,9 @@ EA MAD: блоки `MADk`/`MADm` (відео, YUV 4:2:0, 15,15 к/с) і `SCxl` 
   опади 1, частинки — по емітеру. Прозорі двобічні матеріали — `forceSinglePass`, інакше three.js малює двічі.
 - **Ролики**: `test/nfs5/lookMovie.test.ts`; еталон — `ffmpeg -i <ролик>.mad -f rawvideo -pix_fmt yuv420p`
   (PSNR ≥ 51 дБ).
+- **Фарба**: у вкладці dev-сервера — `loadPaintKit`, `loadCarPaint(src, '993', 1, {package: 2, license: 'ABC',
+  raceNumber: 7})`, `buildCar(..., {paint, race: true})`, знімки збоку, спереду (смуги, «07» на капоті), ззаду
+  (знак) і з салону (колір `colors[3]`). Смуги без номера — капот без «07».
 - Тести вигляду — `web/test/nfs5/look*.test.ts`. Інтерфейс — у мобільному вʼюпорті 812×375.
 
 ## 13. Відступи від оригіналу й відкрите
@@ -229,6 +257,9 @@ EA MAD: блоки `MADk`/`MADm` (відео, YUV 4:2:0, 15,15 к/с) і `SCxl` 
 - Не відтворено: тріпотіння снігу; грім; конус променя фар; блиск кузова (степінь 8);
   частинки сцени; іскри. Кімнати меню — без першого проходу салону (§10а).
 - Гіпотези: тік неба 60/с; `UV_SCROLL`; вибір env-текстури; відповідність пікселя карти неба вершині.
+- Фарба (гіпотези): `stripepackage` у `.clr` — номер пакета смуг; фарбуються лише exterior/interior/extint
+  (оригінал — усі картинки з `tint` ≠ 0, але тоді вбудована `shadow.fsh` машин `eas*` ставала б непрозорою);
+  перехідні відтінки номера (`raceDecalColor`) — лінійне змішування; зсув копії дзеркальної сторінки.
 - Звірка з відео оригіналу (YouTube, ПК): посилання, висновки й таблиця розбіжностей — `re/notes/nfs5/look.md` §6л.
 - Графічні опції оригіналу (ViewDistance, SpecialFX, CarDetail, SkyRendering…) і що кожна змінює — нотатки §2а;
   у порту рівень деталізації опадів і частинок відповідає **SpecialFX**, неба — **SkyRendering**. Дальня площина
