@@ -33,6 +33,7 @@ export function setMoviePlayer(p: PlayMovie | null): void {
   player = p;
   oval?.handle.stop();
   oval = null;
+  stopBoxMovie();
 }
 
 export const hasMovies = () => player !== null;
@@ -58,6 +59,28 @@ export function ovalMovie(era: number): MovieHandle | null {
 export function stopOvalMovie(): void {
   oval?.handle.stop();
   oval = null;
+}
+
+let box: { path: string; handle: MovieHandle } | null = null;
+
+/**
+ * Ролик у полі екрана (MOVIEBOX `chroniclemoviemain.lay`), зі звуком, один раз. null — програвача немає (екран
+ * показує заглушку). Інший шлях зупиняє попередній ролик.
+ */
+export function boxMovie(path: string): MovieHandle | null {
+  if (!player) return null;
+  if (box?.path !== path) {
+    box?.handle.stop();
+    const handle = player(path, {});
+    box = handle ? { path, handle } : null;
+  }
+  return box?.handle ?? null;
+}
+
+/** Зупинити ролик у полі (вихід з екрана). */
+export function stopBoxMovie(): void {
+  box?.handle.stop();
+  box = null;
 }
 
 /** Повноекранні ролики по черзі (вступ: логотип, потім `inPC`); null — програвача немає, показувати нічого. */
