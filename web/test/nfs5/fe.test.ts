@@ -114,6 +114,9 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     const tracks = parseTrackDb(read('FEData/Data/nfs5.trk'));
     expect(tracks.length).toBe(15);
     expect(new Set(tracks.map((t) => t.file))).toEqual(new Set(NFS5_TRACKS));
+    // Тест-драйв: траси, що відкриваються турнірами кар'єри (+0x6C = 3).
+    expect(tracks.filter((t) => t.access === 3).map((t) => t.file).sort()).toEqual(
+      ['alps', 'autobahn', 'canyon', 'castle', 'forest', 'industrial', 'monaco1', 'monaco2', 'monaco4', 'monaco5']);
     const art = new Set(readdirSync(join(GAME, 'FEData/TrackArt')).map((n) => n.toLowerCase()));
     for (const t of tracks) {
       expect(art.has(`${t.art.toLowerCase()}.fsh`), t.art).toBe(true);
