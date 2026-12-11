@@ -23,6 +23,9 @@ import { buildCarParticles, type CarParticles } from '../render/carParticles';
 import { parseParticleIni } from '../formats/particles';
 import { buildCarGlares, lampIntensities, type CarGlares } from '../render/carGlares';
 import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
+import { parseCarDb } from '../formats/carDb';
+import { parseCarGauges } from '../formats/carGauges';
+import { createHud } from './hud';
 
 const STYLE = `
 .nfs5-hud { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px;
@@ -353,4 +356,23 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   const track = params.get('track');
   if (car && (NFS5_CARS as readonly string[]).includes(car)) await load(`car:${car}`, Number(params.get('style') ?? 0));
   else await load(`track:${track && (NFS5_TRACKS as readonly string[]).includes(track) ? track : 'alps'}`);
+
+  // `&hud=<crp>` — перевірка табло (ui/hud.ts): стрілки ходять по колу, мінікарти немає.
+  const hudCar = params.get('hud');
+  if (hudCar) {
+    const raw = await source.read('FEData/Data/nfs5.car');
+    const db = parseCarDb(raw);
+    const i = Math.max(0, db.findIndex((c) => c.crp.toLowerCase() === hudCar.toLowerCase()));
+    const hud = await createHud(source, { gauges: parseCarGauges(raw)[i], units: params.get('mph') ? 'mph' : 'kmh' });
+    document.body.append(hud.element);
+    const t0 = performance.now();
+    const tick = () => {
+      const t = (performance.now() - t0) / 1000;
+      const k = 0.5 - 0.5 * Math.cos(t * 0.6);
+      hud.update({ speed: k * 80, rpm: 800 + k * 6500, gear: 1 + Math.floor(k * 5.99), place: 2, cars: 6, lap: 1, laps: 3, time: t });
+      requestAnimationFrame(tick);
+    };
+    tick();
+    (window as unknown as { nfs5: Record<string, unknown> }).nfs5.hud = hud;
+  }
 }
