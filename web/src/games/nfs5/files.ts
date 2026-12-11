@@ -52,6 +52,9 @@ export const NFS5_LOOK_FILES: string[] = [
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
   // Частинки (дим шин, бризки, іскри) і спільні текстури ефектів (тінь SHAD, сліди SKDP, відблиски HEAD/GLAR).
   'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh',
+  // Табло (ui/hud.ts): шкали, стрілки, підкладка, шрифти.
+  ...['tach', 'speedK', 'speedM', 'needle', 'needle2', 'circletach'].map((f) => `DashHud/${f}.fsh`),
+  ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
 ];
 
 /** Траси з точкою старту (`Track/<траса>_fstart.scn`, `_bstart.scn`); кола Монако й skidpad — без них. */

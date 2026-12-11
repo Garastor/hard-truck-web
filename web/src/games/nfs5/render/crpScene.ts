@@ -402,6 +402,43 @@ export interface CarScene {
   triangles: number;
   /** Статті, що потрапили в модель (для налагодження). */
   shown: string[];
+  /**
+   * Рухомі деталі салону (вид з кабіни): кермо (суглоб 5) і стрілки приладів (суглоби 11, 12) — вузли з власною
+   * точкою обертання (`tr` статті). Повернути — `setCockpit(car, { steer, needles })`, кути в радіанах навколо осі
+   * статті (кермо — колонка, стрілка — нормаль шкали). Яка стрілка що показує й кути шкал — re/notes/nfs5/look.md.
+   */
+  joints: CarJoint[];
+  /**
+   * Водій (тіло, руки, ноги, кисті, `LODDriver*`): для виду з кабіни сховати — на скріншотах оригіналу з кабіни
+   * водія не видно (гіпотеза щодо механізму: камера 0/1 не малює статей водія).
+   */
+  driver: THREE.Object3D[];
+}
+
+export interface CarJoint {
+  /** Номер суглоба з `Base` (+0x4B): 5 — кермо, 11/12 — стрілки. */
+  joint: number;
+  name: string;
+  node: THREE.Object3D;
+  /** Матриця без повороту. */
+  base: THREE.Matrix4;
+}
+
+/** Суглоби салону, які порт показує рухомими. */
+const COCKPIT_JOINTS = new Set([5, 11, 12]);
+const DRIVER = /^(DriverBody|LODDriver|LeftArm|RightArm|Legs|LeftHand|RightHand)/;
+const FLIP_Z = new THREE.Matrix4().makeScale(1, 1, -1);
+const jointRot = new THREE.Matrix4();
+
+/** Повернути суглоби салону: кермо й стрілки (за номером суглоба), кути — радіани. */
+export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Partial<Record<11 | 12, number>> }): void {
+  for (const j of car.joints) {
+    const a = j.joint === 5 ? angles.steer : angles.needles?.[j.joint as 11 | 12];
+    if (a === undefined) continue;
+    // Поворот навколо локальної осі z гри; дзеркалення z порту міняє знак кута.
+    j.node.matrix.multiplyMatrices(j.base, jointRot.makeRotationZ(-a));
+    j.node.matrixWorldNeedsUpdate = true;
+  }
 }
 
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
@@ -437,6 +474,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   };
   let triangles = 0;
   const shown: string[] = [];
+  const joints: CarJoint[] = [];
+  const dv = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
   for (const a of crp.articles) {
     if (!inStyle(a, style)) continue;
     const lods = a.parts.filter((p) => p.tag === 'pr').map(meshLod);
@@ -451,13 +490,24 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
     const node = new THREE.Group();
     node.name = a.name;
+    const basePart = a.parts.find((p) => p.tag === 'Base');
+    const joint = basePart && basePart.length > 0x4b ? dv.getUint8(basePart.offset + 0x4b) : 0;
+    // Рухомі деталі салону: геометрія в осях статті, матриця — на вузлі (F·M·F, F — дзеркалення z).
+    const movable = matrix && COCKPIT_JOINTS.has(joint);
+    if (movable) {
+      const base = FLIP_Z.clone().multiply(matrix).multiply(FLIP_Z);
+      node.matrixAutoUpdate = false;
+      node.matrix.copy(base);
+      joints.push({ joint, name: a.name.trim(), node, base });
+    }
     for (const [mi, list] of byMat) {
-      const mesh = new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name)));
+      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name)));
       node.add(mesh);
       triangles += list.reduce((s, m) => s + m.positions.length / 9, 0);
     }
     group.add(node);
     shown.push(a.name);
   }
-  return { group, light, triangles, shown };
+  const driver = group.children.filter((o) => DRIVER.test(o.name.trim()));
+  return { group, light, triangles, shown, joints, driver };
 }
