@@ -72,7 +72,13 @@ const NFS5_START_TRACKS = NFS5_TRACKS.filter((t) => !/^monaco|^skidpad/.test(t))
  * Файли їзди (фізика `.sim`, межі трас, траєкторії суперників, звуки…) — список сесії «Їзда» (гілка nfs5-drive).
  * Ключі — дві останні частини шляху (gameStore.matchRequired): `.sim` читаються як `Simulation/CarData/<sim>.sim`.
  */
+/** Сцени випробувань Factory Driver (`Track/<траса>_st<код>.scn`, код — `nfs5.fac` 0x24; race/mission.ts). */
+export const NFS5_MISSION_SCENES = [
+  'alps_st22', 'alps_st35', 'autobahn_st112', 'autobahn_st14', 'canyon_st111', 'canyon_st12', 'canyon_st19', 'canyon_st210', 'castle_st21', 'castle_st28', 'coastal_st16', 'farmland_st15', 'foothills_st25', 'foothills_st27', 'foothills_st36', 'forest_st33', 'industrial_st18', 'industrial_st23', 'industrial_st32', 'skidpad_st1', 'skidpad_st11', 'skidpad_st110', 'skidpad_st13', 'skidpad_st17', 'skidpad_st24', 'skidpad_st26', 'skidpad_st29', 'skidpad_st31', 'skidpad_st34', 'skidpad_st37',
+];
+
 export const NFS5_DRIVE_FILES: string[] = [
+  ...NFS5_MISSION_SCENES.map((s) => `Track/${s}.scn`),
   ...NFS5_TRACKS.map((t) => `Track/${t}.edg`),
   ...NFS5_START_TRACKS.flatMap((t) => [`Track/${t}_fstart.scn`, `Track/${t}_bstart.scn`]),
   ...NFS5_SIMS.map((s) => `CarData/${s}.sim`),

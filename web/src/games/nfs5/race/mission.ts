@@ -1,0 +1,243 @@
+/**
+ * Випробування Factory Driver у їзді (`FEData/Data/nfs5.fac` + `Track/<траса>_st<код>.scn`). Власна реалізація за
+ * даними й текстами брифінгів (festrings 3001…3505); правила оригіналу в коді гри не розбирались — ГІПОТЕЗИ:
+ *
+ * Сцена завдання (`_st<код>.scn`):
+ * - `TRIGGER_ELEMENT`: перше число — вид (2 — старт, 0 — ворота, 1 — кінець); восьме — номер воріт по порядку;
+ *   наступний рядок — 2 точки лінії воріт поперек шляху (система гри). У старту останній рядок `… 2 dx dy dz` —
+ *   напрям старту.
+ * - `GEOM_ELEMENT`: конуси `CONE` (збиті — штраф), стрілки `ARW1…4` (показ), `ENDW` (стіни кінця).
+ *
+ * Види (за записом `nfs5.fac`, `missionMode`):
+ * - `race` — є суперники (0xD0) чи немає сцени (код 0): звичайна гонка (кола з 0x22), перемога — 1-е місце й час у
+ *   межах ліміту;
+ * - `course` — ворота по черзі від старту до кінця за ліміт часу; збитий конус — +2 с (текст 3001: «кожен збитий додає
+ *   час», скільки — невідомо); розвороти (коди 13 і 110, тексти 3045/3150) — 1 і 2 оберти на 360° до кінця;
+ *   доставка (прапорець 0x26 = 1 без суперників, тексти 3090…: «не подряпати») — пошкодження ввімкнено, зона ≥ 25 —
+ *   провал, на дорозі трафік з міліцією.
+ */
+import { FAC_RECORD, parseFac } from '../formats/fac';
+import type { ScnElement } from '../formats/trackData';
+
+/** Завдання для їзди: поля запису `nfs5.fac` (formats/fac.ts) + прапорці 0x26. */
+export interface MissionDef {
+  /** Номер запису в `nfs5.fac` (0…33). */
+  index: number;
+  name: string;
+  /** Код сцени `<траса>_st<код>.scn` (0 — без сцени). */
+  code: number;
+  kind: number;
+  /** Ліміт часу, с (0 — без ліміту). */
+  timeLimit: number;
+  laps: number;
+  /** Машини суперників (`nfs5.car`). */
+  rivals: number[];
+  /** Машина завдання (`nfs5.car`). */
+  car: number;
+  /** Номер траси (`nfs5.trk`). */
+  track: number;
+  /** u16 0x26 (1 — доставка чи дорожній заїзд, ГІПОТЕЗА). */
+  flags: number;
+}
+
+/** Завдання з `nfs5.fac` за номером запису. */
+export function missionDef(fac: Uint8Array, index: number): MissionDef | null {
+  const m = parseFac(fac)[index];
+  if (!m) return null;
+  const flags = new DataView(fac.buffer, fac.byteOffset, fac.byteLength).getUint16(index * FAC_RECORD + 0x26, true);
+  return {
+    index, name: m.name, code: m.code, kind: m.kind, timeLimit: m.timeLimit, laps: m.laps,
+    rivals: m.rivals.map((r) => r.car), car: m.car, track: m.track, flags,
+  };
+}
+
+export interface MissionGate {
+  /** Кінці лінії воріт, система порту (x, z). */
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  order: number;
+  end: boolean;
+}
+
+export interface MissionCone {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface MissionCourse {
+  start: { x: number; y: number; z: number; dx: number; dz: number } | null;
+  /** Ворота по черзі; останні — кінець. */
+  gates: MissionGate[];
+  cones: MissionCone[];
+}
+
+/** Ворота, старт і конуси зі сцени завдання (координати порту: z = −z гри). */
+export function missionCourse(elements: ScnElement[]): MissionCourse {
+  const gates: MissionGate[] = [];
+  const cones: MissionCone[] = [];
+  let start: MissionCourse['start'] = null;
+  for (const e of elements) {
+    if (e.kind === 'GEOM') {
+      const v = (e.lines[0]?.[1] ?? 0) >>> 0;
+      if (v === CONE_CODE) cones.push({ x: e.pos.x, y: e.pos.y, z: -e.pos.z });
+      continue;
+    }
+    if (e.kind !== 'TRIGGER') continue;
+    const head = e.lines[0] ?? [];
+    const line = e.lines.find((l) => l.length === 6);
+    const type = head[0];
+    if (type === 2) {
+      const tail = e.lines[e.lines.length - 1] ?? [];
+      let dx = tail.length >= 8 ? tail[5] : 0;
+      let dz = tail.length >= 8 ? -tail[7] : 0;
+      const l = Math.hypot(dx, dz);
+      if (l > 1e-3) {
+        dx /= l;
+        dz /= l;
+      }
+      start = { x: e.pos.x, y: e.pos.y, z: -e.pos.z, dx: l > 1e-3 ? dx : 0, dz: l > 1e-3 ? dz : 0 };
+      continue;
+    }
+    if (!line) continue;
+    gates.push({ ax: line[0], az: -line[2], bx: line[3], bz: -line[5], order: head[7] ?? 0, end: type === 1 });
+  }
+  gates.sort((a, b) => Number(a.end) - Number(b.end) || a.order - b.order);
+  // Старт без напряму — до перших воріт.
+  if (start && !start.dx && !start.dz && gates[0]) {
+    const gx = (gates[0].ax + gates[0].bx) / 2 - start.x, gz = (gates[0].az + gates[0].bz) / 2 - start.z;
+    const l = Math.hypot(gx, gz) || 1;
+    start.dx = gx / l;
+    start.dz = gz / l;
+  }
+  return { start, gates, cones };
+}
+
+/** Код кону `CONE` у сцені — u32 з молодшим байтом першим ('C','O','N','E'). */
+export const CONE_CODE = 0x454e4f43;
+
+export type MissionMode = 'race' | 'course';
+
+/** Розвороти на 360° за кодом завдання (тексти 3045 «один розворот», 3150 «кілька»; ГІПОТЕЗА — 2). */
+const SPINS: Record<number, number> = { 13: 1, 110: 2 };
+/** Штраф за збитий конус, с (ГІПОТЕЗА). */
+export const CONE_PENALTY = 2;
+/** Доставка: провал, коли якась зона пошкодження досягла (ГІПОТЕЗА). */
+export const DELIVERY_DAMAGE = 25;
+
+export function missionMode(m: MissionDef): MissionMode {
+  return m.rivals.length > 0 || m.code === 0 ? 'race' : 'course';
+}
+
+export function isDelivery(m: MissionDef): boolean {
+  return missionMode(m) === 'course' && (m.flags & 1) === 1;
+}
+
+export function spinsNeeded(m: MissionDef): number {
+  return SPINS[m.code] ?? 0;
+}
+
+/** Перетин відрізків p0→p1 і a→b у площині XZ. */
+function crosses(p0x: number, p0z: number, p1x: number, p1z: number, g: MissionGate): boolean {
+  const d = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number) => (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  const d1 = d(g.ax, g.az, g.bx, g.bz, p0x, p0z);
+  const d2 = d(g.ax, g.az, g.bx, g.bz, p1x, p1z);
+  const d3 = d(p0x, p0z, p1x, p1z, g.ax, g.az);
+  const d4 = d(p0x, p0z, p1x, p1z, g.bx, g.bz);
+  // Точка рівно на лінії — на «додатному» боці (інакше крок, що закінчився на лінії, і наступний її не перетнуть).
+  return d1 > 0 !== d2 > 0 && d3 > 0 !== d4 > 0;
+}
+
+export type MissionEvent = 'gate' | 'cone' | 'spin' | 'done' | 'timeout' | 'damaged';
+
+/** Хід випробування «course»: ворота по черзі, конуси, розвороти, ліміт часу. */
+export class MissionRun {
+  time = 0;
+  next = 0;
+  penalties = 0;
+  spins = 0;
+  finished = false;
+  failed = false;
+  readonly knocked: boolean[];
+  private beta: number | null = null;
+  private turn = 0;
+  private px = NaN;
+  private pz = NaN;
+
+  constructor(
+    readonly course: MissionCourse,
+    readonly timeLimit: number,
+    readonly spinsRequired = 0,
+    readonly delivery = false,
+  ) {
+    this.knocked = course.cones.map(() => false);
+  }
+
+  /** Час із штрафами, с. */
+  get total(): number {
+    return this.time + this.penalties * CONE_PENALTY;
+  }
+
+  /**
+   * Крок dt для машини: позиція, курс (рад, уперед = (sin, cos)), швидкість (x, z), габарити (ширина, довжина),
+   * найбільша зона пошкодження. Повертає події кроку.
+   */
+  step(dt: number, x: number, z: number, yaw: number, vx: number, vz: number, width: number, length: number, damage = 0): MissionEvent[] {
+    const ev: MissionEvent[] = [];
+    if (this.finished || this.failed) return ev;
+    this.time += dt;
+    // Конуси: точка в прямокутнику кузова (+0,3 м).
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    this.course.cones.forEach((c, i) => {
+      if (this.knocked[i]) return;
+      const dx = c.x - x, dz = c.z - z;
+      if (Math.abs(dx * fx + dz * fz) < length / 2 + 0.3 && Math.abs(dx * fz - dz * fx) < width / 2 + 0.3) {
+        this.knocked[i] = true;
+        this.penalties++;
+        ev.push('cone');
+      }
+    });
+    // Розвороти: кут між кузовом і рухом, накопичений без стрибків через ±π.
+    const v = Math.hypot(vx, vz);
+    if (v > 2) {
+      const b = yaw - Math.atan2(vx, vz);
+      if (this.beta !== null) {
+        let d = b - this.beta;
+        d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
+        this.turn += d;
+        const s = Math.floor(Math.abs(this.turn) / (2 * Math.PI));
+        if (s > this.spins) {
+          this.spins = s;
+          ev.push('spin');
+        }
+      }
+      this.beta = b;
+    }
+    // Ворота по черзі; кінець — лише коли пройдено всі попередні (і розвороти).
+    const g = this.course.gates[this.next];
+    if (g && Number.isFinite(this.px) && crosses(this.px, this.pz, x, z, g)) {
+      if (!g.end) {
+        this.next++;
+        ev.push('gate');
+      } else if (this.spins >= this.spinsRequired) {
+        this.next++;
+        this.finished = true;
+        this.failed = this.total > this.timeLimit;
+        ev.push('done');
+      }
+    }
+    this.px = x;
+    this.pz = z;
+    if (!this.finished && this.timeLimit > 0 && this.total > this.timeLimit) {
+      this.failed = true;
+      ev.push('timeout');
+    }
+    if (!this.finished && !this.failed && this.delivery && damage >= DELIVERY_DAMAGE) {
+      this.failed = true;
+      ev.push('damaged');
+    }
+    return ev;
+  }
+}

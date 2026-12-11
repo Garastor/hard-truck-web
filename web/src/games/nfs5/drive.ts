@@ -22,7 +22,10 @@ import { parseFsh, type Fsh } from './formats/fsh';
 import { parseTpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
-import { buildCar, buildTrack, sceneObjects } from './render/crpScene';
+import { articleTypeCode, buildCar, buildTrack, sceneObjects, setCockpit } from './render/crpScene';
+import { createHud, type Hud } from './ui/hud';
+import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
+import { currentPlayerName } from './fe/profiles';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
@@ -32,6 +35,7 @@ import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { parseParticleIni } from './formats/particles';
 import { Traffic } from './race/traffic';
 import { Damage } from './physics/damage';
+import { MissionRun, isDelivery, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
 import { EngineSound } from './audio/engineSound';
@@ -76,9 +80,17 @@ export interface DriveOptions {
   /** Машини суперників по черзі (номери записів `nfs5.car`; i-й суперник — i-й запис, по колу) — кар'єра. */
   opponentCars?: number[];
   damage?: number;
+  /**
+   * Випробування Factory Driver: номер запису `nfs5.fac` (0…33; адреса — `&mission=<номер>`). Решта береться із
+   * запису (код сцени, ліміт часу, кола, суперники); `timeLimit` — заміна ліміту.
+   */
+  mission?: { index: number; timeLimit?: number };
   /** Повернутися до меню. */
   onExit: () => void;
 }
+
+/** Результат для меню (`nfs5.result.v1`): RaceResult + поля випробування Factory Driver. */
+type MissionResult = RaceResult & { penalties?: number; failed?: boolean; mission?: number };
 
 type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit';
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
@@ -133,6 +145,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
   const steer = new THREE.Box3();
   const hood = new THREE.Box3();
   const driver: THREE.Object3D[] = [];
+  const head = new THREE.Box3();
   group.updateMatrixWorld(true);
   for (const node of group.children) {
     const box = new THREE.Box3().setFromObject(node);
@@ -146,6 +159,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
     if (node.name === 'Steer') steer.union(box);
     if (node.name === 'HoodOut') hood.union(box);
     if (/^(DriverBody|LODDriver)/.test(node.name)) driver.push(node);
+    if (/^DriverBody/.test(node.name)) head.union(box);
   }
   if (body.isEmpty()) body.setFromObject(group);
   const size = body.getSize(new THREE.Vector3());
@@ -173,15 +187,17 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
     node.userData.left = c.x > 0;
     wheelNodes.push(node);
   }
-  // Камери (ГІПОТЕЗИ, підібрано на око): з капота — над задньою кромкою капота; з кабіни — за кермом, очі на
-  // 12 см вище обода й 42 см позаду.
+  // Камери (ГІПОТЕЗИ, підібрано на око): з капота — над задньою кромкою капота; з кабіни — у точці голови водія:
+  // над віссю керма (x), 8 см нижче верху `DriverBody`, 20 см попереду його задньої межі; без водія — за кермом.
   const views: CarViews = {
     hood: hood.isEmpty()
       ? new THREE.Vector3(0, body.max.y - 0.1, ctr.z + size.z * 0.15)
       : new THREE.Vector3(0, hood.max.y + 0.12, hood.min.z + 0.1),
     eye: steer.isEmpty()
       ? new THREE.Vector3(size.x * 0.18, body.max.y - 0.18, ctr.z)
-      : new THREE.Vector3((steer.min.x + steer.max.x) / 2, steer.max.y + 0.12, (steer.min.z + steer.max.z) / 2 - 0.42),
+      : head.isEmpty()
+        ? new THREE.Vector3((steer.min.x + steer.max.x) / 2, steer.max.y + 0.12, (steer.min.z + steer.max.z) / 2 - 0.42)
+        : new THREE.Vector3((steer.min.x + steer.max.x) / 2, head.max.y - 0.08, head.min.z + 0.2),
     driver,
   };
   return { geo: { wheels, wheelRadius: radius, size: [size.x, size.y, size.z] }, wheelNodes, views };
@@ -206,8 +222,30 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     source.read(`Track/${t}.env`).catch(() => null),
   ]);
   const crp = parseCrp(crpRaw);
+  // Випробування Factory Driver (race/mission.ts): запис nfs5.fac і сцена `<траса>_st<код>.scn`.
+  const missionIndex = opts.mission?.index ?? (params.has('mission') ? Number(params.get('mission')) : NaN);
+  let mission: MissionDef | null = null;
+  let course: MissionCourse | null = null;
+  let missionObjects: ReturnType<typeof sceneObjects> = [];
+  if (Number.isInteger(missionIndex) && missionIndex >= 0) {
+    mission = await source.read('FEData/Data/nfs5.fac').then((d) => missionDef(d, missionIndex)).catch(() => null);
+    if (mission && opts.mission?.timeLimit) mission.timeLimit = opts.mission.timeLimit;
+    if (mission && mission.code && missionMode(mission) === 'course') {
+      const scn = await tryText(`Track/${t}_st${mission.code}.scn`);
+      if (scn) {
+        const els = parseScn(scn);
+        course = missionCourse(els);
+        // Конуси — окремими моделями (їх збивають), решта (стрілки, стіни кінця) — у сцену траси.
+        missionObjects = sceneObjects(els).filter((o) => o.code !== 'CONE');
+      }
+    }
+  }
+  const missionRace = !!mission && missionMode(mission) === 'race';
+  // Суперники: з меню чи (у випробуванні-перегонах) із запису nfs5.fac.
+  const oppWanted = missionRace && mission!.rivals.length ? mission!.rivals.length : opts.opponents;
   // Об'єкти сцени старту (клітчаста смуга фінішу, конуси) — з того самого `_fstart`/`_bstart.scn`.
-  const trackScene = buildTrack(crp, parseFsh(fshRaw), startText ? sceneObjects(parseScn(startText)) : []);
+  const trackFsh = parseFsh(fshRaw);
+  const trackScene = buildTrack(crp, trackFsh, [...(startText && !course ? sceneObjects(parseScn(startText)) : []), ...missionObjects]);
   // Небо й туман траси (render/sky.ts); `&sky=0` — без них.
   let atmosphere: TrackAtmosphere | null = null;
   let skyBin: SkyBin | null = null;
@@ -255,14 +293,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   ctx.setStatus(`Завантаження машини ${opts.car}…`);
   // Запис машини в базі меню: файл фізики й звуку (без бази — `default.sim`).
-  const db = await source.read('FEData/Data/nfs5.car').then(parseCarDb).catch(() => []);
+  const dbRaw = await source.read('FEData/Data/nfs5.car').catch(() => null);
+  const db = dbRaw ? parseCarDb(dbRaw) : [];
   const record = pickCar(db, opts.car, opts.style, opts.carId);
+  // Прилади машини (табло й стрілки салону) — запис з тим самим номером, що в parseCarDb.
+  const gauges = dbRaw && record ? parseCarGauges(dbRaw)[db.indexOf(record)] ?? null : null;
   const [carRaw, tpgRaw, simRaw, clrRaw, aisRaw, ...sharedRaw] = await Promise.all([
     source.read(`CarModel/${opts.car}.crp`),
     source.read(`CarModel/${opts.car}.tpg`),
     source.read(simPath(record?.sim)),
     source.read(`CarModel/${opts.car}.clr`).catch(() => null),
-    opts.opponents > 0 ? source.read(aisPath(opts.car, record?.sim, record?.family)).catch(() => null) : null,
+    oppWanted > 0 ? source.read(aisPath(opts.car, record?.sim, record?.family)).catch(() => null) : null,
     ...NFS5_CAR_SHARED.map((f) => source.read(`CarModel/${f}`)),
   ]);
   const shared = new Map<string, Fsh>(NFS5_CAR_SHARED.map((f, i) => [f.toLowerCase(), parseFsh(sharedRaw[i])]));
@@ -316,14 +357,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const playerFx = makeFx(carCrp, carScene.group, 1);
 
   // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
-  const damageOn = (opts.damage ?? (params.has('damage') ? Number(params.get('damage')) : 0)) > 0;
+  const delivery = !!mission && isDelivery(mission);
+  const damageOn = delivery || (opts.damage ?? (params.has('damage') ? Number(params.get('damage')) : 0)) > 0;
   if (damageOn) car.damage = new Damage(sim.engineLayout);
 
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
   interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx }
   const opponents: Opponent[] = [];
-  const race = opts.opponents > 0 && path.pts.length > 1 ? new Race(path, { laps: opts.laps ?? 2, start: route.start ?? 0 }) : null;
+  const race = (oppWanted > 0 || missionRace) && path.pts.length > 1
+    ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0 })
+    : null;
   const playerAi = aisRaw ? parseAis(aisRaw) : null;
   const difficulty = opts.difficulty ?? 1;
   // Модель суперника: та сама, що в гравця (інші кольори), чи інший запис nfs5.car — свої .crp/.tpg/.clr/.sim/.ais.
@@ -362,8 +406,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Машини суперників (номери записів nfs5.car): список `opponentCars` (i-й суперник — i-й запис, по колу), одна
   // `opponentCarId`, для налагодження — `&opponentCars=1,2` / `&opponentCarId=` в адресі; без них — як у гравця.
   const urlList = (params.get('opponentCars') ?? params.get('opponentCarId') ?? '').split(',').filter(Boolean).map(Number);
-  const oppIds = opts.opponentCars?.length ? opts.opponentCars : opts.opponentCarId !== undefined ? [opts.opponentCarId] : urlList;
-  const oppCount = race ? Math.min(7, opts.opponents) : 0;
+  const oppIds = missionRace && mission!.rivals.length ? mission!.rivals
+    : opts.opponentCars?.length ? opts.opponentCars : opts.opponentCarId !== undefined ? [opts.opponentCarId] : urlList;
+  const oppCount = race ? Math.min(7, oppWanted) : 0;
   const oppModels = await Promise.all(
     Array.from({ length: oppCount }, (_, i) => (oppIds.length ? loadModel(oppIds[i % oppIds.length]) : Promise.resolve(sameModel))),
   );
@@ -388,13 +433,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
-  const trafficOn = (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
+  // Доставка Factory Driver — завжди з трафіком і міліцією (текст 3090: «міліція не зупиняє, але заважає»).
+  const trafficOn = delivery || (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
   let traffic: Traffic | null = null;
   const trafficViews: { root: THREE.Group; light: CarLight }[] = [];
   if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
     const yy = Number(/^'(\d\d)/.exec(record?.name ?? '')?.[1] ?? 99);
     const year = yy < 30 ? 2000 + yy : 1900 + yy;
     const names = year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
+    // Міліція — машина епохи (ГІПОТЕЗА): до 1975 — 356, до 1995 — 930, далі — 993.
+    // Перша модель — міліція: їй дістаються машини 0 і 11 із 12.
+    if (delivery) names.unshift(year < 1975 ? 'cop356' : year < 1995 ? 'cop930' : 'cop993');
     const models = (
       await Promise.all(
         names.map(async (m) => {
@@ -412,7 +461,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       )
     ).filter((m): m is NonNullable<typeof m> => !!m);
     if (models.length) {
-      const count = 10;
+      const count = delivery ? 12 : 10;
       const sizes: { halfLen: number; halfWid: number }[] = [];
       const scenes = models.map((m) => {
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null });
@@ -480,6 +529,26 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     placeAt(v3(start.start.pos).addScaledVector(dir, -6), dir);
   } else if (slices.length) placeOnSlice(0);
   else placeAt(new THREE.Vector3(), new THREE.Vector3(0, 0, 1));
+  // Випробування: старт зі сцени завдання.
+  if (course?.start) placeAt(new THREE.Vector3(course.start.x, course.start.y, course.start.z), new THREE.Vector3(course.start.dx, 0, course.start.dz));
+  const missionRun = course && mission ? new MissionRun(course, mission.timeLimit, spinsNeeded(mission), delivery) : null;
+  // Конуси завдання: модель шаблону CONE (окрема збірка траси лише з ним) — по копії на конус.
+  const coneViews: { root: THREE.Group; vy: number; vx: number; vz: number; spin: number; flying: boolean }[] = [];
+  if (course?.cones.length) {
+    const tpl = crp.articles.filter((a) => articleTypeCode(crp, a) === 'CONE');
+    const one = tpl.length
+      ? buildTrack({ ...crp, articles: tpl }, trackFsh, [{ code: 'CONE', scale: [1, 1, 1], pos: { x: 0, y: 0, z: 0 }, rows: [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }] }]).group
+      : null;
+    for (const c of course.cones) {
+      const root = new THREE.Group();
+      if (one) root.add(one.clone());
+      else root.add(new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.6, 8).translate(0, 0.3, 0), new THREE.MeshBasicMaterial({ color: 0xff6600 })));
+      const h = ground.height(c.x, c.z, c.y + 5, { y: 0, nx: 0, ny: 1, nz: 0, material: 0 });
+      root.position.set(c.x, h ? h.y : c.y, c.z);
+      scene.add(root);
+      coneViews.push({ root, vy: 0, vx: 0, vz: 0, spin: 0, flying: false });
+    }
+  }
 
   // Керування, HUD.
   // Опції керування з меню (`nfs5.fe.v1`, fe/index.ts): педалі, кермо нахилом, чутливість, розмір кнопок, камера.
@@ -502,6 +571,18 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   dbg.className = 'nfs5-dbg';
   dbg.hidden = !params.has('debug');
   document.body.append(style, hud, raceHud, msg, results, dbg);
+  // Табло «Вигляду» (ui/hud.ts, DashHud): шкали, передача, місце, коло, час, мінікарта. Не вдалося — HTML-табло.
+  let lookHud: Hud | null = null;
+  if (gauges) {
+    try {
+      lookHud = await createHud(source, { gauges, units: 'kmh', slices: trackSlices(crp) });
+      (ctx.overlay ?? document.body).append(lookHud.element);
+      hud.hidden = true;
+      raceHud.hidden = true;
+    } catch (e) {
+      console.warn('NFS5: табло DashHud не завантажилось', e);
+    }
+  }
 
   let camMode: CameraMode = CAMERAS[fe.camera ?? 0] ?? 'chase';
   let paused = false;
@@ -523,13 +604,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camInit = false;
   };
   const exit = () => {
-    if (race && !resultWritten) writeResult(false);
+    if ((race || missionRun) && !resultWritten) writeResult(false);
     renderer.setAnimationLoop(null);
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     stopSound();
     input.dispose();
     hud.remove();
+    lookHud?.dispose();
+    lookHud?.element.remove();
     raceHud.remove();
     msg.remove();
     results.remove();
@@ -568,10 +651,24 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
    */
   let resultWritten = false;
   const writeResult = (finished: boolean) => {
+    if (missionRun) {
+      // Випробування без суперників: час зі штрафами, кількість збитих конусів, провал.
+      const res: MissionResult = {
+        ts: Date.now(), track: t, reverse: opts.reverse, finished: finished && missionRun.finished, place: 1,
+        time: missionRun.total, penalties: missionRun.penalties, failed: !finished || missionRun.failed, mission: mission!.index,
+      };
+      try {
+        localStorage.setItem(RESULT_KEY, JSON.stringify(res));
+      } catch {
+        /* приватний режим */
+      }
+      resultWritten = true;
+      return;
+    }
     if (!race) return;
     const st = race.standings();
     const me = race.racers.find((r) => r.player)!;
-    const res: RaceResult = {
+    const res: MissionResult = {
       ts: Date.now(),
       track: t,
       reverse: opts.reverse,
@@ -580,6 +677,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       time: finished && me.finish !== null ? me.finish : undefined,
       order: st.map((r) => (r.player ? 0 : race.racers.filter((x) => !x.player).indexOf(r) + 1)),
     };
+    if (mission) {
+      // Перегони Factory Driver: перемога — 1-е місце (з суперниками) і час у межах ліміту.
+      res.mission = mission.index;
+      res.failed = !finished || (mission.rivals.length > 0 && res.place !== 1) || (mission.timeLimit > 0 && (res.time ?? Infinity) > mission.timeLimit);
+    }
     try {
       localStorage.setItem(RESULT_KEY, JSON.stringify(res));
     } catch {
@@ -608,7 +710,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         recorded = true;
         // Рекорд траси (fe/records.ts) — лише якщо гравець їхав сам, без автопілота.
         writeResult(true);
-        if (!usedAutopilot) addRecord(t, opts.reverse, { player: 'гравець', car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
+        if (!usedAutopilot) addRecord(t, opts.reverse, { player: currentPlayerName(), car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
       }
       for (const r of race.racers) {
         // Вилетіла чи застрягла (стоїть 5 с після старту; гравець — лише на автопілоті) — назад на маршрут.
@@ -636,6 +738,58 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     car.step(ground, walls);
     simTime += STEP;
     if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
+    if (missionRun) stepMission();
+  };
+  /** Крок випробування: ворота, конуси, розвороти, ліміт часу; результат — на кінці чи провалі. */
+  let missionMsg = '';
+  let missionMsgTime = 0;
+  const say = (text: string) => {
+    missionMsg = text;
+    missionMsgTime = 2.5;
+  };
+  const stepMission = () => {
+    const r = missionRun!;
+    if (r.finished || r.failed) return;
+    const zones = car.damage ? Math.max(...car.damage.zones) : 0;
+    const ev = r.step(STEP, car.pos[0], car.pos[2], car.yaw, car.vel[0], car.vel[2], car.p.geo.size[0], car.p.geo.size[2], zones);
+    if (ev.includes('cone')) {
+      r.knocked.forEach((k, i) => {
+        const v = coneViews[i];
+        if (k && v && !v.flying && v.vy === 0 && v.spin === 0) {
+          // Збитий конус відлітає з машиною (ГІПОТЕЗА: просте падіння).
+          v.flying = true;
+          v.vx = car.vel[0] * 1.1;
+          v.vz = car.vel[2] * 1.1;
+          v.vy = 2 + Math.abs(car.forwardSpeed) * 0.15;
+          v.spin = 4 + Math.random() * 6;
+        }
+      });
+      say(`Конус! +${r.penalties * 2} с`);
+    }
+    if (ev.includes('gate')) say(`Ворота ${r.next}/${r.course.gates.length - 1}`);
+    if (ev.includes('spin')) say(`Розворот ${r.spins}${r.spinsRequired ? `/${r.spinsRequired}` : ''}`);
+    if (ev.includes('done')) say(r.failed ? `Не встигли: ${fmt(r.total)}` : `Пройдено: ${fmt(r.total)}`);
+    if (ev.includes('timeout')) say('Час вийшов');
+    if (ev.includes('damaged')) say('Машину пошкоджено');
+    if (r.finished || r.failed) writeResult(true);
+  };
+  const updateCones = (dt: number) => {
+    for (const v of coneViews) {
+      if (!v.flying) continue;
+      v.root.position.x += v.vx * dt;
+      v.root.position.z += v.vz * dt;
+      v.root.position.y += v.vy * dt;
+      v.vy -= 9.8 * dt;
+      v.vx *= 1 - Math.min(1, dt * 1.5);
+      v.vz *= 1 - Math.min(1, dt * 1.5);
+      v.root.rotation.x += v.spin * dt;
+      const h = ground.height(v.root.position.x, v.root.position.z, v.root.position.y + 2, { y: 0, nx: 0, ny: 1, nz: 0, material: 0 });
+      if (h && v.root.position.y < h.y && v.vy < 0) {
+        v.root.position.y = h.y + 0.12;
+        v.root.rotation.x = Math.PI / 2;
+        v.flying = false;
+      }
+    }
   };
 
   const q = new THREE.Quaternion();
@@ -713,17 +867,57 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camera.fov = camMode === 'hood' ? 70 : 75;
       camInit = false;
     }
-    for (const n of views.driver) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
-    camera.near = camMode === 'cockpit' ? 0.05 : 0.2;
+    for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
+    camera.near = camMode === 'cockpit' ? 0.02 : 0.2;
+    // Кермо й стрілки салону (суглоби 5, 11, 12). Кермо — від положення керма гри (±127 од.): повний поворот —
+    // ±135° (ГІПОТЕЗА; додатний — ліворуч, як і steerUnits).
+    setCockpit(carScene, {
+      steer: (car.steerUnits / 127) * 2.36,
+      needles: gauges ? cockpitNeedles(gauges, car.displayRpm, Math.abs(car.forwardSpeed)) : undefined,
+    });
     camera.updateProjectionMatrix();
   };
 
   const updateHud = () => {
+    if (lookHud) {
+      const me = race?.racers.find((x) => x.player);
+      const st = race?.standings();
+      lookHud.update({
+        speed: Math.abs(car.forwardSpeed),
+        rpm: car.displayRpm,
+        gear: car.gear,
+        place: me && st ? st.indexOf(me) + 1 : undefined,
+        cars: st?.length,
+        lap: race && me && race.path.loop ? race.lapOf(me) : undefined,
+        laps: race && race.path.loop ? race.laps : undefined,
+        time: missionRun ? missionRun.total : race && me ? me.finish ?? race.raceTime : simTime,
+        player: { x: car.pos[0], z: car.pos[2], heading: car.yaw },
+        others: opponents.map((o) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw })),
+      });
+    }
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
     const gear = car.gear < 0 ? 'R' : car.gear === 0 ? 'N' : String(car.gear);
     hud.innerHTML = `<div class="spd">${kmh}</div><div>км/год · ${gear}${car.automatic ? '' : ' (ручна)'}</div>` +
       `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}${car.damage ? ` · пошкодження ${Math.round(car.damage.total)}%` : ''}</div>`;
     if (race) updateRaceHud(race);
+    if (lookHud) raceHud.hidden = true;
+    if (missionRun) {
+      // Табло випробування: ворота, збиті конуси, розвороти, час зі штрафами й ліміт.
+      const r = missionRun;
+      const left = r.timeLimit > 0 ? ` · ліміт ${fmt(r.timeLimit)}` : '';
+      msg.textContent = missionMsgTime > 0 ? missionMsg : '';
+      raceHud.hidden = false;
+      // Нижче за час табла DashHud (угорі праворуч).
+      if (lookHud) raceHud.style.top = 'calc(100px + env(safe-area-inset-top))';
+      const end = r.course.gates[r.course.gates.length - 1];
+      const toEnd = end ? Math.hypot((end.ax + end.bx) / 2 - car.pos[0], (end.az + end.bz) / 2 - car.pos[2]) : 0;
+      raceHud.innerHTML = (r.course.gates.length > 1
+        ? `<div>ворота ${Math.min(r.next, r.course.gates.length - 1)}/${r.course.gates.length - 1}</div>`
+        : `<div>до мети ${Math.round(toEnd)} м</div>`) +
+        (r.delivery && car.damage ? `<div>пошкодження ${Math.round(Math.max(...car.damage.zones))}/${25}</div>` : '') +
+        (r.penalties ? `<div>конусів ${r.penalties}</div>` : '') +
+        (r.spinsRequired ? `<div>розвороти ${r.spins}/${r.spinsRequired}</div>` : '') + `<div>${fmt(r.total)}${left}</div>`;
+    }
     if (!dbg.hidden) {
       dbg.textContent =
         `pos ${car.pos.map((x) => x.toFixed(1)).join(' ')}\n` +
@@ -887,6 +1081,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateHud();
     engineSound?.update(car.displayRpm, car.controls.throttle, dt);
     updateAllFx(paused ? 0 : dt);
+    updateCones(paused ? 0 : dt);
+    missionMsgTime = Math.max(0, missionMsgTime - dt);
     draw(dt);
   });
 
@@ -907,6 +1103,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     traffic,
     get damage() {
       return car.damage;
+    },
+    carScene,
+    mission,
+    missionRun,
+    get hud() {
+      return lookHud;
     },
     record,
     get sound() {
