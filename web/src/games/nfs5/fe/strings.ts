@@ -314,6 +314,8 @@ export const OWN = {
   koRound: 'заїзд',
   koLeft: 'суперників',
   koWon: 'нокаут виграно',
+  /** Кінець ери (endofera): напис після заставки (18164 «Congratulations»). */
+  eraCongrats: 'Вітаємо!',
   koOut: 'ти вибув',
   koNew: 'нова серія',
 };

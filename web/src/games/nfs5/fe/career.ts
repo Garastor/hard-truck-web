@@ -80,6 +80,11 @@ export interface CareerState {
   selected: number;
   /** Ринок вживаних машин (fe/usedCars.ts); оновлюється після кожного заїзду. */
   market?: UsedCar[];
+  /**
+   * Щойно закрита ера 0…2 (усі її події пройдено цим заїздом) — меню один раз показує `endofera` (ролик
+   * `er<N+2>pc-av.mad`) і стирає поле. Як в оригіналі (0x503ad0 → 0x4d3420): лише після заїзду, що закрив еру.
+   */
+  eraEnd?: number | null;
 }
 
 /**
@@ -313,6 +318,7 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   s.active = null;
   s.news.push(`Підсумок: ${rank}-е місце${total ? `, приз ${money(total)}` : ''}`);
   const eraBefore = s.era;
+  const eraWasDone = eraEvents(all, eraBefore).every((m) => done(s, m));
   if (rank <= 3) {
     s.completed[e.index] = (s.completed[e.index] ?? 0) + 1;
     if (isBonus(e) && rank === 1) {
@@ -323,6 +329,7 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
       }
     }
   }
+  if (!eraWasDone && eraEvents(all, eraBefore).every((m) => done(s, m))) s.eraEnd = eraBefore;
   if (s.era < ERAS.length - 1 && eraEvents(all, s.era).every((m) => done(s, m))) s.era++;
   if (s.era !== eraBefore) s.news.push('Відкрито нову еру!');
 }
