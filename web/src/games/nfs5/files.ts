@@ -94,6 +94,29 @@ export const NFS5_CAR_LOCALE: string[] = [
 ];
 
 /**
+ * Картинки хроніки Porsche `FEData/Chron/<…>.fsh` (fe/chronicle.ts): `p` — фото, `M` — преса; сімейство, рік, номер.
+ */
+export const NFS5_CHRON: string[] = [
+  'MA601a', 'MA602a', 'MA621a', 'MB001a', 'MB001b', 'MB002a', 'MB003a', 'MB651a', 'MB652a', 'MB721a', 'MB731a',
+  'MB731b', 'MB732b', 'MB751a', 'MB891a', 'MB892a', 'MB901a', 'MB911a', 'MB931a', 'MB941a', 'MB941b', 'MB941c',
+  'MB942a', 'MB942b', 'MB942c', 'MB951a', 'MB951b', 'MB952b', 'MB961a', 'MC001a', 'MC002a', 'MC871a', 'MC951a',
+  'MD761a', 'MD762a', 'MD811a', 'MD811b', 'MD812a', 'MD821a', 'MD822a', 'MD871a', 'MD872a', 'MD881a', 'MD882a',
+  'MD921a', 'MD922a', 'MD923a', 'MD924a', 'ME001a', 'ME701a', 'ME702a', 'ME781a', 'ME782a', 'ME801a', 'ME802a',
+  'ME921a', 'ME971a', 'ME972a', 'ME973a', 'pA481a', 'pA501a', 'pA561a', 'pA561b', 'pA562a', 'pA562b', 'pA563b',
+  'pA591a', 'pA592a', 'pA601a', 'pA602a', 'pA603a', 'pA621a', 'pA622a', 'pA623a', 'pB001a', 'pB001b', 'pB002a',
+  'pB002b', 'pB003a', 'pB003b', 'pB004a', 'pB651a', 'pB652a', 'pB671a', 'pB721a', 'pB721b', 'pB731a', 'pB731b',
+  'pB732a', 'pB732b', 'pB751a', 'pB752a', 'pB781a', 'pB782a', 'pB891a', 'pB892a', 'pB901a', 'pB901b', 'pB902a',
+  'pB911a', 'pB912a', 'pB931a', 'pB932a', 'pB933a', 'pB941a', 'pB941b', 'pB941c', 'pB942a', 'pB942b', 'pB942c',
+  'pB943c', 'pB951a', 'pB951b', 'pB952a', 'pB952b', 'pB953a', 'pB953b', 'pB954a', 'pB954b', 'pB961a', 'pB962a',
+  'pB963a', 'pB964a', 'pB971a', 'pC001a', 'pC002a', 'pC003a', 'pC541a', 'pC542a', 'pC543a', 'pC781a', 'pC782a',
+  'pC871a', 'pC872a', 'pC951a', 'pC952a', 'pC971a', 'pC972a', 'pC973a', 'pD761a', 'pD762a', 'pD811a', 'pD811b',
+  'pD812a', 'pD812b', 'pD813b', 'pD821a', 'pD822a', 'pD823a', 'pD871a', 'pD872a', 'pD881a', 'pD882a', 'pD883a',
+  'pD891a', 'pD911a', 'pD921a', 'pD922a', 'pD923a', 'pE001a', 'pE002a', 'pE003a', 'pE004a', 'pE701a', 'pE702a',
+  'pE781a', 'pE782a', 'pE783a', 'pE801a', 'pE802a', 'pE921a', 'pE922a', 'pE923a', 'pE924a', 'pE971a', 'pE972a',
+  'pE973a'
+];
+
+/**
  * Файли меню (FEData…) — список сесії «Меню оригіналу». Шляхи `FEData/…` (dev-сервер: `/game5/FEData/`), імена — як
  * на диску (макети пишуть їх у довільному регістрі; fe/assets.ts шукає тут без урахування регістру). Плюс кольори
  * фарби `CarModel/*.clr` (GameData) — для вибору кольору.
@@ -103,17 +126,23 @@ export const NFS5_MENU_FILES: string[] = [
     'Finallogos2.fsh', 'loadscrn.fsh', 'FullOval.fsh', 'C1.fsh', 'C2.fsh', 'E1.fsh', 'E2.fsh', 'G1.fsh', 'G2.fsh',
     'M1.fsh', 'M2.fsh', 'Univers10b.ffn', 'Univers11b.ffn', 'Univers14b.ffn', 'Univers17b.ffn', 'Univers20b.ffn',
     'Univers24b.ffn', 'Univers45b.FFN', 'Univers7b.ffn', 'Univers8b.ffn', 'UniversC11b.ffn', 'UniversC11m.ffn',
-    'UniversC12b.ffn', 'curve4backgrd.fsh', 'optwht2.fsh'].map((f) => `FEData/Art/${f}`),
+    'UniversC12b.ffn', 'curve4backgrd.fsh', 'optwht2.fsh', 'Extras.fsh', 'Chwhtblkbg.fsh', 'logoAn.fsh',
+    'timeline.fsh', 'weeicons.fsh'].map((f) => `FEData/Art/${f}`),
   ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
-    'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare', 'trackrecords'].map((f) => `FEData/Layouts/${f}.lay`),
+    'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare', 'trackrecords',
+    'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',
+  ].map((f) => `FEData/Layouts/${f}.lay`),
   'FEData/Locale/festrings.loc',
   'FEData/Data/nfs5.car',
   'FEData/Data/nfs5.trk',
+  'FEData/Data/nfs5.trn',
+  'FEData/Data/nfs5.fac',
   ...['Monaco1Sp', 'Monaco2Sp', 'Monaco3Sp', 'Monaco4Sp', 'Monaco5Sp', 'alpsSp', 'autobahnSp', 'canySp', 'castleSp',
     'coastalSp', 'farmSp', 'foothiSp', 'forestSp', 'industsp'].map((f) => `FEData/TrackArt/${f}.fsh`),
   ...['356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'gt1',
     'gt2', 'gt3'].map((c) => `CarModel/${c}.clr`),
   ...NFS5_CAR_LOCALE.map((f) => `FEData/Locale/${f}.loc`),
+  ...NFS5_CHRON.map((f) => `FEData/Chron/${f}.fsh`),
 ];
 
 /** Усі потрібні файли (списки сесій можуть перетинатися — напр., `.clr` у вигляду й меню, тож без повторів). */

@@ -5,13 +5,14 @@
  *
  * Перехід екранів: головне меню (`GameSetup`) → одиночна гра (`singleplayer`) → швидкі перегони (`QuickRace`) →
  * траса (`locationQK`), налаштування машини (`settings`). «Вільна їзда» — власна кнопка на екрані одиночної гри
- * (швидкі перегони без суперників). Кар'єра, Factory Driver, мережа, хроніка — «скоро».
+ * (швидкі перегони без суперників). Кар'єра «Еволюція» (fe/career.ts): `tournament` — події ер, `garage`, салон
+ * `dealership`, заїзди події `prerace`. Factory Driver, мережа, хроніка — «скоро».
  * Останній вибір — localStorage `nfs5.fe.v1`. Налагодження: `&screen=quick|single|location|settings`.
  */
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import type { DriveOptions } from '../drive';
-import { NFS5_CARS } from '../files';
+import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
 import { playerCars, type CarRecord } from '../formats/carDb';
 import { carSpecs, type CarSpecs } from '../formats/carSpecs';
@@ -24,6 +25,12 @@ import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Ch
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
+import { parseTrn, type TrnEvent } from '../formats/trn';
+import { CHRON_FAMILY, CHRON_WIDTH, chronIcon, chronItems, composeChron, type ChronItem } from './chronicle';
+import {
+  buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
+} from './career';
 
 const KEY = 'nfs5.fe.v1';
 
@@ -168,6 +175,51 @@ export async function runFrontEnd(
   const car = () => cars[carIndex()];
   const trackIndex = () => Math.max(0, tracks.findIndex((t) => t.file === s.track));
   const trackName = (t: TrackRecord) => strings.get(t.nameId);
+  const trackByFile = (f: string) => assets.tracks.find((t) => t.file === f.toLowerCase());
+  const trackById = (id: number) => assets.tracks.find((t) => t.id === id);
+  const trackLabel = (f: string) => {
+    const t = trackByFile(f);
+    return t ? trackName(t) : f;
+  };
+
+  // Кар'єра «Еволюція»: події nfs5.trn і стан nfs5.career.v1 (fe/career.ts).
+  const events: TrnEvent[] = parseTrn(await assets.read('Data', 'nfs5.trn'));
+  let cs: CareerState | null = loadCareer();
+  // Повернення з заїзду кар'єри — зарахувати результат і одразу відкрити «Еволюцію».
+  const backFromRace = !!cs && settlePending(cs, events, assets.cars, trackLabel);
+  if (cs) saveCareer(cs);
+  /** Тип списку подій: 0 — турніри ер, 1 — клубні події. */
+  let evType = cs && CLUBS.includes(events[cs.selected]?.era as 524) ? 1 : 0;
+  const eventList = () => (cs ? visibleEvents(cs, events).filter((e) => (CLUBS.includes(e.era as 524) ? 1 : 0) === evType) : []);
+  const selEvent = (): TrnEvent | null => {
+    const list = eventList();
+    return list.find((e) => e.index === cs?.selected) ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
+  };
+  const carById = (id: number) => assets.cars.find((c) => c.id === id);
+  const ownedCar = () => (cs && cs.current >= 0 ? cs.garage[cs.current] : undefined);
+  const ownedRec = () => {
+    const o = ownedCar();
+    return o ? carById(o.carId) : undefined;
+  };
+  /** Заїзд, який показує екран «заїзди події» (-1 — поточний заїзд активної події чи перший). */
+  let raceView = -1;
+  const viewRace = (e: TrnEvent) =>
+    raceView >= 0 && raceView < e.races.length ? raceView : cs?.active?.event === e.index ? cs.active.race : 0;
+  let dealerIdx = 0;
+  let dealerColor = 0;
+  const dealerList = () => (cs ? dealerCars(cs, events, cars) : []);
+  const dealerCar = () => {
+    const l = dealerList();
+    return l[Math.min(dealerIdx, l.length - 1)];
+  };
+  /** Складність події за силою суперників заїздів (*гіпотеза*: 0.5…1.0 → 0…3). */
+  const eventSkill = (e: TrnEvent) => e.races.reduce((a, r) => a + r.skill, 0) / e.races.length;
+  const skillLevel = (k: number) => (k < 0.65 ? 0 : k < 0.8 ? 1 : k < 0.95 ? 2 : 3);
+  const raceLabel = (e: TrnEvent, k: number) => {
+    const r = e.races[k];
+    const t = trackById(r.track);
+    return `${k + 1}. ${t ? trackName(t) : r.track}${r.reverse ? `, ${OWN.backward}` : ''}${r.laps ? `, ${r.laps} кола` : ''}`;
+  };
   const carLabel = (c: CarRecord) => c.name;
   /** Друга машина порівняння. */
   const car2 = () => cars.find((c) => c.id === s.compareCar) ?? cars[(carIndex() + 1) % cars.length];
@@ -219,6 +271,17 @@ export async function runFrontEnd(
     if (s.color >= currentPaints.length) s.color = 0;
   };
   await refreshPaints();
+  let dealerPaints: Paint[] = [];
+  const refreshDealerPaints = async () => {
+    const c = dealerCar();
+    dealerPaints = c ? await carPaints(c.crp) : [];
+    if (dealerColor >= dealerPaints.length) dealerColor = 0;
+  };
+  const ownedPaints = new Map<string, Paint[]>();
+  const selEventFresh = () => {
+    if (cs) cs.selected = -1;
+    return selEvent();
+  };
 
   // Фон овалу (замість відео `demoloop`): картинка ери вибраної машини, варіант 1 чи 2.
   const variant = 1 + Math.floor(Math.random() * 2);
@@ -258,6 +321,30 @@ export async function runFrontEnd(
         return { labels: cars.map(carLabel), index: carIndex() };
       case 'GenericCar2.Car':
         return { labels: cars.map(carLabel), index: Math.max(0, cars.indexOf(car2())) };
+      case 'Tournament.EventType':
+        return { labels: [strings.get(470), OWN.careerClub], index: evType };
+      case 'Tournament.Tournament': {
+        const l = eventList();
+        const e = selEvent();
+        return {
+          labels: l.map((x) => `${strings.get(x.nameId)}${cs && !isOpen(cs, events, x) ? ` (${OWN.careerLockedShort})` : cs && cs.completed[x.index] ? ' +' : ''}`),
+          index: Math.max(0, e ? l.indexOf(e) : 0),
+        };
+      }
+      case 'OwnedCars.Car':
+        return cs?.garage.length
+          ? { labels: cs.garage.map((o) => carById(o.carId)?.name ?? '?'), index: Math.max(0, cs.current) }
+          : { labels: [OWN.careerEmptyGarage], index: 0 };
+      case 'DealerCar.Car': {
+        const l = dealerList();
+        return { labels: l.map((c) => `${c.name} — ${money(c.price)}`), index: Math.min(dealerIdx, l.length - 1) };
+      }
+      case 'DealerCar.Colour':
+        return { labels: dealerPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`), index: dealerColor, swatches: dealerPaints.map((p) => p.main) };
+      case 'Tournament.RemainingTracks': {
+        const e = selEvent();
+        return e ? { labels: e.races.map((_, k) => raceLabel(e, k)), index: viewRace(e) } : null;
+      }
       case 'Opt.Pedals':
         return { labels: OWN.optPedalsValues, index: s.pedalsLeft ? 1 : 0 };
       case 'Opt.Steer':
@@ -352,6 +439,27 @@ export async function runFrontEnd(
       case 'GenericCar2.Car':
         s.compareCar = cars[i]?.id ?? s.compareCar;
         break;
+      case 'Tournament.EventType':
+        evType = i;
+        if (cs) cs.selected = selEventFresh()?.index ?? cs.selected;
+        break;
+      case 'Tournament.Tournament':
+        if (cs) cs.selected = eventList()[i]?.index ?? cs.selected;
+        break;
+      case 'OwnedCars.Car':
+        if (cs?.garage[i]) cs.current = i;
+        break;
+      case 'DealerCar.Car':
+        dealerIdx = i;
+        dealerColor = 0;
+        void refreshDealerPaints();
+        break;
+      case 'DealerCar.Colour':
+        dealerColor = i;
+        break;
+      case 'Tournament.RemainingTracks':
+        raceView = i;
+        break;
       case 'Opt.Pedals':
         s.pedalsLeft = i === 1;
         break;
@@ -369,9 +477,19 @@ export async function runFrontEnd(
         break;
     }
     save(s);
+    if (cs) saveCareer(cs);
   };
 
   const watch = (acc: string): string => {
+    if (acc === 'Account.Cash') return cs && careerScreen() ? `${money(cs.cash)}    ${careerYear(cs, events, cars)} р.` : '';
+    const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
+    if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
+    if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
+    if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
+    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
+    if (acc === 'DealerCar.Car') return dealerCar()?.name ?? '';
+    if (acc === 'DealerCar.Car(CLASSLISTING)') return dealerCar() ? String(dealerCar()!.year) : '';
+    if (acc === 'Tournament.Data(DEALERCARPRICE)') return dealerCar() ? money(dealerCar()!.price) : '';
     if (/^(LoopedTrack|Track1)\.Track$/.test(acc)) return trackName(tracks[trackIndex()]);
     if (/\(DIFFICULTY\)$/.test(acc)) return OWN.difficulty[s.difficulty] ?? '';
     if (/\(RECORDTIME\)$/.test(acc)) {
@@ -387,35 +505,207 @@ export async function runFrontEnd(
     return '';
   };
 
+  /** Поля події для AccessorWatch `Tournament.Tournament(…)` (tournament.lay, prerace.lay). */
+  function tournamentWatch(field: string): string {
+    const e = selEvent();
+    if (!e || !cs) return '';
+    const active = cs.active?.event === e.index ? cs.active : null;
+    switch (field) {
+      case '':
+        return `${strings.get(e.nameId)} — ${strings.get(e.era)}`;
+      case 'SHORT':
+        return strings.get(e.shortId);
+      case 'DESCRIPTION':
+        return strings.get(e.descId);
+      case 'CARRESTRICTION':
+        return strings.get(e.restrictionId);
+      case 'ENTRYFEE':
+        return money(e.entryFee);
+      case 'PRIZEMONEY':
+        return isBonus(e) ? carById(e.cars[0])?.name ?? '' : money(e.prizes[0]);
+      case 'DIFFICULTY':
+        return OWN.careerSkill[skillLevel(eventSkill(e))];
+      case 'TIMESCOMPLETED':
+        return active
+          ? `${OWN.careerInProgress}: ${OWN.careerRaceOf} ${active.race + 1}/${e.races.length}, ${OWN.careerPoints} ${active.points[0]}`
+          : cs.completed[e.index] ? `${cs.completed[e.index]} ${OWN.careerTimes}` : OWN.careerNever;
+      case 'LOCATION': {
+        const k = viewRace(e);
+        return e.races[k] ? raceLabel(e, k).replace(/^\d+\. /, '') : '';
+      }
+      case 'RECORDTIME': {
+        const r = e.races[viewRace(e)];
+        const t = r && trackById(r.track);
+        const best = t ? loadRecords(t.file, r.reverse)[0] : undefined;
+        return best ? formatTime(best.time) : OWN.none;
+      }
+      default:
+        return '';
+    }
+  }
+
   // Екрани.
-  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records';
+  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
+    | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress';
+  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace'];
+  const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
     main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
+    career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
+    chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia',
   };
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
   let toast: { text: string; until: number } | null = null;
-  const soon = () => (toast = { text: OWN.soon, until: performance.now() + 1400 });
+  const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
+  const soon = () => say(OWN.soon, 1400);
 
-  const SOON_CALLBACKS = new Set(['SETTYPECAREERMODE', 'SETTYPEFACTORYDRIVER', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
+  const SOON_CALLBACKS = new Set(['SETTYPEFACTORYDRIVER', 'GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
     'SETTYPEKNOCKOUT', 'SETTYPEQUICKKNOCKOUT']);
-  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'garage', 'protocol',
+  const SOON_DEST = new Set(['chroniclemoviemain', 'credits', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
+    'paintshop', 'showcase', 'testdriveoval',
     'selectname', 'knockout', 'quickknockout']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
+  // Хроніка: сімейство, сторінка мініатюр (по CHRON_PAGE у рядку), відкрита картинка й прокрутка сторінки преси.
+  const chron = chronItems(NFS5_CHRON);
+  const CHRON_PAGE = 10;
+  let chrFamily = 'A';
+  let chrPage = 0;
+  let chrOpen: ChronItem | null = null;
+  let chrScroll = 0;
+  const chrRow = (kind: 'p' | 'M') => chron.filter((c) => c.family === chrFamily && c.kind === kind);
+  const chrPages = () => Math.max(1, Math.ceil(Math.max(chrRow('p').length, chrRow('M').length) / CHRON_PAGE));
+  const chrComposed = new Map<string, HTMLCanvasElement>();
+  const chrPicture = (c: ChronItem) => {
+    const hit = chrComposed.get(c.file);
+    if (hit) return hit;
+    const sh = getShapes(`${c.file}.fsh`, 'Chron');
+    if (!sh) return null;
+    const pic = composeChron(sh);
+    chrComposed.set(c.file, pic);
+    return pic;
+  };
+  /** Синтетичні кнопки хроніки: мініатюри (порожній текст), гортання. */
+  const chrButtons = new Map<LayItem, () => void>();
+  const chrLabels = new Map<LayItem, string>();
+  const chrButton = (x: number, y: number, w: number, h: number, label: string, run: () => void): LayItem => {
+    const it = ownButton(`ID_OWN_CHR_${chrButtons.size}`, x, y, w);
+    it.props.set('height', String(h));
+    chrButtons.set(it, run);
+    chrLabels.set(it, label);
+    return it;
+  };
+  const chrOpenItem = (c: ChronItem) => {
+    chrOpen = c;
+    chrScroll = 0;
+    void show(c.kind === 'p' ? 'chrphoto' : 'chrpress', current === 'chronicle');
+  };
+  /** Кнопки екрана хроніки (будуються заново при кожному показі). */
+  const chronicleItems = (name: ScreenName): LayItem[] => {
+    chrButtons.clear();
+    chrLabels.clear();
+    if (name === 'chronicle') {
+      const items: LayItem[] = [];
+      (['p', 'M'] as const).forEach((kind, r) => {
+        chrRow(kind).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE).forEach((c, k) => {
+          items.push(chrButton(98 + k * 45, 226 + r * 64, 41, 25, '', () => chrOpenItem(c)));
+        });
+      });
+      // Гортання — у полі відео (MOVIEBOX 93,379 454×46; відео поки немає).
+      if (chrPage > 0) items.push(chrButton(100, 392, 120, 21, OWN.chronEarlier, () => ((chrPage--), void show('chronicle', false))));
+      if (chrPage < chrPages() - 1) items.push(chrButton(420, 392, 120, 21, OWN.chronLater, () => ((chrPage++), void show('chronicle', false))));
+      return items;
+    }
+    if (!chrOpen) return [];
+    const list = chrRow(chrOpen.kind);
+    const k = list.indexOf(chrOpen);
+    const step = (d: number) => () => chrOpenItem(list[(k + d + list.length) % list.length]);
+    const items = [chrButton(91, 408, 130, 18, OWN.chronPrev, step(-1)), chrButton(419, 408, 130, 18, OWN.chronNext, step(1))];
+    // Гортання — для сторінок, вищих за поле (преса, деякі фото з трьох рядків).
+    const pic = chrPicture(chrOpen);
+    if (!pic || pic.height * (CHRON_WIDTH / pic.width) > 290) items.push(chrButton(245, 408, 150, 18, OWN.chronScroll, () => (chrScroll += 200)));
+    return items;
+  };
+
+  /**
+   * Машини суперників для їзди (поля сесії «Їзда»: `opponentCarId` — одна для всіх, `opponentCars` — по черзі; номери
+   * `nfs5.car`). Тип — окремо, доки `DriveOptions` у цій гілці їх не має; через адресу їх передає `app.ts`.
+   */
+  type OpponentCars = { opponentCarId?: number; opponentCars?: number[] };
+  const withOpponents = (o: Omit<DriveOptions, 'onExit'>, extra: OpponentCars): Omit<DriveOptions, 'onExit'> => ({ ...o, ...extra });
+
+  /** Кар'єра: випадкові машини з дозволених подією (*гіпотеза* — машин суперників з nfs5.trn не розібрано). */
+  const eventOpponentCars = (e: TrnEvent): number[] => {
+    const pool = e.cars.filter((id) => {
+      const r = carById(id);
+      return r && models.has(r.crp.toLowerCase());
+    });
+    return pool.length ? Array.from({ length: e.opponents }, () => pool[Math.floor(Math.random() * pool.length)]) : [];
+  };
+
   const play = () => {
     const c = car();
     save(s);
-    const opts: Omit<DriveOptions, 'onExit'> = {
+    const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
+    const opts = withOpponents({
       track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage,
-    };
+    }, opp ? { opponentCarId: opp.id } : {});
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
     start(opts);
+  };
+
+  /** Заїзд кар'єри: внесок (перший заїзд), наступний заїзд активної події, машина з гаража. */
+  const playCareer = () => {
+    const e = selEvent();
+    if (!cs || !e) return;
+    const why = cannotEnter(cs, events, e);
+    if (why) return void say({ locked: OWN.careerLocked, nocar: OWN.careerNoCar, car: OWN.careerWrongCar, cash: OWN.careerNoCash }[why]);
+    if (cs.active && cs.active.event !== e.index) {
+      // Інша подія вже триває — спершу її треба завершити чи покинути (екран «заїзди...»).
+      return void say(`${OWN.careerInProgress}: ${strings.get(events[cs.active.event].nameId)}`);
+    }
+    const race = enter(cs, e);
+    const o = cs.garage[cs.active!.car];
+    const c = carById(o.carId)!;
+    const t = trackById(race.track);
+    if (!t) return;
+    cs.pending = { event: e.index, race: cs.active!.race, ts: Date.now() };
+    saveCareer(cs);
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    const oppCars = eventOpponentCars(e);
+    start(withOpponents({
+      track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
+      opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
+      difficulty: Math.min(2, skillLevel(race.skill)), damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
+    }, oppCars.length ? { opponentCars: oppCars } : {}));
+  };
+
+  /** «Тренування» на екрані заїздів: показаний заїзд без суперників і без зарахування (машина з гаража). */
+  const practice = () => {
+    const e = selEvent();
+    const o = ownedCar();
+    const c = ownedRec();
+    const r = e?.races[viewRace(e)];
+    const t = r && trackById(r.track);
+    if (!o || !c) return void say(OWN.careerNoCar);
+    if (!t) return;
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    start({
+      track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: r.reverse, opponents: 0,
+      carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: s.difficulty, damage: s.damage,
+    });
   };
 
   const back = () => {
@@ -425,6 +715,14 @@ export async function runFrontEnd(
   view.onBack = back;
 
   const press = (it: LayItem): void => {
+    const chrRun = chrButtons.get(it);
+    if (chrRun) return chrRun();
+    const family = current === 'chronicle' ? CHRON_FAMILY[it.props.get('callback') ?? ''] : undefined;
+    if (family) {
+      chrFamily = family;
+      chrPage = 0;
+      return void show('chronicle', false);
+    }
     if (it === FREE) {
       s.opponents = 0;
       save(s);
@@ -451,7 +749,47 @@ export async function runFrontEnd(
       return;
     }
     if (cb === 'OPTIONS') return void (current !== 'options' && show('options'));
-    if (cb === 'PLAYGAME') return play();
+    if (cb === 'PLAYGAME') return careerScreen() ? playCareer() : play();
+    if (cb === 'SETTYPECAREERMODE') {
+      if (!cs) {
+        cs = newCareer();
+        saveCareer(cs);
+      }
+      return void show(cs.garage.length ? 'career' : 'dealer');
+    }
+    if (dest === 'chronicle') return void show('chronicle');
+    if (dest === 'garage') return void show('garage');
+    if (dest === 'dealership') return void show('dealer');
+    if (dest === 'prerace') return void show('prerace');
+    if (cb === 'DEALERCARINC' || cb === 'DEALERCARDEC') {
+      const n = dealerList().length;
+      if (n) select('DealerCar.Car', (dealerIdx + (cb === 'DEALERCARINC' ? 1 : n - 1)) % n);
+      return;
+    }
+    if (cb === 'BUYCAR' && cs) {
+      const c = dealerCar();
+      if (!c) return;
+      if (!buyCar(cs, c, dealerColor)) return void say(OWN.careerNoCash);
+      saveCareer(cs);
+      say(`${OWN.careerBought}: ${c.name}`);
+      return;
+    }
+    if (cb === 'SELLCAR' && cs) {
+      if (!sellCar(cs, cs.current)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
+      saveCareer(cs);
+      return void say(OWN.careerSold);
+    }
+    if (cb === 'TOURNREMAININC' || cb === 'TOURNREMAINDEC') {
+      const e = selEvent();
+      if (e) raceView = (viewRace(e) + (cb === 'TOURNREMAININC' ? 1 : e.races.length - 1)) % e.races.length;
+      return;
+    }
+    if (cb === 'TESTDRIVE') return practice();
+    if (cb === 'FORFEITTOURNY' && cs) {
+      forfeit(cs);
+      saveCareer(cs);
+      return back();
+    }
     if (cb === 'CARCOMPARE.MERGEDCAR' || dest === 'carcompare') return void show('compare');
     if (dest === 'trackrecords') return void show('records');
     if (cb === 'RESETRECORDS') return clearRecords(s.track, s.reverse);
@@ -478,14 +816,15 @@ export async function runFrontEnd(
       case 'ID_BACKBUTTON':
         return current !== 'main';
       case 'ID_PLAYGAMEBUTTON':
-        return layout.screen.props.get('canplaygame') === '1';
+        // canplaygame=2 — екрани кар'єри (старт наступного заїзду події).
+        return layout.screen.props.get('canplaygame') === '1' || (layout.screen.props.get('canplaygame') === '2' && careerScreen());
       case 'ID_OPTIONSBUTTON':
         return current !== 'options';
       case 'ID_EXITBUTTON':
         return current === 'main' && !!ctx.exit;
       case 'ID_CASHBKGD':
       case 'ID_ACCOUNTTHINGY':
-        return false;
+        return careerScreen() && !!cs;
       default:
         return true;
     }
@@ -500,8 +839,16 @@ export async function runFrontEnd(
     if (current !== name) return;
     const bottom = prep.layouts[prep.layouts.length - 1];
     if (name === 'single') layout.items.push(FREE);
+    if (name === 'chronicle' || name === 'chrphoto' || name === 'chrpress') {
+      // Макет кешується (той самий об'єкт малює ScreenPainter) — замінюємо свої кнопки на місці.
+      for (let i = layout.items.length - 1; i >= 0; i--) if (layout.items[i].name.startsWith('ID_OWN_CHR_')) layout.items.splice(i, 1);
+      // Першими: painter малює секції від останньої до першої, тож перші — зверху (над чорною смугою під картинкою).
+      layout.items.unshift(...chronicleItems(name));
+    }
     if (name === 'compare') void loadSpecs();
+    if (name === 'dealer') await refreshDealerPaints();
     if (name === 'location') getShapes(`${tracks[trackIndex()].art}.fsh`, 'TrackArt');
+    if (name === 'prerace') raceView = -1;
     const bind: Bindings = {
       choice,
       select,
@@ -511,6 +858,8 @@ export async function runFrontEnd(
       enabled: (it) => !isSoon(it),
       text: (it) => {
         if (it === FREE) return OWN.freeRide;
+        const chrLabel = chrLabels.get(it);
+        if (chrLabel !== undefined) return chrLabel;
         if (it.name === 'ID_OWN_OPTIONSHEADER') return OWN.options;
         if (name === 'compare' && it.id === 'REAL.LABEL') {
           const row = [10702, 10701, 10700, 10706, 10705].indexOf(layNum(it, 'stringID', 0));
@@ -525,7 +874,14 @@ export async function runFrontEnd(
         return f ? (OWN[f.help] as string) : null;
       },
       // «гараж...» (ID_MERGEDLISTCARSETUP) — у кар'єрі на місці кольору; у швидких перегонах — колір.
-      visible: (it) => (bottom.items.includes(it) ? bottomVisible(layout, it) : it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON'),
+      visible: (it) =>
+        bottom.items.includes(it)
+          ? bottomVisible(layout, it)
+          : (it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON') &&
+            // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
+            it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
+            // Заїзди події: «вийти з події» — лише коли подія триває.
+            (it.name !== 'ID_FORFEITBUTTON' || cs?.active?.event === selEvent()?.index),
       underlay: (g, it, x, y, w, h) => {
         if (it.id === 'NFS5.3DCAR') {
           // Машину малює рендерер під прозорим меню. У порівнянні внутрішній овал FullOval непрозорий (в оригіналі
@@ -559,7 +915,7 @@ export async function runFrontEnd(
         // У порівнянні два логотипи: accessor=GenericCar2.Car — друга машина від x, othersource=CarCompare1 —
         // перша, align=2 — правим краєм до x.
         for (const it of layout.items) {
-          if (it.id !== 'NFS5.CarLogo') continue;
+          if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
           const [lw, lh] = layPair(it, 'size') ?? [100, 30];
           const which = it.props.get('accessor') === 'GenericCar2.Car' ? car2() : car();
@@ -568,6 +924,14 @@ export async function runFrontEnd(
         }
         if (name === 'location') drawTrackArt(g);
         if (name === 'records') drawRecords(g, layout);
+        if (name === 'chronicle') drawChronicle(g);
+        if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
+        if (name === 'career') drawRaces(g);
+        if (name === 'prerace') {
+          const e = selEvent();
+          const t = e && trackById(e.races[viewRace(e)].track);
+          if (t) drawTrackArt(g, t);
+        }
         if (name === 'options') {
           // Смуга над полями (у налаштуваннях там логотип машини).
           const f = listFont;
@@ -575,13 +939,18 @@ export async function runFrontEnd(
           f.draw(g, t, Math.round(320 - f.measure(t) / 2), 168, '#d8d8d8');
         }
         if (toast && performance.now() < toast.until) {
+          // Повідомлення; « · » — новий рядок (підсумки заїздів кар'єри).
           const f = listFont;
-          const tw = f.measure(toast.text);
-          g.fillStyle = 'rgba(0,0,0,0.75)';
-          g.fillRect(320 - tw / 2 - 10, 224, tw + 20, f.height + 8);
+          const lines = toast.text.split(' · ');
+          const tw = Math.max(...lines.map((l) => f.measure(l)));
+          const lh = f.height + 3;
+          const th = lines.length * lh + 5;
+          const ty = Math.round(240 - th / 2);
+          g.fillStyle = 'rgba(0,0,0,0.8)';
+          g.fillRect(320 - tw / 2 - 10, ty, tw + 20, th);
           g.strokeStyle = '#ffbb00';
-          g.strokeRect(320 - tw / 2 - 9.5, 224.5, tw + 19, f.height + 7);
-          f.draw(g, toast.text, Math.round(320 - tw / 2), 228, '#ffbb00');
+          g.strokeRect(320 - tw / 2 - 9.5, ty + 0.5, tw + 19, th - 1);
+          lines.forEach((l, k) => f.draw(g, l, Math.round(320 - f.measure(l) / 2), ty + 4 + k * lh, '#ffbb00'));
         }
       },
     };
@@ -594,6 +963,20 @@ export async function runFrontEnd(
       .map((item, k) => ({ item, view3d: k === 0 ? car3d : car3dB, second: item.props.get('accessor') === 'GenericCar2.Car' }));
     const second2Paint = { crp: '', paint: null as Paint | null };
     const showSlot = (sl: (typeof slots)[number]) => {
+      const acc = sl.item.props.get('accessor');
+      if (acc === 'OwnedCars.Car') {
+        const o = ownedCar();
+        const c = ownedRec();
+        if (!o || !c) return sl.view3d.hide();
+        const p = ownedPaints.get(c.crp.toLowerCase());
+        if (!p) void carPaints(c.crp).then((x) => ownedPaints.set(c.crp.toLowerCase(), x));
+        return void sl.view3d.show(c.crp, c.style, p?.[o.color]?.section ?? null);
+      }
+      if (acc === 'DealerCar.Car') {
+        const c = dealerCar();
+        if (!c) return sl.view3d.hide();
+        return void sl.view3d.show(c.crp, c.style, dealerPaints[dealerColor]?.section ?? null);
+      }
       if (!sl.second) return void sl.view3d.show(car().crp, car().style, currentPaints[s.color]?.section ?? null);
       const c = car2();
       if (second2Paint.crp !== c.crp) {
@@ -661,6 +1044,74 @@ export async function runFrontEnd(
     });
   };
 
+  /** Мініатюри хроніки (рядки «фото» й «преса» в ChronicleMainBoxControl 92,175 456×160) і роки під ними. */
+  const drawChronicle = (g: CanvasRenderingContext2D) => {
+    const f = smallFont;
+    (['p', 'M'] as const).forEach((kind, r) => {
+      const row = chrRow(kind).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE);
+      if (!row.length) f.draw(g, OWN.chronEmpty, 98, 232 + r * 64, '#808080');
+      row.forEach((c, k) => {
+        const x = 98 + k * 45;
+        const y = 226 + r * 64;
+        const sh = getShapes(`${c.file}.fsh`, 'Chron');
+        const icon = sh && chronIcon(sh);
+        if (icon) g.drawImage(icon, x, y);
+        else {
+          g.fillStyle = 'rgba(255,255,255,0.1)';
+          g.fillRect(x, y, 41, 25);
+        }
+        const yr = String(c.year);
+        f.draw(g, yr, Math.round(x + 20 - f.measure(yr) / 2), y + 28, '#202020');
+      });
+    });
+    // Роки видимої сторінки — підсвітка на шкалі timeline.fsh (1948 ≈ x 152, 2000 ≈ x 483; *заміряно* на знімку).
+    const page = (['p', 'M'] as const).flatMap((k) => chrRow(k).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE));
+    if (page.length) {
+      const yx = (y: number) => 152 + ((y - 1948) * 331) / 52;
+      const a = Math.min(...page.map((c) => c.year));
+      const b = Math.max(...page.map((c) => c.year));
+      g.fillStyle = 'rgba(255,187,0,0.35)';
+      g.fillRect(yx(a) - 3, 352, yx(b) - yx(a) + 6, 16);
+      const t = `${a} – ${b}   ${chrPage + 1}/${chrPages()}`;
+      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 398, '#202020');
+    }
+  };
+
+  /** Відкрита картинка хроніки в полі ChroniclePicture 91,121 458×286; сторінки преси — з прокруткою. */
+  const drawChronPicture = (g: CanvasRenderingContext2D) => {
+    if (!chrOpen) return;
+    const pic = chrPicture(chrOpen);
+    const f = smallFont;
+    const cap = `${chrOpen.kind === 'p' ? OWN.chronPhoto : OWN.chronPress}, ${chrOpen.year}`;
+    f.draw(g, cap, Math.round(320 - f.measure(cap) / 2), 106, '#202020');
+    if (!pic) return;
+    // На ширину поля 458 (сторінки преси бувають ширші); вище за поле — прокрутка «гортати сторінку».
+    const k = CHRON_WIDTH / pic.width;
+    const h = 286;
+    const maxScroll = Math.max(0, pic.height * k - h);
+    if (chrScroll > maxScroll) chrScroll = chrScroll - 200 >= maxScroll ? 0 : maxScroll;
+    const sh = Math.min(h, pic.height * k);
+    g.drawImage(pic, 0, chrScroll / k, pic.width, sh / k, 91, 121, CHRON_WIDTH, sh);
+  };
+
+  /**
+   * Заїзди вибраної події на місці 2D-карти траси (`TrackSmall2dSpline` 140,280 342×152 у tournament.lay; карту
+   * не малюємо — відступ): номер, траса, напрямок, кола; зіграні — з місцем гравця.
+   */
+  const drawRaces = (g: CanvasRenderingContext2D) => {
+    const e = selEvent();
+    if (!e || !cs) return;
+    const f = smallFont;
+    const active = cs.active?.event === e.index ? cs.active : null;
+    const step = Math.min(14, Math.floor(150 / e.races.length));
+    e.races.forEach((_, k) => {
+      const played = active && k < active.race ? `  — ${active.places[k]}-е місце` : '';
+      const t = raceLabel(e, k) + played;
+      const color = active && k === active.race ? '#ffbb00' : played ? '#909090' : '#d8d8d8';
+      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 284 + k * step, color);
+    });
+  };
+
   /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
   const drawLogo = (
     g: CanvasRenderingContext2D, c: CarRecord, x: number, y: number, w: number, h: number,
@@ -681,8 +1132,7 @@ export async function runFrontEnd(
   };
 
   /** Карта траси (`TrackArt/<…>Sp.fsh`, шматок 0) у центрі екрана вибору траси (у оригіналі — 3D-кімната `ID_TRACK`). */
-  const drawTrackArt = (g: CanvasRenderingContext2D) => {
-    const t = tracks[trackIndex()];
+  const drawTrackArt = (g: CanvasRenderingContext2D, t: TrackRecord = tracks[trackIndex()]) => {
     const sh = getShapes(`${t.art}.fsh`, 'TrackArt');
     const map = sh?.get(0);
     if (!map) return;
@@ -696,6 +1146,12 @@ export async function runFrontEnd(
   };
 
   await show('main', false);
+  if (backFromRace && cs) {
+    await show('career');
+    if (cs.news.length) say(cs.news.join(' · '), 6000);
+    cs.news = [];
+    saveCareer(cs);
+  }
   // Налагодження: `?mode=fe&screen=quick` — одразу на екран (назад веде в головне меню).
   const first = new URLSearchParams(location.search).get('screen') as ScreenName | null;
   if (first && first in LAYOUT && first !== 'main') await show(first);

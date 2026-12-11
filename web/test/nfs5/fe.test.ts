@@ -12,7 +12,10 @@ import { parseLoc } from '@nfs5/formats/loc';
 import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
 import { parseTrackDb } from '@nfs5/formats/trackDb';
 import { carSpecs } from '@nfs5/formats/carSpecs';
-import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_TRACKS } from '@nfs5/files';
+import { parseTrn } from '@nfs5/formats/trn';
+import { parseFac } from '@nfs5/formats/fac';
+import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
+import { chronItems, chronRows } from '@nfs5/fe/chronicle';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = NFS5_DIR;
@@ -132,5 +135,76 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     expect(carSpecs(parseLoc(read(`FEData/Locale/${onDisk.get(`${a1600.locFile}.loc`.toLowerCase())}`)))).toEqual({
       power: 60, torque: 81, accel: 16.5, topSpeed: 100, mass: 850,
     });
+  });
+
+  it('nfs5.trn: 35 подій кар\'єри — ери, машини, внески, призи, заїзди на відомих трасах', () => {
+    const ev = parseTrn(read('FEData/Data/nfs5.trn'));
+    expect(ev.length).toBe(35);
+    const cars = new Set(parseCarDb(read('FEData/Data/nfs5.car')).map((c) => c.id));
+    const tracks = new Set(parseTrackDb(read('FEData/Data/nfs5.trk')).map((t) => t.id));
+    const loc = parseLoc(read('FEData/Locale/festrings.loc'));
+    const en = (id: number) => loc.get(id);
+    for (const e of ev) {
+      expect(e.era).toBeGreaterThanOrEqual(521);
+      expect(e.era).toBeLessThanOrEqual(526);
+      expect(e.cars.length).toBeGreaterThan(0);
+      for (const c of e.cars) expect(cars.has(c), `${e.index}: ${c}`).toBe(true);
+      expect(e.races.length).toBeGreaterThan(0);
+      for (const r of e.races) {
+        expect(tracks.has(r.track), `${e.index}: ${r.track}`).toBe(true);
+        expect(r.skill).toBeGreaterThan(0.4);
+        expect(r.skill).toBeLessThanOrEqual(1);
+      }
+      for (const id of [e.shortId, e.nameId, e.descId, e.restrictionId]) expect(en(id), `${e.index}: ${id}`).toBeTruthy();
+      expect(e.opponents).toBe(7);
+    }
+    expect(ev.filter((e) => e.era === 521).length).toBe(6);
+    const first = ev[0];
+    expect(en(first.nameId)).toBe('356 Challenge');
+    expect(first.entryFee).toBe(0);
+    expect(first.prizes).toEqual([5000, 4000, 3000, 2500, 2000, 1500, 1000, 500]);
+    expect(first.races.map((r) => [r.track, r.reverse])).toEqual([[14, false], [8, false]]);
+    expect(first.races[0].prizes[0]).toBe(4500);
+    expect(ev[26].races.length).toBe(9);
+  });
+
+  it('nfs5.fac: 34 завдання Factory Driver — картинки, машини, траси, ліміти часу', () => {
+    const fac = parseFac(read('FEData/Data/nfs5.fac'));
+    expect(fac.length).toBe(34);
+    const cars = new Set(parseCarDb(read('FEData/Data/nfs5.car')).map((c) => c.id));
+    const tracks = new Set(parseTrackDb(read('FEData/Data/nfs5.trk')).map((t) => t.id));
+    const pics = new Set(readdirSync(join(GAME, 'FEData/Factory')).map((n) => n.toLowerCase()));
+    for (const m of fac) {
+      expect(pics.has(`${m.name.toLowerCase()}.fsh`), m.name).toBe(true);
+      expect(cars.has(m.car), m.name).toBe(true);
+      expect(tracks.has(m.track), m.name).toBe(true);
+      expect(m.timeLimit).toBeGreaterThan(0);
+    }
+    expect(fac.map((m) => m.level)).toEqual([1, ...Array(12).fill(1), ...Array(10).fill(2), ...Array(11).fill(3)].slice(0, 34));
+    const m = fac.find((x) => x.name === '1m02')!;
+    expect([m.car, m.timeLimit, m.track]).toEqual([126, 32, 34]);
+    expect(fac.find((x) => x.name === '3m08')!.laps).toBe(3);
+    expect(fac.filter((x) => x.rivalCar !== null).map((x) => x.name)).toEqual(['2m05', '2m07', '2m10', '3m06', '3m09', '3m11']);
+  });
+
+  it('хроніка: усі картинки Chron у списку, шматки складаються в рядки (період ширин)', () => {
+    const onDisk = readdirSync(join(GAME, 'FEData/Chron')).filter((n) => /^[pM][A-E]\d{3}[a-z]\.fsh$/.test(n));
+    expect(new Set(NFS5_CHRON.map((n) => `${n}.fsh`))).toEqual(new Set(onDisk));
+    const items = chronItems(NFS5_CHRON);
+    expect(items.length).toBe(NFS5_CHRON.length);
+    expect(items[0]).toMatchObject({ file: 'pA481a', kind: 'p', family: 'A', year: 1948 });
+    for (const n of NFS5_CHRON) {
+      const fsh = parseFsh(read(`FEData/Chron/${n}.fsh`));
+      const rows = chronRows(fsh.images);
+      expect(rows.length, n).toBeGreaterThanOrEqual(2);
+      for (const r of rows) {
+        expect(r.length, n).toBe(rows[0].length);
+        const w = r.reduce((a, t) => a + t.width, 0);
+        expect(w, n).toBeGreaterThanOrEqual(400);
+        expect(w, n).toBeLessThanOrEqual(700);
+        expect(Math.max(...r.map((t) => t.height)) - Math.min(...r.map((t) => t.height)), n).toBeLessThanOrEqual(2);
+      }
+      if (n.startsWith('p')) for (const r of rows) expect(r.reduce((a, t) => a + t.width, 0), n).toBe(458);
+    }
   });
 });

@@ -3,6 +3,7 @@
  * рядок з `.loc` (мова 0). Власні імена (Porsche, назви машин) не перекладаємо.
  */
 import type { Loc } from '../formats/loc';
+import { CAREER_UK } from './careerStrings';
 
 const UK: Record<number, string> = {
   // Головне меню (GameSetup.lay)
@@ -152,11 +153,37 @@ export const OWN = {
   optCameraValues: ['ззаду', 'ззаду далеко', 'з капота', 'з кабіни'],
   optCameraHelp: 'Камера на старті заїзду',
   done: 'готово',
+  // Кар'єра «Еволюція» (fe/career.ts)
+  careerLocked: 'подія ще закрита',
+  careerLockedShort: 'закрито',
+  careerClub: 'клубні події',
+  careerNoCar: 'спершу купіть машину в салоні',
+  careerWrongCar: 'ця машина не підходить для події',
+  careerNoCash: 'недостатньо грошей',
+  careerBought: 'машину куплено',
+  careerSold: 'машину продано',
+  careerInProgress: 'триває',
+  careerNever: 'ще ні',
+  careerTimes: 'раз',
+  careerRaceOf: 'заїзд',
+  careerPoints: 'очки',
+  careerEmptyGarage: 'гараж порожній',
+  careerTracksHint: 'заїзди події',
+  careerSkill: ['легко', 'середньо', 'важко', 'дуже важко'],
+  // Хроніка (fe/chronicle.ts)
+  chronEarlier: '‹ раніше',
+  chronLater: 'пізніше ›',
+  chronPrev: '‹ попередня',
+  chronNext: 'наступна ›',
+  chronScroll: 'гортати сторінку',
+  chronPhoto: 'фото',
+  chronPress: 'преса',
+  chronEmpty: 'немає',
 };
 
 export class FeStrings {
   constructor(private loc: Loc) {}
   get(id: number): string {
-    return UK[id] ?? this.loc.get(id) ?? '';
+    return UK[id] ?? CAREER_UK[id] ?? this.loc.get(id) ?? '';
   }
 }
