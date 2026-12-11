@@ -963,7 +963,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       finish: me?.finish ?? null,
     };
     void packReplay(header, recorder.encode())
-      .then((b) => saveReplay({ date: Date.now(), track: t, car: record?.name.replace(/^'/, '') ?? opts.car, reverse: !!opts.reverse, duration: recorder.ticks * STEP, finish: header.finish, params: header.params }, b))
+      .then((b) =>
+        saveReplay(
+          {
+            date: Date.now(), track: t, car: record?.name.replace(/^'/, '') ?? opts.car, reverse: !!opts.reverse,
+            duration: recorder.ticks * STEP, finish: header.finish, params: header.params,
+            player: currentPlayerName() || undefined, place: me && race ? race.standings().indexOf(me) + 1 : undefined,
+          },
+          b,
+        ),
+      )
       .then((m) => (replaySaved = m.id))
       .catch((e) => console.warn('Повтор не збережено', e));
   };

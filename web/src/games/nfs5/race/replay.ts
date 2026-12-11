@@ -44,6 +44,9 @@ export interface ReplayMeta {
   finish: number | null;
   /** Розмір запису, Б. */
   bytes: number;
+  /** Ім'я гравця (профіль меню) і місце на фініші — для рядка списку; немає — не відомо. */
+  player?: string;
+  place?: number;
   /** Параметри адреси заїзду (як `ReplayHeader.params`) — адреса програвання: `replayUrl(meta)`. */
   params: Record<string, string>;
 }
@@ -198,6 +201,10 @@ function tx<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>
   );
 }
 
+/**
+ * Список повторів (найновіші першими) — синхронно з localStorage. Модуль легкий (без three.js і рушія): меню
+ * імпортує його напряму.
+ */
 export function listReplays(): ReplayMeta[] {
   try {
     const v = JSON.parse(localStorage.getItem(REPLAY_LIST_KEY) ?? '[]');
@@ -229,6 +236,17 @@ export async function saveReplay(meta: Omit<ReplayMeta, 'id' | 'bytes'>, bytes: 
   }
   writeList(keep);
   return m;
+}
+
+/** Список без записів, байтів яких немає в IndexedDB (почищений список зберігається). */
+export async function refreshReplays(): Promise<ReplayMeta[]> {
+  const list = listReplays();
+  const keys = await tx<IDBValidKey[]>('readonly', (s) => s.getAllKeys()).catch(() => null);
+  if (!keys) return list;
+  const have = new Set(keys.map(String));
+  const keep = list.filter((m) => have.has(m.id));
+  if (keep.length !== list.length) writeList(keep);
+  return keep;
 }
 
 export async function loadReplay(id: string): Promise<ReplayData | null> {
