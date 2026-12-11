@@ -8,7 +8,7 @@
  * Система — сцена Three.js: y угору, перед машини +z локально, ліво +x; рискання ψ додатне — поворот уліво.
  * Позиція `pos` — середина між центрами коліс. Власні рішення (там, де реверс не дав чисел) позначено `ГІПОТЕЗА`.
  */
-import type { Ground, GroundHit, Walls } from './ground';
+import { WALL_HEIGHT, WALL_STRIDE, type Ground, type GroundHit, type Walls } from './ground';
 import { torqueAt, type CarSpec } from './params';
 import type { Damage } from './damage';
 
@@ -637,13 +637,13 @@ export class Car {
       const cx = this.pos[0] + fx * off;
       const cz = this.pos[2] + fz * off;
       for (const i of walls.near(cx, cz)) {
-        const o = i * 5;
-        if (Math.abs(s[o + 4] - this.pos[1]) > 8) continue;
+        const o = i * WALL_STRIDE;
         const ax = s[o], az = s[o + 1], bx = s[o + 2], bz = s[o + 3];
         const ex = bx - ax, ez = bz - az;
         const len2 = ex * ex + ez * ez;
         if (len2 < 1e-6) continue;
         const t = Math.max(0, Math.min(1, ((cx - ax) * ex + (cz - az) * ez) / len2));
+        if (Math.abs(s[o + 4] + (s[o + 5] - s[o + 4]) * t - this.pos[1]) > WALL_HEIGHT) continue;
         let nx = cx - (ax + ex * t), nz = cz - (az + ez * t);
         const dd = Math.hypot(nx, nz);
         if (dd >= rad || dd < 1e-6) continue;

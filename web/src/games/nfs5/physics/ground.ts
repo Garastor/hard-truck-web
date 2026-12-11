@@ -158,18 +158,27 @@ export class Ground {
 }
 
 /** Межі траси (`*.edg`) — вертикальні стіни-відрізки в площині XZ, z дзеркалено. */
+/** Чисел на відрізок у `Walls.seg`. */
+export const WALL_STRIDE = 6;
+/**
+ * Стіна діє на машину, лише якщо її ребро в точці дотику не далі за висотою (ГІПОТЕЗА; як оригінал відсіює ребра
+ * за висотою, не знайдено). Ширше вікно (±8 м від середини ребра) робило стіни нижньої дороги під мостом Autobahn
+ * (на 5–7 м нижче) невидимою стіною поперек верхньої — суперники й автопілот там застрягали.
+ */
+export const WALL_HEIGHT = 3;
+
 export class Walls {
-  /** x0, z0, x1, z1, y (середня висота) на відрізок. */
+  /** x0, z0, x1, z1, y0, y1 на відрізок (`WALL_STRIDE`). */
   readonly seg: Float32Array;
   private readonly grid = new Grid(16);
   readonly count: number;
 
   constructor(edges: TrackEdge[]) {
     this.count = edges.length;
-    this.seg = new Float32Array(edges.length * 5);
+    this.seg = new Float32Array(edges.length * WALL_STRIDE);
     edges.forEach((e, i) => {
       const x0 = e.a.x, z0 = -e.a.z, x1 = e.b.x, z1 = -e.b.z;
-      this.seg.set([x0, z0, x1, z1, (e.a.y + e.b.y) / 2], i * 5);
+      this.seg.set([x0, z0, x1, z1, e.a.y, e.b.y], i * WALL_STRIDE);
       this.grid.add(i, Math.min(x0, x1) - 2, Math.min(z0, z1) - 2, Math.max(x0, x1) + 2, Math.max(z0, z1) + 2);
     });
   }
