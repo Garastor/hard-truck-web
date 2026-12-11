@@ -88,7 +88,7 @@ const HUD_CSS = `
 .nfs5-dhud .small { font-size: 13px; opacity: .85; }
 .nfs5-msg { position: fixed; left: 50%; top: 30%; transform: translateX(-50%); z-index: 15; pointer-events: none;
   color: #fff; font: 700 28px system-ui, sans-serif; text-shadow: 0 2px 4px #000; }
-.nfs5-race { position: fixed; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
+.nfs5-race { position: fixed; right: calc(10px + env(safe-area-inset-right)); top: calc(52px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
   color: #fff; font: 600 15px system-ui, sans-serif; text-align: right; text-shadow: 0 1px 3px #000; }
 .nfs5-race .big { font-size: 26px; }
 .nfs5-res { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 16; pointer-events: none;
