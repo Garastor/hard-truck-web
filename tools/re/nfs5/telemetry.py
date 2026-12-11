@@ -3,13 +3,16 @@
 
     python -I tools/re/nfs5/telemetry.py info                     # один знімок машини гравця
     python -I tools/re/nfs5/telemetry.py record SECS OUT.csv [--hz 32]
-    python -I tools/re/nfs5/telemetry.py auto [ТЕКА]              # чекає гру й заїзд, пише CSV кожного заїзду до виходу
+    python -I tools/re/nfs5/telemetry.py auto [ТЕКА]              # чекає гру й заїзд, пише CSV кожного заїзду до виходу;
+                                                                  # знімки вікна гри кожні 4 с — у ТЕКА/shots
     python -I tools/re/nfs5/telemetry.py analyze OUT.csv          # розгін, перемикання, гальмування, бічні прискорення
 
 Машина гравця: car = *(u32*)(0x5e8e2c + 4·*(u32*)0x65741c). Поза заїздом вказівник нульовий чи сміття — тоді чекаємо.
 Записи — за замовчуванням у re/telemetry/nfs5/ (не в git).
 """
 import csv
+import ctypes
+import ctypes.wintypes
 import math
 import os
 import struct
@@ -21,7 +24,15 @@ import procmem  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-EXE = b"porsche.exe"
+# Оригінал (Porsche.exe, 2012) і nfs5.exe сучасного патча 3.5 (config.exe, nfs5.ini) — та сама розкладка памʼяті:
+# усі адреси нижче трапляються в обох образах однакову кількість разів.
+EXES = (b"porsche.exe", b"nfs5.exe")
+
+
+def running_exe():
+    return next((e for e in EXES if procmem.find_pid(e)), None)
+
+
 CARS = 0x5E8E2C
 PLAYER = 0x65741C
 TICK = 0x606AC4
@@ -36,9 +47,17 @@ FIELDS = [
     ("x", 0x330, "f"), ("y", 0x334, "f"), ("z", 0x338, "f"),
     ("vx", 0x33C, "f"), ("vy", 0x340, "f"), ("vz", 0x344, "f"),
     ("speed", 0x35C, "f"),
-    ("up_y", 0x374, "f"),
-    ("fwd_x", 0x37C, "f"), ("fwd_z", 0x384, "f"),
-    ("yaw_rate", 0x38C, "f"),
+    # Орієнтація кузова (праворуч, вгору, вперед) — крен і тангаж рахує analyze; re/notes/nfs5/drive.md «Пам'ять».
+    ("rt_x", 0x364, "f"), ("rt_y", 0x368, "f"), ("rt_z", 0x36C, "f"),
+    ("up_x", 0x370, "f"), ("up_y", 0x374, "f"), ("up_z", 0x378, "f"),
+    ("fwd_x", 0x37C, "f"), ("fwd_y", 0x380, "f"), ("fwd_z", 0x384, "f"),
+    ("av_x", 0x388, "f"), ("yaw_rate", 0x38C, "f"), ("av_z", 0x390, "f"),
+    # Точки коліс (4×vec3, опущені на f56) — стиснення підвіски; стан тангажу dc4 і крену dc8 («Вертикаль»).
+    ("p0_x", 0x1DC, "f"), ("p0_y", 0x1E0, "f"), ("p0_z", 0x1E4, "f"),
+    ("p1_x", 0x1E8, "f"), ("p1_y", 0x1EC, "f"), ("p1_z", 0x1F0, "f"),
+    ("p2_x", 0x1F4, "f"), ("p2_y", 0x1F8, "f"), ("p2_z", 0x1FC, "f"),
+    ("p3_x", 0x200, "f"), ("p3_y", 0x204, "f"), ("p3_z", 0x208, "f"),
+    ("pitch_s", 0xDC4, "f"), ("roll_s", 0xDC8, "f"),
     ("boost", 0x54C, "f"),
     ("sum_lat", 0xD4C, "f"), ("sum_long", 0xD54, "f"),
     ("v_lat", 0xD58, "f"), ("v_fwd", 0xD60, "f"),
@@ -57,7 +76,7 @@ COLUMNS = ["t", "tick", "throttle", "brake"] + [f[0] for f in FIELDS] + [
 
 class Proc(procmem.Proc):
     def __init__(self):
-        super().__init__(EXE, "Porsche.exe")
+        super().__init__(running_exe() or EXES[0], "Porsche.exe / nfs5.exe")
 
     def u32(self, addr):
         b = self.read(addr, 4)
@@ -112,7 +131,59 @@ def cmd_info(p):
         print(f"  {k:12s} {v:.4f}" if isinstance(v, float) else f"  {k:12s} {v}")
 
 
-def record(p, car, secs, out, hz):
+class Shots:
+    """Знімки вікна гри (світло, туман, ефекти) у теку запису: лише клієнтська частина вікна, якщо воно не згорнуте."""
+
+    def __init__(self, pid, folder, every):
+        self.pid, self.folder, self.every, self.next = pid, folder, every, 0.0
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+
+    def _hwnd(self):
+        u = ctypes.windll.user32
+        found = []
+        proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def cb(h, _):
+            pid = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if pid.value == self.pid and u.IsWindowVisible(h) and not u.IsIconic(h):
+                found.append(h)
+            return True
+        u.EnumWindows(proto(cb), 0)
+
+        def area(h):
+            r = ctypes.wintypes.RECT()
+            u.GetClientRect(h, ctypes.byref(r))
+            return r.right * r.bottom
+        return max(found, key=area) if found else None  # найбільше вікно процесу — вікно гри
+
+    def tick(self, tag):
+        if self.every <= 0 or time.perf_counter() < self.next:
+            return
+        self.next = time.perf_counter() + self.every
+        h = self._hwnd()
+        if not h:
+            return
+        u = ctypes.windll.user32
+        r = ctypes.wintypes.RECT()
+        u.GetClientRect(h, ctypes.byref(r))
+        pt = ctypes.wintypes.POINT(0, 0)
+        u.ClientToScreen(h, ctypes.byref(pt))
+        if r.right < 64 or r.bottom < 64:
+            return
+        try:
+            from PIL import ImageGrab
+            img = ImageGrab.grab((pt.x, pt.y, pt.x + r.right, pt.y + r.bottom), all_screens=True)
+            os.makedirs(self.folder, exist_ok=True)
+            img.convert("RGB").save(os.path.join(self.folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}.jpg"), quality=88)
+        except Exception as e:
+            print(f"знімок не вдався: {e}")
+
+
+def record(p, car, secs, out, hz, shots=None):
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     t0 = time.perf_counter()
     n = 0
@@ -127,10 +198,12 @@ def record(p, car, secs, out, hz):
             if not r:
                 break
             w.writerow({k: (round(v, 5) if isinstance(v, float) else v) for k, v in r.items()})
+            if shots:
+                shots.tick(os.path.splitext(os.path.basename(out))[0])
             n += 1
             next_t += 1 / hz
             time.sleep(max(0, next_t - time.perf_counter()))
-    print(f"{out}: {n} рядків, {time.perf_counter() - t0:.1f} с")
+    print(f"{out}: {n} рядків, {time.perf_counter() - t0:.1f} с", flush=True)
 
 
 def cmd_record(p, secs, out, hz=32):
@@ -140,26 +213,30 @@ def cmd_record(p, secs, out, hz=32):
     record(p, car, float(secs), out, hz)
 
 
-def cmd_auto(folder=None, hz=32):
+def cmd_auto(folder=None, hz=32, shot_every=4.0):
     folder = folder or os.path.join(ROOT, "re", "telemetry", "nfs5")
-    print("Чекаю Porsche.exe… (Ctrl+C — стоп)")
+    print("Чекаю Porsche.exe чи nfs5.exe… (Ctrl+C — стоп)", flush=True)
+    shots = None
     p = None
     while True:
         if p is None:
-            if not procmem.find_pid(EXE):
+            if not running_exe():
                 time.sleep(1)
                 continue
             p = Proc()
-            print(f"гра знайдена, PID {p.pid}; чекаю заїзд")
-        if not procmem.find_pid(EXE):
-            print("гра закрита")
+            shots = Shots(p.pid, os.path.join(folder, "shots"), shot_every)
+            print(f"гра знайдена, PID {p.pid}; чекаю заїзд", flush=True)
+        if not running_exe():
+            print("гра закрита", flush=True)
             return
         car = p.player_car()
         if not car:
+            shots.tick("menu")
             time.sleep(0.5)
             continue
         name = time.strftime("%Y%m%d-%H%M%S")
-        record(p, car, 0, os.path.join(folder, f"{name}.csv"), hz)
+        print(f"заїзд почато: {name}", flush=True)
+        record(p, car, 0, os.path.join(folder, f"{name}.csv"), hz, shots)
 
 
 def load(path):
