@@ -977,11 +977,11 @@ export async function runFrontEnd(
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
     | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays' | 'showcase'
-    | 'tdnew' | 'tdused' | 'tdsetup';
+    | 'tdnew' | 'tdused' | 'tdsetup' | 'endofera' | 'koinfo';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', tdnew: 'testdriveoval', tdused: 'testdrivesquare', tdsetup: 'testdrivecarsetup', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', tdnew: 'testdriveoval', tdused: 'testdrivesquare', tdsetup: 'testdrivecarsetup', endofera: 'endofera', koinfo: 'knockoutraceinfo', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -990,7 +990,7 @@ export async function runFrontEnd(
     credits: 'credits', repair: 'repair',
   };
   const FACTORY_SCREENS: ScreenName[] = ['factory', 'fbrief', 'fmap', 'fteam', 'fwelcome', 'ffirst', 'flicense', 'flevel', 'fbadge', 'fprize', 'fdone'];
-  const KO_SCREENS: ScreenName[] = ['knockout', 'qknockout'];
+  const KO_SCREENS: ScreenName[] = ['knockout', 'qknockout', 'koinfo'];
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
   let toast: { text: string; until: number } | null = null;
@@ -1252,7 +1252,7 @@ export async function runFrontEnd(
 
   /** Заїзд нокауту: нова серія або наступний заїзд поточної. */
   const playKnockout = () => {
-    const quick = current === 'qknockout';
+    const quick = current === 'koinfo' ? !!ko?.quick : current === 'qknockout';
     if (!ko || ko.outcome || ko.quick !== quick)
       ko = newKnockout(quick, s.koOpponents, s.track, tracks.map((t) => t.file), s.reverse);
     ko.pending = { ts: Date.now() };
@@ -1672,7 +1672,8 @@ export async function runFrontEnd(
   const liftedPanels = new WeakSet<Layout>();
   async function show(name: ScreenName, push = true): Promise<void> {
     if (push && name !== current) stack.push(current);
-    if (name !== 'chrmovie') stopBoxMovie();
+    if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
+    if (name !== 'endofera') eraT0 = 0;
     current = name;
     const base = await assets.layout(LAYOUT[name]);
     const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : name === 'showcase' ? await showcaseLayout(base) : base;
@@ -1686,7 +1687,7 @@ export async function runFrontEnd(
     layoutCache.set(name, new Set(layout.items.map((i) => i.id)));
     if (name === 'single' && !layout.items.includes(FREE)) layout.items.push(FREE);
     if (name === 'factory' && !layout.items.includes(MISSION_PICK)) layout.items.unshift(MISSION_PICK);
-    if (KO_SCREENS.includes(name) && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
+    if (KO_SCREENS.includes(name) && name !== 'koinfo' && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
     if (name === 'chronicle') {
       // Невидима кнопка відео оригіналу перекривала б гортання — її замінює своя «відео...».
       for (let i = layout.items.length - 1; i >= 0; i--)
@@ -1862,7 +1863,8 @@ export async function runFrontEnd(
         if (name === 'career') drawRaces(g);
         if (name === 'factory') drawMissionInfo(g);
         if (name === 'flicense' || name === 'fbadge') drawRank(g);
-        if (KO_SCREENS.includes(name)) drawKnockout(g, name === 'qknockout');
+        if (KO_SCREENS.includes(name)) drawKnockout(g, name === 'koinfo' ? !!ko?.quick : name === 'qknockout');
+        if (name === 'endofera') drawEndOfEra(g);
         if (name === 'credits') drawCredits(g);
         if (name === 'used') drawUsed(g);
         if (name === 'showcase') {
@@ -1978,7 +1980,8 @@ export async function runFrontEnd(
         if (cs3) roomDealerIdx = di;
         if (menuRoom.id === 'ID_TRACK') {
           const e = name === 'prerace' ? selEvent() : undefined;
-          const tr = e ? trackById(e.races[viewRace(e)].track) : tracks[trackIndex()];
+          const kt = name === 'koinfo' && ko ? tracks.find((x) => x.file === ko!.tracks[ko!.round]) : undefined;
+          const tr = kt ?? (e ? trackById(e.races[viewRace(e)].track) : tracks[trackIndex()]);
           if (tr) menuRoom.setTrack(tr.art, tracks.indexOf(tr));
         }
       }
@@ -2430,6 +2433,69 @@ export async function runFrontEnd(
   };
 
   /** Стан серії нокауту. */
+  /**
+   * Кінець ери (`endofera.lay`, кімната ID_VICTORY; реверс 0x4fd4f0/0x4ff1f0 — re/notes/nfs5/fe.md): «флікбук» років
+   * від початку закритої ери до кінця наступної (кадр 0,1 с, рік і машини цього року — у випадковому місці, назва ери
+   * — по центру), далі «Вітаємо!» з пульсацією й згасанням, далі ролик `er<N+2>pc-av.mad` у віконці 416×348 з (112, 78):
+   * поява й згасання по 5 с, 20 с (після сучасної ери — фінал — 30 с), потім сам повертається до кар'єри.
+   * Відступи: шрифт Univers20b для всього; фони ер і блимання ліній не відтворено; призової машини (VictoryRoom) немає.
+   */
+  let eraShown = 0;
+  let eraT0 = 0;
+  const ERA_SPAN: [number, number][] = [[1950, 1989], [1970, 2000], [1950, 2000]];
+  const eraFont = await assets.font('Univers20b.ffn').catch(() => listFont);
+  const drawEndOfEra = (g: CanvasRenderingContext2D) => {
+    const now = performance.now();
+    if (!eraT0) eraT0 = now;
+    const t = (now - eraT0) / 1000;
+    const final = eraShown >= ERAS.length - 1;
+    const [y0, y1] = ERA_SPAN[Math.min(eraShown, 2)];
+    const flipEnd = (y1 - y0 + 1) * 0.1;
+    const congratsEnd = flipEnd + 2.5;
+    const movieLen = final ? 30 : 20;
+    const movieStart = flipEnd - 1;
+    const end = movieStart + movieLen;
+    const center = (f: typeof listFont, text: string, y: number, color: string) =>
+      f.draw(g, text, Math.round(320 - f.measure(text) / 2), y, color);
+    if (t < flipEnd) {
+      const k = Math.floor(t / 0.1);
+      const year = y0 + k;
+      // Псевдовипадкове місце для кадру (як rand() оригіналу: x 178…461, y 128…351).
+      const h = (k * 2654435761) >>> 0;
+      const x = 178 + (h % 284);
+      const y = 128 + ((h >>> 9) % 224);
+      eraFont.draw(g, String(year), x, y, '#ffb400');
+      cars.filter((c) => c.year === year).slice(0, 3).forEach((c, i) => smallFont.draw(g, c.name.replace(/^'/, ''), x, y + 22 + i * 11, '#ffffff'));
+      center(eraFont, strings.get(ERAS[Math.min(eraShown + (final ? 0 : 1), 2)]), 240, '#ffffff');
+    } else if (t < congratsEnd) {
+      const u = (t - flipEnd) / (congratsEnd - flipEnd);
+      const scale = u < 0.5 ? 1.8 - 0.8 * (u / 0.5) : 1 + (u - 0.5) * 2;
+      g.save();
+      g.globalAlpha = Math.max(0.05, 1 - u * 0.95);
+      g.translate(320, 240);
+      g.scale(scale, scale);
+      g.translate(-320, -240);
+      center(eraFont, OWN.eraCongrats, 232, '#ffb400');
+      g.restore();
+    }
+    if (t >= movieStart) {
+      const movie = boxMovie(MOVIES.era(Math.min(4, eraShown + 2)));
+      const frame = movie?.frame();
+      if (frame) {
+        const mt = t - movieStart;
+        g.save();
+        g.globalAlpha = Math.max(0, Math.min(1, mt / 5, (movieLen - mt) / 5));
+        g.drawImage(frame, 112, 78, 416, 348);
+        g.restore();
+      }
+    }
+    if (t >= end && current === 'endofera') {
+      eraT0 = 0;
+      stopBoxMovie();
+      back();
+    }
+  };
+
   const drawKnockout = (g: CanvasRenderingContext2D, quick: boolean) => {
     const f = smallFont;
     const run = ko && ko.quick === quick ? ko : null;
@@ -2670,6 +2736,12 @@ export async function runFrontEnd(
     const sel = events[cs.selected];
     if (!cs.active && sel && (cs.completed[sel.index] ?? 0) > 0) cs.selected = selEventFresh()?.index ?? cs.selected;
     await show('career');
+    if (cs.eraEnd !== undefined && cs.eraEnd !== null) {
+      // Ера щойно закрилась — заставка й ролик наступної ери (0x4fd4f0), далі — назад до кар'єри.
+      eraShown = cs.eraEnd;
+      cs.eraEnd = null;
+      await show('endofera');
+    }
     if (cs.news.length) say(cs.news.join(' · '), 6000);
     cs.news = [];
     saveCareer(cs);
@@ -2688,6 +2760,8 @@ export async function runFrontEnd(
   if (backTo === 'knockout' && ko) {
     await show('single');
     await show(ko.quick ? 'qknockout' : 'knockout');
+    // Серія триває — проміжний екран над кімнатою траси наступного заїзду (оригінал: стек [корінь, knockoutraceinfo]).
+    if (!ko.outcome) await show('koinfo');
     if (ko.news.length) say(ko.news.join(' · '), 6000);
     ko.news = [];
     saveKnockout(ko);
