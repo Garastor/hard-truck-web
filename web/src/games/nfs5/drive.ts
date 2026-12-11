@@ -22,7 +22,10 @@ import { parseFsh, type Fsh } from './formats/fsh';
 import { parseTpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
-import { buildCar, buildTrack, sceneObjects } from './render/crpScene';
+import { buildCar, buildTrack, sceneObjects, setCockpit } from './render/crpScene';
+import { createHud, type Hud } from './ui/hud';
+import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
+import { currentPlayerName } from './fe/profiles';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
@@ -133,6 +136,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
   const steer = new THREE.Box3();
   const hood = new THREE.Box3();
   const driver: THREE.Object3D[] = [];
+  const head = new THREE.Box3();
   group.updateMatrixWorld(true);
   for (const node of group.children) {
     const box = new THREE.Box3().setFromObject(node);
@@ -146,6 +150,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
     if (node.name === 'Steer') steer.union(box);
     if (node.name === 'HoodOut') hood.union(box);
     if (/^(DriverBody|LODDriver)/.test(node.name)) driver.push(node);
+    if (/^DriverBody/.test(node.name)) head.union(box);
   }
   if (body.isEmpty()) body.setFromObject(group);
   const size = body.getSize(new THREE.Vector3());
@@ -173,15 +178,17 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
     node.userData.left = c.x > 0;
     wheelNodes.push(node);
   }
-  // Камери (ГІПОТЕЗИ, підібрано на око): з капота — над задньою кромкою капота; з кабіни — за кермом, очі на
-  // 12 см вище обода й 42 см позаду.
+  // Камери (ГІПОТЕЗИ, підібрано на око): з капота — над задньою кромкою капота; з кабіни — у точці голови водія:
+  // над віссю керма (x), 8 см нижче верху `DriverBody`, 20 см попереду його задньої межі; без водія — за кермом.
   const views: CarViews = {
     hood: hood.isEmpty()
       ? new THREE.Vector3(0, body.max.y - 0.1, ctr.z + size.z * 0.15)
       : new THREE.Vector3(0, hood.max.y + 0.12, hood.min.z + 0.1),
     eye: steer.isEmpty()
       ? new THREE.Vector3(size.x * 0.18, body.max.y - 0.18, ctr.z)
-      : new THREE.Vector3((steer.min.x + steer.max.x) / 2, steer.max.y + 0.12, (steer.min.z + steer.max.z) / 2 - 0.42),
+      : head.isEmpty()
+        ? new THREE.Vector3((steer.min.x + steer.max.x) / 2, steer.max.y + 0.12, (steer.min.z + steer.max.z) / 2 - 0.42)
+        : new THREE.Vector3((steer.min.x + steer.max.x) / 2, head.max.y - 0.08, head.min.z + 0.2),
     driver,
   };
   return { geo: { wheels, wheelRadius: radius, size: [size.x, size.y, size.z] }, wheelNodes, views };
@@ -255,8 +262,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   ctx.setStatus(`Завантаження машини ${opts.car}…`);
   // Запис машини в базі меню: файл фізики й звуку (без бази — `default.sim`).
-  const db = await source.read('FEData/Data/nfs5.car').then(parseCarDb).catch(() => []);
+  const dbRaw = await source.read('FEData/Data/nfs5.car').catch(() => null);
+  const db = dbRaw ? parseCarDb(dbRaw) : [];
   const record = pickCar(db, opts.car, opts.style, opts.carId);
+  // Прилади машини (табло й стрілки салону) — запис з тим самим номером, що в parseCarDb.
+  const gauges = dbRaw && record ? parseCarGauges(dbRaw)[db.indexOf(record)] ?? null : null;
   const [carRaw, tpgRaw, simRaw, clrRaw, aisRaw, ...sharedRaw] = await Promise.all([
     source.read(`CarModel/${opts.car}.crp`),
     source.read(`CarModel/${opts.car}.tpg`),
@@ -502,6 +512,18 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   dbg.className = 'nfs5-dbg';
   dbg.hidden = !params.has('debug');
   document.body.append(style, hud, raceHud, msg, results, dbg);
+  // Табло «Вигляду» (ui/hud.ts, DashHud): шкали, передача, місце, коло, час, мінікарта. Не вдалося — HTML-табло.
+  let lookHud: Hud | null = null;
+  if (gauges) {
+    try {
+      lookHud = await createHud(source, { gauges, units: 'kmh', slices: trackSlices(crp) });
+      (ctx.overlay ?? document.body).append(lookHud.element);
+      hud.hidden = true;
+      raceHud.hidden = true;
+    } catch (e) {
+      console.warn('NFS5: табло DashHud не завантажилось', e);
+    }
+  }
 
   let camMode: CameraMode = CAMERAS[fe.camera ?? 0] ?? 'chase';
   let paused = false;
@@ -530,6 +552,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     stopSound();
     input.dispose();
     hud.remove();
+    lookHud?.dispose();
+    lookHud?.element.remove();
     raceHud.remove();
     msg.remove();
     results.remove();
@@ -608,7 +632,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         recorded = true;
         // Рекорд траси (fe/records.ts) — лише якщо гравець їхав сам, без автопілота.
         writeResult(true);
-        if (!usedAutopilot) addRecord(t, opts.reverse, { player: 'гравець', car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
+        if (!usedAutopilot) addRecord(t, opts.reverse, { player: currentPlayerName(), car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
       }
       for (const r of race.racers) {
         // Вилетіла чи застрягла (стоїть 5 с після старту; гравець — лише на автопілоті) — назад на маршрут.
@@ -713,17 +737,40 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camera.fov = camMode === 'hood' ? 70 : 75;
       camInit = false;
     }
-    for (const n of views.driver) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
-    camera.near = camMode === 'cockpit' ? 0.05 : 0.2;
+    for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
+    camera.near = camMode === 'cockpit' ? 0.02 : 0.2;
+    // Кермо й стрілки салону (суглоби 5, 11, 12). Кермо — від положення керма гри (±127 од.): повний поворот —
+    // ±135° (ГІПОТЕЗА; додатний — ліворуч, як і steerUnits).
+    setCockpit(carScene, {
+      steer: (car.steerUnits / 127) * 2.36,
+      needles: gauges ? cockpitNeedles(gauges, car.displayRpm, Math.abs(car.forwardSpeed)) : undefined,
+    });
     camera.updateProjectionMatrix();
   };
 
   const updateHud = () => {
+    if (lookHud) {
+      const me = race?.racers.find((x) => x.player);
+      const st = race?.standings();
+      lookHud.update({
+        speed: Math.abs(car.forwardSpeed),
+        rpm: car.displayRpm,
+        gear: car.gear,
+        place: me && st ? st.indexOf(me) + 1 : undefined,
+        cars: st?.length,
+        lap: race && me && race.path.loop ? race.lapOf(me) : undefined,
+        laps: race && race.path.loop ? race.laps : undefined,
+        time: race && me ? me.finish ?? race.raceTime : simTime,
+        player: { x: car.pos[0], z: car.pos[2], heading: car.yaw },
+        others: opponents.map((o) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw })),
+      });
+    }
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
     const gear = car.gear < 0 ? 'R' : car.gear === 0 ? 'N' : String(car.gear);
     hud.innerHTML = `<div class="spd">${kmh}</div><div>км/год · ${gear}${car.automatic ? '' : ' (ручна)'}</div>` +
       `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}${car.damage ? ` · пошкодження ${Math.round(car.damage.total)}%` : ''}</div>`;
     if (race) updateRaceHud(race);
+    if (lookHud) raceHud.hidden = true;
     if (!dbg.hidden) {
       dbg.textContent =
         `pos ${car.pos.map((x) => x.toFixed(1)).join(' ')}\n` +
@@ -907,6 +954,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     traffic,
     get damage() {
       return car.damage;
+    },
+    carScene,
+    get hud() {
+      return lookHud;
     },
     record,
     get sound() {
