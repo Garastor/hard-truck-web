@@ -16,7 +16,7 @@ import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixe
 import { carLodIndex, carScreenSize } from './carLod';
 import { buildCarDriver, driverTypes, type CarDriver } from './carDriver';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
-import { buildTrackFlares, trackFlarePoints, type TrackFlarePoint } from './trackFlares';
+import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
 import type { FlareDef } from '../formats/flareDat';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
@@ -203,7 +203,7 @@ export interface TrackScene {
    * Відблиски ліхтарів траси (render/trackFlares.ts): `flares.setArt(parseFlareDat(Render/flare.dat), common.fsh)`
    * один раз — далі малюються самі (група вже в `group`).
    */
-  flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number };
+  flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number; hidden(): number };
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -540,11 +540,13 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       const tr = articleTransform(crp, a, 0);
       return tr ? new THREE.Matrix4().fromArray(tr) : null;
     }),
+    trackOccluders(crp),
   );
   group.add(flareSet.object);
   const flares: TrackScene['flares'] = {
     points: flareSet.points,
     quads: flareSet.quads,
+    hidden: flareSet.hidden,
     setArt(defs, common) {
       const made = new Map<string, THREE.Texture | null>();
       flareSet.setArt(defs, (name) => {

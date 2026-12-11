@@ -28,8 +28,12 @@ import { nearestSlice } from '../formats/slices';
 import { fshTexture } from './crpScene';
 import { LIGHTNING_CALLS, LightningPainter, Storm, ltmpLimits } from './lightning';
 
-/** Дальність виду світу в оригіналі (основний вид; дзеркало заднього виду — 200). */
-export const VIEW_DISTANCE = 400;
+/**
+ * Дальня площина основного виду, як в оригіналі: усі види створюються з n = 0,15, f = 700 (0x4672f0, типові 0x4677e0).
+ * Світ обрізає дальність огляду D з `.key` (≤ 600, crpScene `update`), не ця площина. Поле `+0x120` виду (400,
+ * дзеркало — 200) дальньою площиною не є.
+ */
+export const VIEW_DISTANCE = 700;
 const SKY_NEAR = 0.15;
 const SKY_FAR = 700;
 const HORIZON_RADIUS = 400;

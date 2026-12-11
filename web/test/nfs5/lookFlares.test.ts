@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { articleTransform, parseCrp } from '@nfs5/formats/crp';
 import { FLARE_RECORD, parseFlareDat } from '@nfs5/formats/flareDat';
 import { isTemplate } from '@nfs5/render/crpScene';
-import { trackFlarePoints } from '@nfs5/render/trackFlares';
+import { occluded, trackFlarePoints, trackOccluders } from '@nfs5/render/trackFlares';
 import { NFS5_DIR } from '../gameDirs';
 
 const DAT = join(NFS5_DIR, 'GameData', 'Render', 'flare.dat');
@@ -48,5 +48,17 @@ describe.skipIf(!existsSync(DAT))('NFS5 ліхтарі траси (flare.dat, ef
     expect(pts.length).toBe(463);
     // Напрям — угору (у 456 з 471 записів рівно (0, 1, 0)).
     expect(pts.filter((p) => p.dir.y > 0.99).length).toBeGreaterThan(440);
+  });
+
+  it.skipIf(!existsSync(AUTOBAHN))('Autobahn: 62 оклюдери `Vis ` (стіни в плані XZ) ховають відблиски за ними', () => {
+    const crp = parseCrp(new Uint8Array(readFileSync(AUTOBAHN)));
+    const occ = trackOccluders(crp);
+    expect(occ.length / 4).toBe(62);
+    // Відрізок поперек середини першої стіни її перетинає, такий самий поза кінцем стіни — ні.
+    const [ax, az, bx, bz] = occ.subarray(0, 4);
+    const mx = (ax + bx) / 2, mz = (az + bz) / 2, nx = -(bz - az) / 4, nz = (bx - ax) / 4;
+    expect(occluded(occ.subarray(0, 4), mx - nx, mz - nz, mx + nx, mz + nz)).toBe(true);
+    const ox = bx + (bx - ax), oz = bz + (bz - az);
+    expect(occluded(occ.subarray(0, 4), ox - nx, oz - nz, ox + nx, oz + nz)).toBe(false);
   });
 });
