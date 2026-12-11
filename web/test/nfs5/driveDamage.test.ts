@@ -37,3 +37,24 @@ describe('NFS5 пошкодження (physics/damage.ts)', () => {
     expect(front.engine).toBeCloseTo(60);
   });
 });
+
+describe('NFS5: знос кар\'єри на старті (Damage.wear)', () => {
+  it('вузол = знос групи + зони заїзду (≤ 100); результат заїзду — без зносу', () => {
+    const d = new Damage(0);
+    d.wear = { ENGINE: 40, BRAKES: 20, SUSPENSION: 30, SHOCKS: 10, BODYWORK: 50 };
+    expect(d.engine).toBe(40);
+    expect(d.brakes).toBe(20);
+    expect(d.suspension).toBeCloseTo(20, 5);
+    expect(d.aero).toBe(50);
+    expect(d.tires).toBe(0);
+    expect(d.total).toBe(0);
+    d.zones[1] = 80;
+    expect(d.engine).toBe(80);
+    d.zones.fill(100);
+    expect(d.engine).toBe(100);
+    d.zones.fill(0);
+    d.zones[0] = 40;
+    expect(d.raceNodes().brakes).toBe(10);
+    expect(d.brakes).toBe(30);
+  });
+});

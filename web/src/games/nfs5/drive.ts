@@ -36,6 +36,7 @@ import { RESULT_KEY, type RaceResult } from './fe/career';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
+import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
 import { parseParticleIni } from './formats/particles';
 import { Traffic } from './race/traffic';
@@ -88,6 +89,11 @@ export interface DriveOptions {
   /** Машини суперників по черзі (номери записів `nfs5.car`; i-й суперник — i-й запис, по колу) — кар'єра. */
   opponentCars?: number[];
   damage?: number;
+  /**
+   * Знос машини кар'єри на старті: групи `fe/repair.ts` (ENGINE, BRAKES, TRANSMISSION, SUSPENSION, SHOCKS, BODYWORK,
+   * SWAYBARS, TIRES, COSMETIC) 0…100; адреса — `&wear=` 9 чисел через кому в цьому порядку. Діє лише з пошкодженнями.
+   */
+  wear?: Partial<Record<string, number>>;
   /**
    * Випробування Factory Driver: номер запису `nfs5.fac` (0…33; адреса — `&mission=<номер>`). Решта береться із
    * запису (код сцени, ліміт часу, кола, суперники); `timeLimit` — заміна ліміту.
@@ -385,6 +391,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   }
   const precip = partFsh ? buildPrecipitation(partFsh) : null;
   if (precip) scene.add(precip.object);
+  // Краплі на лобовому склі (render/rainDrops.ts, лише в салоні): точки `Wn` моделі, текстура `SPLT` з common.fsh.
+  const glassPts = windshieldPoints(carCrp);
+  const rainDrops = glassPts ? buildRainDrops(glassPts, commonFsh?.images.find((i) => i.name.trim() === 'SPLT') ?? null) : null;
+  if (rainDrops) carScene.group.add(rainDrops.object);
   interface CarFx { glares: CarGlares | null; particles: CarParticles | null }
   const makeFx = (crpModel: typeof carCrp, group: THREE.Object3D, detail: number): CarFx => {
     const glares = commonFsh ? buildCarGlares(crpModel, commonFsh) : null;
@@ -396,7 +406,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const playerFx = makeFx(carCrp, carScene.group, 1);
 
   // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
-  if (damageOn) car.damage = new Damage(sim.engineLayout);
+  if (damageOn) {
+    car.damage = new Damage(sim.engineLayout);
+    if (opts.wear) car.damage.wear = { ...opts.wear };
+  }
 
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
@@ -763,7 +776,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (!d) return res;
     const r = (v: number) => Math.round(v * 10) / 10;
     res.damageZones = Array.from(d.zones, r);
-    res.damageNodes = { engine: r(d.engine), transmission: r(d.gearbox), brakes: r(d.brakes), suspension: r(d.suspension), tires: r(d.tires) };
+    // Лише цей заїзд (без зносу зі старту): меню додає його до збереженого.
+    const n = d.raceNodes();
+    res.damageNodes = { engine: r(n.engine), transmission: r(n.transmission), brakes: r(n.brakes), suspension: r(n.suspension), tires: r(n.tires) };
     return res;
   };
   const writeResult = (finished: boolean) => {
@@ -1261,6 +1276,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     lightUp.set(0, 1, 0).applyQuaternion(carRoot.quaternion);
     trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, night);
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
+    rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit');
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
     let cop: { x: number; y: number; z: number; yaw: number } | null = null;
     let best = 180;
@@ -1333,6 +1349,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     carScene,
     missionPilot,
     precip,
+    rainDrops,
     trackScene,
     renderer,
     layers,
