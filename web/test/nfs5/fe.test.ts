@@ -14,6 +14,7 @@ import { parseTrackDb } from '@nfs5/formats/trackDb';
 import { carSpecs } from '@nfs5/formats/carSpecs';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseFac } from '@nfs5/formats/fac';
+import { parsePrt } from '@nfs5/formats/prt';
 import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
 import { chronItems, chronRows } from '@nfs5/fe/chronicle';
 import { FACTORY_UK } from '@nfs5/fe/factoryStrings';
@@ -145,6 +146,7 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     const tracks = new Set(parseTrackDb(read('FEData/Data/nfs5.trk')).map((t) => t.id));
     const loc = parseLoc(read('FEData/Locale/festrings.loc'));
     const en = (id: number) => loc.get(id);
+    const partIds = new Set(parsePrt(read('FEData/Data/nfs5.prt')).map((p) => p.id));
     for (const e of ev) {
       expect(e.era).toBeGreaterThanOrEqual(521);
       expect(e.era).toBeLessThanOrEqual(526);
@@ -158,7 +160,18 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
       }
       for (const id of [e.shortId, e.nameId, e.descId, e.restrictionId]) expect(en(id), `${e.index}: ${id}`).toBeTruthy();
       expect(e.opponents).toBe(7);
+      // Суперники: водії 31…37 (записи nfs5.per), машини з nfs5.car, деталі з nfs5.prt.
+      expect(e.rivals.length).toBe(7);
+      for (const r of e.rivals) {
+        expect(r.driver).toBeGreaterThanOrEqual(31);
+        expect(r.driver).toBeLessThanOrEqual(37);
+        expect(cars.has(r.car), `${e.index}: суперник ${r.car}`).toBe(true);
+        expect(r.parts.length).toBeGreaterThan(0);
+        for (const p of r.parts) expect(partIds.has(p), `${e.index}: деталь ${p}`).toBe(true);
+      }
     }
+    expect(ev[0].rivals.map((r) => r.driver)).toEqual([31, 32, 33, 34, 35, 36, 37]);
+    expect(ev[0].rivals[0]).toEqual({ driver: 31, car: 76, parts: [629, 42, 54, 50, 45, 27, 52, 56, 68, 39, 89] });
     expect(ev.filter((e) => e.era === 521).length).toBe(6);
     const first = ev[0];
     expect(en(first.nameId)).toBe('356 Challenge');

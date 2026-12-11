@@ -34,7 +34,7 @@ import {
   buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
-import { carParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
+import { carParts, driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
 import { parseFac, type FacMission } from '../formats/fac';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
@@ -217,7 +217,13 @@ export async function runFrontEnd(
       },
     }),
   );
-  const start = (opts: Omit<DriveOptions, 'onExit'>) => {
+  /**
+   * Поля кар'єри, які «Їзда» додає до DriveOptions (погоджено координацією): `wear` — знос машини гравця на старт
+   * (група → 0…100, ключі малими: engine, brakes…), `opponentDrivers` — водії суперників (`id` записів `nfs5.per`).
+   * Поки «Їзда» їх не читає — ігноруються.
+   */
+  type CareerExtras = { wear?: Partial<Record<Lowercase<Group>, number>>; opponentDrivers?: number[] };
+  const start = (opts: Omit<DriveOptions, 'onExit'> & CareerExtras) => {
     stopMusic();
     stopOvalMovie();
     startDrive(opts);
@@ -292,9 +298,10 @@ export async function runFrontEnd(
   };
   // Знос і ремонт (fe/repair.ts): прапорці QUICKFIX.<група> екрана ремонту, деталі й рік для цін.
   const quickfix = new Set<Group | 'OVERALL'>();
+  const stock = stockParts(events);
   const ownedParts = () => {
     const c = ownedRec();
-    return c ? carParts(c, assets.parts) : [];
+    return c ? carParts(c, assets.parts, stock) : [];
   };
   const repairYear = () => (cs ? careerYear(cs, events, assets.cars) : 1950);
   /** `OwnedCars.Car(<ГРУПА>DAMAGE[COST])`: стан 0…100 чи ціна ремонту. */
@@ -847,12 +854,21 @@ export async function runFrontEnd(
   };
 
   /** Кар'єра: випадкові машини з дозволених подією (*гіпотеза* — машин суперників з nfs5.trn не розібрано). */
+  /** Машини суперників події: свої машини з `nfs5.trn` (k-й суперник — k-й запис), без моделі — випадкова з дозволених. */
   const eventOpponentCars = (e: TrnEvent): number[] => {
     const pool = e.cars.filter((id) => {
       const r = carById(id);
       return r && models.has(r.crp.toLowerCase());
     });
-    return pool.length ? Array.from({ length: e.opponents }, () => pool[Math.floor(Math.random() * pool.length)]) : [];
+    const loaded = (id: number) => {
+      const r = carById(id);
+      return !!r && models.has(r.crp.toLowerCase());
+    };
+    if (!pool.length && !e.rivals.some((r) => loaded(r.car))) return [];
+    return Array.from({ length: e.opponents }, (_, k) => {
+      const own = e.rivals[k]?.car;
+      return own !== undefined && loaded(own) ? own : pool.length ? pool[Math.floor(Math.random() * pool.length)] : e.rivals.find((r) => loaded(r.car))!.car;
+    });
   };
 
   const play = () => {
@@ -897,6 +913,8 @@ export async function runFrontEnd(
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: Math.min(2, skillLevel(race.skill)), damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
       ...(oppCars.length ? { opponentCars: oppCars } : {}),
+      ...(oppCars.length ? { opponentDrivers: e.rivals.slice(0, e.opponents).map((r) => r.driver) } : {}),
+      ...(o.wear && overallDamage(o.wear) > 0 ? { wear: driveWear(o.wear) } : {}),
     });
   };
 
