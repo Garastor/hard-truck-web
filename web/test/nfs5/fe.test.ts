@@ -108,6 +108,12 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     for (const c of players) expect(models.has(c.crp.toLowerCase()), c.crp).toBe(true);
     // Стиль — номер секції [styleN] у .tpg мінус 1 (356 A 1600 Super Coupé → style10 «16SuperCoupe»).
     expect(cars.find((c) => c.name === "'56 356 A 1600 Super Coupé")?.style).toBe(9);
+    // Палітра фарбування: 19 пар «кузов, S1, S2» і 5 кольорів салону (збігаються з секцією 1 `356_1.clr`).
+    expect(cars[0].palette.length).toBe(19);
+    expect(cars[0].palette[0]).toEqual({ body: { r: 243, g: 255, b: 204 }, s1: { r: 255, g: 0, b: 0 }, s2: { r: 0, g: 0, b: 0 } });
+    expect(cars[0].interior.length).toBe(5);
+    expect(cars[0].interior[0]).toEqual({ r: 98, g: 99, b: 100 });
+    for (const c of players) expect(c.palette.length, c.name).toBeGreaterThan(0);
   });
 
   it('nfs5.trk: 15 трас, файли й картинки на місці', () => {

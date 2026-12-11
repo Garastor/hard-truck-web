@@ -7,11 +7,18 @@
 import * as THREE from 'three';
 import type { FileSource } from '@shared/source';
 import { NFS5_CAR_SHARED } from '../files';
-import type { ClrSection } from '../formats/clr';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
+import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCar, type CarScene } from '../render/crpScene';
+
+/** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
+export function paintKey(p: CarPaint | null): string {
+  if (!p) return '-';
+  const c = paintColors(p).map((x) => `${x.r},${x.g},${x.b}`).join(';');
+  return `${c}|${p.package ?? p.section?.stripePackage ?? 0}|${p.license ?? ''}|${p.raceNumber ?? -1}`;
+}
 
 export class Car3d {
   private scene = new THREE.Scene();
@@ -20,6 +27,8 @@ export class Car3d {
   private current: THREE.Group | null = null;
   private currentScene: CarScene | null = null;
   private shared: Promise<Map<string, Fsh>> | null = null;
+  /** Спільні файли фарби (`packages.ini`, шрифти номерів) — раз на меню. */
+  private kit: Promise<PaintKit> | null = null;
   private wanted = '';
   /** Прямокутник поля в CSS-пікселях (null — сховано). */
   rect: { x: number; y: number; w: number; h: number } | null = null;
@@ -40,22 +49,27 @@ export class Car3d {
     this.scene.add(back);
   }
 
-  /** Показати машину (crp — модель, style — номер стилю з 0, paint — секція `.clr`). Те саме вдруге — нічого. */
-  async show(crp: string, style: number, paint: ClrSection | null = null): Promise<void> {
-    const key = `${crp}#${style}#${paint ? paint.colors.map((c) => `${c.r},${c.g},${c.b}`).join(';') : '-'}`;
+  /**
+   * Показати машину (crp — модель, style — номер стилю з 0, paint — фарба за оригіналом: кольори, пакет смуг,
+   * номерний знак; render/carPaint.ts). Те саме вдруге — нічого.
+   */
+  async show(crp: string, style: number, paint: CarPaint | null = null): Promise<void> {
+    const key = `${crp}#${style}#${paintKey(paint)}`;
     if (key === this.wanted) return;
     this.wanted = key;
     this.shared ??= Promise.all(
       NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await this.source.read(`CarModel/${f}`))] as const),
     ).then((e) => new Map(e));
-    const [raw, tpgRaw, shared] = await Promise.all([
+    this.kit ??= loadPaintKit(this.source);
+    const [raw, tpgRaw, shared, kit] = await Promise.all([
       this.source.read(`CarModel/${crp}.crp`),
       this.source.read(`CarModel/${crp}.tpg`),
       this.shared,
+      this.kit,
     ]);
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
-    const built = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint: paint ? { section: paint } : null });
+    const built = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint: paint ? { kit, ...paint } : null });
     const car = built.group;
     const box = new THREE.Box3().setFromObject(car);
     const c = box.getCenter(new THREE.Vector3());

@@ -47,6 +47,14 @@ export interface OwnedCar {
   parts?: number[];
   /** Налаштування гаража (fe/tuning.ts); немає — заводські. */
   tuning?: import('./tuning').Tuning;
+  /**
+   * Фарбування (paintshop.lay): номери в палітрі `nfs5.car` — смуга 1 (`s1`), смуга 2 (`s2`), салон (`interior`);
+   * `pkg` — пакет смуг 0…7 (`packages.ini`, 0 — без смуг). Немає — як у секції `.clr` кольору `color`.
+   */
+  s1?: number;
+  s2?: number;
+  interior?: number;
+  pkg?: number;
 }
 
 /** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, очки 8 учасників (0 — гравець). */

@@ -27,6 +27,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
+import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Choice, type Hit } from './screen';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
@@ -35,7 +36,7 @@ import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILY, CHRON_WIDTH, chronIcon, chronItems, composeChron, type ChronItem } from './chronicle';
 import {
   ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
-  buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
+  buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
 } from './career';
 import {
   ACCESSOR_KEY, GEAR_ROWS, RANGE, driveTuning, fraction, gearText, gearValue, setFraction, step, stepGear, value, valueText,
@@ -541,6 +542,23 @@ export async function runFrontEnd(
     }
     return p;
   };
+  /**
+   * Фарба 3D-машини за оригіналом (render/carPaint.ts): кузов — секція `.clr` кольору (чи палітра `nfs5.car`, якщо
+   * `.clr` немає), смуги 1/2 і салон — вибрані у фарбуванні кольори палітри, пакет смуг, номерний знак — ім'я гравця.
+   */
+  const rgbOf = (c: { r: number; g: number; b: number } | undefined) => (c ? { r: c.r, g: c.g, b: c.b } : undefined);
+  const carPaint = (c: CarRecord, color: number, section: ClrSection | null, o?: OwnedCar): CarPaint | null => {
+    const pal = c.palette;
+    const base = pal[Math.min(color, pal.length - 1)];
+    const sec = section?.colors ?? [];
+    const body = rgbOf(sec[0]) ?? base?.body;
+    if (!body) return null;
+    const s1 = (o?.s1 !== undefined ? pal[o.s1]?.s1 : undefined) ?? rgbOf(sec[1]) ?? base?.s1 ?? body;
+    const s2 = (o?.s2 !== undefined ? pal[o.s2]?.s2 : undefined) ?? rgbOf(sec[2]) ?? base?.s2 ?? body;
+    const int = (o?.interior !== undefined ? c.interior[o.interior] : undefined) ?? rgbOf(sec[3]) ?? c.interior[0] ?? body;
+    return { colors: [body, s1, s2, int], package: o?.pkg ?? section?.stripePackage ?? 0, license: profile()?.name ?? null };
+  };
+  const css = (c: { r: number; g: number; b: number }) => `rgb(${c.r},${c.g},${c.b})`;
   let currentPaints: Paint[] = [];
   const refreshPaints = async () => {
     currentPaints = await carPaints(car().crp);
@@ -661,6 +679,27 @@ export async function runFrontEnd(
       }
       case 'DealerCar.Colour':
         return { labels: dealerPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`), index: dealerColor, swatches: dealerPaints.map((p) => p.main) };
+      case 'OwnedCar.S1Colour':
+      case 'OwnedCar.S2Colour':
+      case 'OwnedCar.IntColour': {
+        // Фарбування: смуги 1/2 — пари до кольорів кузова в палітрі `nfs5.car`, салон — окремий список (+0x528).
+        const c = ownedRec();
+        const o = ownedCar();
+        if (!c || !o) return null;
+        const int = acc === 'OwnedCar.IntColour';
+        const list = int ? c.interior : c.palette.map((x) => (acc === 'OwnedCar.S1Colour' ? x.s1 : x.s2));
+        if (!list.length) return null;
+        const cur = int ? o.interior : acc === 'OwnedCar.S1Colour' ? o.s1 : o.s2;
+        const index = Math.min(cur ?? (int ? 0 : o.color), list.length - 1);
+        return { labels: list.map((_, i) => `${strings.get(15008)} ${i + 1}`), index, swatches: list.map(css) };
+      }
+      case 'OwnedCar.PackageNum': {
+        const o = ownedCar();
+        const c = ownedRec();
+        if (!o || !c) return null;
+        const sec = ownedPaints.get(c.crp.toLowerCase())?.[o.color]?.section;
+        return { labels: OWN.paintPackages, index: Math.min(o.pkg ?? sec?.stripePackage ?? 0, OWN.paintPackages.length - 1) };
+      }
       case 'Tournament.RemainingTracks': {
         const e = selEvent();
         return e ? { labels: e.races.map((_, k) => raceLabel(e, k)), index: viewRace(e) } : null;
@@ -802,10 +841,19 @@ export async function runFrontEnd(
       case 'UsedCar.Car':
         usedIdx = i;
         break;
-      case 'OwnedCar.ExtColour': {
+      case 'OwnedCar.ExtColour':
+      case 'OwnedCar.S1Colour':
+      case 'OwnedCar.S2Colour':
+      case 'OwnedCar.IntColour':
+      case 'OwnedCar.PackageNum': {
+        // Фарбування безкоштовне й пишеться одразу в машину, як в оригіналі.
         const o = ownedCar();
         if (o && cs) {
-          o.color = i;
+          if (acc === 'OwnedCar.ExtColour') o.color = i;
+          else if (acc === 'OwnedCar.S1Colour') o.s1 = i;
+          else if (acc === 'OwnedCar.S2Colour') o.s2 = i;
+          else if (acc === 'OwnedCar.IntColour') o.interior = i;
+          else o.pkg = i;
           saveCareer(cs);
         }
         break;
@@ -1931,12 +1979,12 @@ export async function runFrontEnd(
         if (!o || !c) return sl.view3d.hide();
         const p = ownedPaints.get(c.crp.toLowerCase());
         if (!p) void carPaints(c.crp).then((x) => ownedPaints.set(c.crp.toLowerCase(), x));
-        return void sl.view3d.show(c.crp, c.style, p?.[o.color]?.section ?? null);
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, p?.[o.color]?.section ?? null, o));
       }
       if (acc === 'DealerCar.Car') {
         const c = dealerCar();
         if (!c) return sl.view3d.hide();
-        return void sl.view3d.show(c.crp, c.style, dealerPaints[dealerColor]?.section ?? null);
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, dealerColor, dealerPaints[dealerColor]?.section ?? null));
       }
       if (acc === 'FactoryDriver.Car' || acc === 'FDPrizeCars.Car') {
         const m = mission();
@@ -1944,16 +1992,16 @@ export async function runFrontEnd(
         if (!c) return sl.view3d.hide();
         const p = ownedPaints.get(c.crp.toLowerCase());
         if (!p) void carPaints(c.crp).then((x) => ownedPaints.set(c.crp.toLowerCase(), x));
-        return void sl.view3d.show(c.crp, c.style, p?.[0]?.section ?? null);
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, 0, p?.[0]?.section ?? null));
       }
-      if (!sl.second) return void sl.view3d.show(car().crp, car().style, currentPaints[s.color]?.section ?? null);
+      if (!sl.second) return void sl.view3d.show(car().crp, car().style, carPaint(car(), s.color, currentPaints[s.color]?.section ?? null));
       const c = car2();
       if (second2Paint.crp !== c.crp) {
         second2Paint.crp = c.crp;
         second2Paint.paint = null;
         void carPaints(c.crp).then((p) => second2Paint.crp === c.crp && (second2Paint.paint = p[0] ?? null));
       }
-      void sl.view3d.show(c.crp, c.style, second2Paint.paint?.section ?? null);
+      void sl.view3d.show(c.crp, c.style, carPaint(c, 0, second2Paint.paint?.section ?? null));
     };
     for (const sl of slots) showSlot(sl);
     view.onFrame = (t) => {
@@ -2185,7 +2233,7 @@ export async function runFrontEnd(
       }
     }
   };
-  const PAINT_HIDDEN = new Set(['OwnedCar.PackageNum', 'OwnedCar.S1Colour', 'OwnedCar.S2Colour', 'OwnedCar.IntColour']);
+  const PAINT_HIDDEN = new Set<string>([]);
   const SETUP_HIDDEN = new Set(['ID_INSTALLBUTTON', 'ID_UNINSTALLBUTTON', 'ID_PARTSDESC', 'LOADSETTINGS', 'SAVESETTINGS']);
 
   const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[]) => {
