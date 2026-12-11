@@ -10,6 +10,9 @@ import { FACTORY_UI_UK, FACTORY_UK } from './factoryStrings';
 const UK: Record<number, string> = {
   // Головне меню (GameSetup.lay)
   12400: 'головне меню',
+  // Відео хроніки (chroniclemoviemain.lay, chroniclemovie.lay)
+  23400: 'відео',
+  11300: 'відео',
   12402: 'одиночна гра',
   12403: 'мережева гра',
   12404: 'еволюція...',
@@ -182,6 +185,11 @@ export const OWN = {
   chronPrev: '‹ попередня',
   chronNext: 'наступна ›',
   chronScroll: 'гортати сторінку',
+  chronVideos: 'відео...',
+  chronPrevMovie: '‹ попередній',
+  chronNextMovie: 'наступний ›',
+  chronMovie: (n: number, of: number) => `ролик ${n} із ${of}`,
+  chronNoVideo: 'відео ще не під’єднано',
   chronPhoto: 'фото',
   chronPress: 'преса',
   chronEmpty: 'немає',

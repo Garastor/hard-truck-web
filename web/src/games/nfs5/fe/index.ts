@@ -12,7 +12,7 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
-import { fullscreenMovies, MOVIES, ovalMovie, setMoviePlayer, stopOvalMovie } from './movies';
+import { boxMovie, fullscreenMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
 import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
@@ -710,7 +710,7 @@ export async function runFrontEnd(
 
   // Екрани.
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
-    | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress'
+    | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
     | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace'];
@@ -718,7 +718,7 @@ export async function runFrontEnd(
   const LAYOUT: Record<ScreenName, string> = {
     main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
-    chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia',
+    chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
     ffirst: 'factfirst', flicense: 'firstlicense', flevel: 'levelvictory', fbadge: 'levelbadge', fprize: 'FactoryVictory',
     fdone: 'factdone', players: 'selectname', newplayer: 'createplayer', knockout: 'knockout', qknockout: 'quickknockout',
@@ -733,7 +733,7 @@ export async function runFrontEnd(
   const soon = () => say(OWN.soon, 1400);
 
   const SOON_CALLBACKS = new Set(['GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER']);
-  const SOON_DEST = new Set(['chroniclemoviemain', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
+  const SOON_DEST = new Set(['loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
     'paintshop', 'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -745,6 +745,9 @@ export async function runFrontEnd(
   let chrPage = 0;
   let chrOpen: ChronItem | null = null;
   let chrScroll = 0;
+  /** Ролик хроніки `ch1…6.mad` (екран `chroniclemoviemain`; назв роликів у festrings немає — лише номер). */
+  const CHRON_MOVIES = 6;
+  let chrMovie = 1;
   const chrRow = (kind: 'p' | 'M') => chron.filter((c) => c.family === chrFamily && c.kind === kind);
   const chrPages = () => Math.max(1, Math.ceil(Math.max(chrRow('p').length, chrRow('M').length) / CHRON_PAGE));
   const chrComposed = new Map<string, HTMLCanvasElement>();
@@ -786,7 +789,17 @@ export async function runFrontEnd(
       // Гортання — у полі відео (MOVIEBOX 93,379 454×46; відео поки немає).
       if (chrPage > 0) items.push(chrButton(100, 392, 120, 21, OWN.chronEarlier, () => ((chrPage--), void show('chronicle', false))));
       if (chrPage < chrPages() - 1) items.push(chrButton(420, 392, 120, 21, OWN.chronLater, () => ((chrPage++), void show('chronicle', false))));
+      // Відео: в оригіналі — невидима GOTOBUTTON на весь MOVIEBOX (93,379 454×46); тут — своя кнопка між гортанням.
+      items.push(chrButton(245, 397, 150, 21, OWN.chronVideos, () => void show('chrmovie')));
       return items;
+    }
+    if (name === 'chrmovie') {
+      const step = (d: number) => () => {
+        chrMovie = ((chrMovie - 1 + d + CHRON_MOVIES) % CHRON_MOVIES) + 1;
+        stopBoxMovie();
+        void show('chrmovie', false);
+      };
+      return [chrButton(91, 406, 130, 20, OWN.chronPrevMovie, step(-1)), chrButton(419, 406, 130, 20, OWN.chronNextMovie, step(1))];
     }
     if (!chrOpen) return [];
     const list = chrRow(chrOpen.kind);
@@ -1168,8 +1181,10 @@ export async function runFrontEnd(
     }
   };
 
+  const liftedPanels = new WeakSet<Layout>();
   async function show(name: ScreenName, push = true): Promise<void> {
     if (push && name !== current) stack.push(current);
+    if (name !== 'chrmovie') stopBoxMovie();
     current = name;
     const base = await assets.layout(LAYOUT[name]);
     const layout = name === 'options' ? optionsLayout(base) : base;
@@ -1180,14 +1195,30 @@ export async function runFrontEnd(
     if (name === 'single' && !layout.items.includes(FREE)) layout.items.push(FREE);
     if (name === 'factory' && !layout.items.includes(MISSION_PICK)) layout.items.unshift(MISSION_PICK);
     if (KO_SCREENS.includes(name) && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
-    if (name === 'chronicle' || name === 'chrphoto' || name === 'chrpress') {
+    if (name === 'chronicle') {
+      // Невидима кнопка відео оригіналу перекривала б гортання — її замінює своя «відео...».
+      for (let i = layout.items.length - 1; i >= 0; i--)
+        if (layout.items[i].props.get('destination') === 'chroniclemoviemain') layout.items.splice(i, 1);
+    }
+    if (name === 'chronicle' || name === 'chrphoto' || name === 'chrpress' || name === 'chrmovie') {
       // Макет кешується (той самий об'єкт малює ScreenPainter) — замінюємо свої кнопки на місці.
       for (let i = layout.items.length - 1; i >= 0; i--) if (layout.items[i].name.startsWith('ID_OWN_CHR_')) layout.items.splice(i, 1);
       // Першими: painter малює секції від останньої до першої, тож перші — зверху (над чорною смугою під картинкою).
       layout.items.unshift(...chronicleItems(name));
     }
     if (name === 'compare') void loadSpecs();
-    if (name === 'dealer') await refreshDealerPaints();
+    if (name === 'dealer' || name === 'garage' || name === 'location') {
+      // Панель машини/траси (x ≥ 320, y 413…456) стоїть упритул до «опції...» нижньої смуги (y 452): на телефоні
+      // нижній рядок зливався з кнопкою — піднімаємо панель на 8 пікселів (один раз: макет кешується).
+      if (!liftedPanels.has(layout)) {
+        liftedPanels.add(layout);
+        for (const it of layout.items) {
+          const pos = layPair(it, 'pos');
+          if (pos && pos[0] >= 320 && pos[1] >= 413 && pos[1] <= 456) it.props.set('pos', `${pos[0]},${pos[1] - 8}`);
+        }
+      }
+      if (name === 'dealer') await refreshDealerPaints();
+    }
     if (name === 'location') getShapes(`${tracks[trackIndex()].art}.fsh`, 'TrackArt');
     if (name === 'prerace') raceView = -1;
     const bind: Bindings = {
@@ -1305,6 +1336,7 @@ export async function runFrontEnd(
         if (name === 'records') drawRecords(g, layout);
         if (name === 'chronicle') drawChronicle(g);
         if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
+        if (name === 'chrmovie') drawChronMovie(g);
         if (name === 'career') drawRaces(g);
         if (name === 'factory') drawMissionInfo(g);
         if (name === 'flicense' || name === 'fbadge') drawRank(g);
@@ -1650,11 +1682,30 @@ export async function runFrontEnd(
       g.fillStyle = 'rgba(255,187,0,0.35)';
       g.fillRect(yx(a) - 3, 352, yx(b) - yx(a) + 6, 16);
       const t = `${a} – ${b}   ${chrPage + 1}/${chrPages()}`;
-      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 398, '#202020');
+      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 384, '#202020');
     }
   };
 
   /** Відкрита картинка хроніки в полі ChroniclePicture 91,121 458×286; сторінки преси — з прокруткою. */
+  /** Поле відео хроніки (MOVIEBOX 93,123 454×280): кадр ролика з полями чи заглушка без програвача. */
+  const drawChronMovie = (g: CanvasRenderingContext2D) => {
+    const [bx, by, bw, bh] = [96, 126, 448, 274];
+    const frame = boxMovie(MOVIES.chronicle(chrMovie))?.frame();
+    g.fillStyle = '#000';
+    g.fillRect(bx, by, bw, bh);
+    if (frame) {
+      const fw = (frame as { width: number }).width || bw;
+      const fh = (frame as { height: number }).height || bh;
+      const k = Math.min(bw / fw, bh / fh);
+      g.drawImage(frame, bx + (bw - fw * k) / 2, by + (bh - fh * k) / 2, fw * k, fh * k);
+    } else {
+      const t = OWN.chronNoVideo;
+      smallFont.draw(g, t, Math.round(bx + (bw - smallFont.measure(t)) / 2), by + bh / 2 - 4, '#808080');
+    }
+    const label = OWN.chronMovie(chrMovie, CHRON_MOVIES);
+    smallFont.draw(g, label, Math.round(320 - smallFont.measure(label) / 2), 411, '#ffffff');
+  };
+
   const drawChronPicture = (g: CanvasRenderingContext2D) => {
     if (!chrOpen) return;
     const pic = chrPicture(chrOpen);
