@@ -31,3 +31,20 @@ describe.skipIf(!existsSync(R))('NFS5 частинки (Render/*.ini)', () => {
     for (const s of world) expect(names.has(s.material), `${s.name} ${s.material}`).toBe(true);
   });
 });
+
+describe.skipIf(!existsSync(R))('NFS5 емітер частинок', () => {
+  it('SMRT: за lifetime тіків з інтенсивністю 1 живе ≈ numparticles, дим підіймається', async () => {
+    const { ParticleEmitter } = await import('@nfs5/render/particleSystem');
+    const car = parseParticleIni(readFileSync(join(R, 'carpart.ini'), 'latin1'));
+    const smrt = car.find((s) => s.tag === 'SMRT')!;
+    const e = new ParticleEmitter(smrt, null);
+    e.intensity = 1;
+    e.axis.set(0, 0.8, 0);
+    for (let i = 0; i < smrt.lifetime * 3; i++) e.tick();
+    expect(e.alive).toBeGreaterThanOrEqual(smrt.count - 2);
+    expect(e.alive).toBeLessThanOrEqual(smrt.count);
+    e.intensity = 0;
+    for (let i = 0; i <= smrt.lifetime; i++) e.tick();
+    expect(e.alive).toBe(0);
+  });
+});

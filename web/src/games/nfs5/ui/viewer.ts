@@ -19,6 +19,8 @@ import { useScreenColors } from '../render/screenColors';
 import { parseSkyTxt } from '../formats/skyTxt';
 import { parseSkyBin, type SkyBin } from '../formats/skyBin';
 import { trackSliceAxes, trackSlices } from '../formats/slices';
+import { buildCarParticles, type CarParticles } from '../render/carParticles';
+import { parseParticleIni } from '../formats/particles';
 import { buildCarGlares, lampIntensities, type CarGlares } from '../render/carGlares';
 import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
 
@@ -99,7 +101,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   /** Небо й туман траси (render/sky.ts); `&sky=0` — без них. */
   let atmosphere: TrackAtmosphere | null = null;
   /** Машина на трасі (`&withcar=993`): світло з `<траса>.map`, відблиски ламп. */
-  type OnTrack = { car: CarScene; light: TrackCarLight | null; glares: CarGlares; lamps: () => Float32Array };
+  type OnTrack = { car: CarScene; light: TrackCarLight | null; glares: CarGlares; lamps: () => Float32Array; fx: CarParticles | null; fxKind: string };
   let onTrack: OnTrack | null = null;
   let road: THREE.Vector3[] = [];
   let roadAt = 0;
@@ -242,7 +244,16 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
               )
             : null;
           t.group.add(c.group);
-          onTrack = state.onTrack = { car: c, light, glares, lamps: lampState };
+          // Частинки коліс для перевірки (`&fx=smoke|spray|dirt|grass|snow`): машина «ковзає» на місці.
+          const fxKind = new URLSearchParams(location.search).get('fx') ?? '';
+          const fx = fxKind
+            ? buildCarParticles(
+                parseParticleIni(await source.read('Render/carpart.ini')),
+                parseFsh(await source.read('Render/particle.fsh')),
+              )
+            : null;
+          if (fx) scene.add(fx.object);
+          onTrack = state.onTrack = { car: c, light, glares, lamps: lampState, fx, fxKind };
         }
         road = state.road = chainRoad(t.road);
         animate = t.update;
@@ -310,6 +321,26 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     if (onTrack) {
       onTrack.car.group.updateMatrixWorld();
       onTrack.glares.update(camera, onTrack.lamps());
+      if (onTrack.fx) {
+        const g = onTrack.car.group;
+        const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(g.getWorldQuaternion(new THREE.Quaternion()));
+        const side = new THREE.Vector3(fwd.z, 0, -fwd.x);
+        const base = g.getWorldPosition(new THREE.Vector3());
+        const k = onTrack.fxKind;
+        const surface = { dirt: 2, grass: 3, snow: 9 }[k] ?? 1;
+        const wheels = [[1, 1.2], [-1, 1.2], [1, -1.2], [-1, -1.2]].map(([sx, sz]) => ({
+          pos: base.clone().addScaledVector(side, 0.75 * sx).addScaledVector(fwd, sz),
+          slip: 1,
+          surface,
+        }));
+        const speed = 20;
+        onTrack.fx.update(
+          { wheels, velocity: fwd.clone().multiplyScalar(speed), forward: fwd, speed, wet: k === 'spray' },
+          dt,
+          camera,
+          renderer.getDrawingBufferSize(new THREE.Vector2()).y,
+        );
+      }
     }
     if (atmosphere) {
       atmosphere.update(camera, dt);
