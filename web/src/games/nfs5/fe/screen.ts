@@ -441,9 +441,13 @@ export class ScreenPainter {
       vx0 = right + 1;
     }
     const maxW = (sw ? right - 30 : right) - vx0;
+    // Обрізання з трикрапкою — ширину міряти разом із нею (інакше значення налазить на підпис: «машина'50 356…»).
     let shown = value;
-    while (shown.length > 1 && big.measure(shown) > maxW) shown = shown.slice(0, -1);
-    if (shown !== value) shown = shown.slice(0, -1) + '…';
+    if (big.measure(shown) > maxW) {
+      let cut = value;
+      while (cut.length > 1 && big.measure(`${cut.trimEnd()}…`) > maxW) cut = cut.slice(0, -1);
+      shown = `${cut.trimEnd()}…`;
+    }
     const vx = (sw ? right - 30 : right) - big.measure(shown);
     const ty = y + Math.round((h - big.height) / 2);
     if (maxW > 4) {

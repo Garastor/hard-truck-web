@@ -51,8 +51,13 @@ export function playable(s: FactoryState, i: number): boolean {
 }
 
 /** Чи виконано завдання за результатом заїзду. */
+/**
+ * Чи виконано завдання. Їзда (race/mission.ts) сама вирішує провал (`failed`: не встиг, пошкодив машину в
+ * доставці, програв суперникам); `time` — уже з штрафом за конуси (`penalties` — їх кількість). Для старих
+ * результатів без `failed` — ті самі правила тут.
+ */
 export function passed(m: FacMission, r: RaceResult): boolean {
-  if (!r.finished) return false;
+  if (!r.finished || r.failed) return false;
   if (m.rivals.length) return r.place === 1;
   return !m.timeLimit || (r.time !== undefined && r.time <= m.timeLimit);
 }
@@ -63,7 +68,11 @@ export function applyMission(s: FactoryState, all: FacMission[], i: number, r: R
   if (!m) return false;
   if (!passed(m, r)) {
     const why = !r.finished
-      ? 'завдання не завершено'
+      ? r.failed && m.timeLimit && r.time !== undefined && r.time >= m.timeLimit
+        ? `час вийшов (ліміт ${fmt(m.timeLimit)})`
+        : 'завдання не завершено'
+      : r.failed && !m.rivals.length && (!m.timeLimit || (r.time !== undefined && r.time <= m.timeLimit))
+        ? 'умову завдання порушено'
       : m.rivals.length
         ? `${r.place}-е місце — треба перемогти`
         : `час ${r.time !== undefined ? fmt(r.time) : '—'}, ліміт ${fmt(m.timeLimit)}`;
@@ -72,7 +81,8 @@ export function applyMission(s: FactoryState, all: FacMission[], i: number, r: R
   }
   if (r.time !== undefined && (s.best[i] === undefined || r.time < s.best[i])) s.best[i] = r.time;
   const first = i === s.next;
-  s.news.push(`Завдання виконано${r.time !== undefined ? `: ${fmt(r.time)}` : ''}`);
+  const cones = r.penalties ? ` (конусів збито: ${r.penalties})` : '';
+  s.news.push(`Завдання виконано${r.time !== undefined ? `: ${fmt(r.time)}` : ''}${cones}`);
   if (!first) return false;
   s.next++;
   if (i === 0) {
@@ -94,7 +104,8 @@ export function settleMission(s: FactoryState, all: FacMission[], fmt: (t: numbe
   if (!p) return false;
   s.pending = null;
   const r = takeResult();
-  if (r && r.ts >= p.ts) applyMission(s, all, p.mission, r, fmt);
+  // Результат іншого завдання (mission не збігається) чи старіший за запуск — не зараховувати.
+  if (r && r.ts >= p.ts && (r.mission === undefined || r.mission === p.mission)) applyMission(s, all, p.mission, r, fmt);
   else s.news.push('Завдання не завершено — результат не зараховано');
   return true;
 }

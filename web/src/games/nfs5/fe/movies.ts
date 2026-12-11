@@ -1,0 +1,85 @@
+/**
+ * Місця для відео меню (`FEData/Movies/*.mad`, EA MAD — розбір і програвач робить сесія «Вигляд»).
+ *
+ * Файли: `EArts-av` (логотип EA, 0.4 МБ), `inPC-av` (вступ, 25 МБ), `er1…4pc-av` (ери: класична, золота,
+ * сучасна, еволюція — *гіпотеза* за назвою й порядком), `ch1…6` (хроніка Porsche, 9–20 МБ).
+ *
+ * Поки програвача немає (`setMoviePlayer` не викликано), усі місця працюють як раніше: вступу немає, в овалі —
+ * картинка ери. Коли з'явиться `playMovie`, досить зареєструвати його: `setMoviePlayer((path, o) => …)`.
+ */
+export interface MovieHandle {
+  /** Поточний кадр (canvas, ImageBitmap, video…) чи null, поки не готовий. */
+  frame(): CanvasImageSource | null;
+  /** Закінчився (для `loop` — ніколи). */
+  readonly ended: boolean;
+  stop(): void;
+}
+
+export type PlayMovie = (path: string, opts: { loop?: boolean; muted?: boolean }) => MovieHandle | null;
+
+export const MOVIES = {
+  logo: 'FEData/Movies/EArts-av.mad',
+  intro: 'FEData/Movies/inPC-av.mad',
+  /** Ролик ери 1…4. */
+  era: (n: number) => `FEData/Movies/er${n}pc-av.mad`,
+  /** Ролик хроніки 1…6 (`chroniclemoviemain.lay`). */
+  chronicle: (n: number) => `FEData/Movies/ch${n}.mad`,
+};
+
+let player: PlayMovie | null = null;
+
+/** Під'єднати програвач (сесія «Вигляд»); null — вимкнути відео. */
+export function setMoviePlayer(p: PlayMovie | null): void {
+  player = p;
+  oval?.handle.stop();
+  oval = null;
+}
+
+export const hasMovies = () => player !== null;
+
+let oval: { path: string; handle: MovieHandle } | null = null;
+
+/**
+ * Відео в овалі головних екранів (MOVIECIRCLE, де в оригіналі — ролик): ролик ери вибраної машини, по колу, без
+ * звуку. null — малювати замість нього картинку ери, як зараз.
+ */
+export function ovalMovie(era: number): MovieHandle | null {
+  if (!player) return null;
+  const path = MOVIES.era(Math.max(1, Math.min(4, era)));
+  if (oval?.path !== path) {
+    oval?.handle.stop();
+    const handle = player(path, { loop: true, muted: true });
+    oval = handle ? { path, handle } : null;
+  }
+  return oval?.handle ?? null;
+}
+
+/** Зупинити відео в овалі (перехід до їзди, екрани без овалу). */
+export function stopOvalMovie(): void {
+  oval?.handle.stop();
+  oval = null;
+}
+
+/** Повноекранні ролики по черзі (вступ: логотип, потім `inPC`); null — програвача немає, показувати нічого. */
+export function fullscreenMovies(paths: string[]): { current(): MovieHandle | null; skip(): void; readonly done: boolean } | null {
+  if (!player) return null;
+  const p = player;
+  let i = -1;
+  let h: MovieHandle | null = null;
+  const next = () => {
+    h?.stop();
+    h = null;
+    while (++i < paths.length && !(h = p(paths[i], {})));
+  };
+  next();
+  return {
+    current() {
+      if (h?.ended) next();
+      return h;
+    },
+    skip: next,
+    get done() {
+      return i >= paths.length;
+    },
+  };
+}

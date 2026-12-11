@@ -40,6 +40,16 @@ export class FeView {
   private t0 = performance.now();
   /** Прямокутник сцени на екрані (CSS-пікселі). */
   rect = { x: 0, y: 0, s: 1 };
+  /**
+   * Безпечні зони екрана (бровка, смужка «додому» на iPhone; index.html — viewport-fit=cover): невидимий елемент
+   * з відступами env(safe-area-inset-*), сцена вписується всередину.
+   */
+  private insets = [0, 0, 0, 0];
+  private insetsFor = '';
+  private safe: HTMLDivElement = Object.assign(document.createElement('div'), {
+    style: 'position:fixed;inset:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) ' +
+      'env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)',
+  });
   /** Після малювання кадру (3D-машина). */
   onFrame: ((time: number) => void) | null = null;
   /** Escape / системне «назад». */
@@ -142,6 +152,7 @@ export class FeView {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this.onKey);
     this.canvas.remove();
+    this.safe.remove();
   }
 
   private resize(): void {
@@ -152,8 +163,18 @@ export class FeView {
       this.canvas.width = Math.round(cw * dpr);
       this.canvas.height = Math.round(ch * dpr);
     }
-    const s = Math.min(cw / W, ch / H);
-    this.rect = { x: (cw - W * s) / 2, y: (ch - H * s) / 2, s };
+    if (!this.safe.isConnected) document.body.append(this.safe);
+    // Відступи читаються лише при зміні розміру (поворот, панелі браузера), не щокадру.
+    if (this.insetsFor !== `${cw}x${ch}`) {
+      const cs = getComputedStyle(this.safe);
+      this.insets = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => parseFloat(v) || 0);
+      this.insetsFor = `${cw}x${ch}`;
+    }
+    const [t, r, b, l] = this.insets;
+    const aw = Math.max(1, cw - l - r);
+    const ah = Math.max(1, ch - t - b);
+    const s = Math.min(aw / W, ah / H);
+    this.rect = { x: l + (aw - W * s) / 2, y: t + (ah - H * s) / 2, s };
   }
 
   private render(): void {
@@ -185,7 +206,8 @@ export class FeView {
 
   /** Найближча зона: точне влучання, інакше в межах допуску (на телефоні кнопки дрібні). */
   private hitAt(x: number, y: number, touch: boolean): { hit: Hit; part: number } | null {
-    const slack = touch ? 10 : 2;
+    // Допуск — ~14 css-пікселів на дотик (у логічних координатах більший, коли сцена зменшена: 740×360 → ×0.75).
+    const slack = touch ? Math.max(10, 14 / this.rect.s) : 2;
     let best: Hit | null = null;
     let bestD = Infinity;
     for (const h of this.hits) {
