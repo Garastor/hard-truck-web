@@ -15,6 +15,8 @@ import type { Tpg, TpgStyle } from '../formats/tpg';
 import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixels, raceDecalColor, raceNumberText, type CarPaint } from './carPaint';
 import { carLodIndex, carScreenSize } from './carLod';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
+import { buildTrackFlares, trackFlarePoints, type TrackFlarePoint } from './trackFlares';
+import type { FlareDef } from '../formats/flareDat';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
 export function fshTexture(im: FshImage): THREE.DataTexture {
@@ -196,6 +198,11 @@ export interface TrackScene {
    * `roadLights.update(початок машини, уперед, угору, фари горять && нічна траса)`.
    */
   roadLights: RoadLights;
+  /**
+   * Відблиски ліхтарів траси (render/trackFlares.ts): `flares.setArt(parseFlareDat(Render/flare.dat), common.fsh)`
+   * один раз — далі малюються самі (група вже в `group`).
+   */
+  flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number };
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -519,7 +526,34 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       attachRoadLights(m, roadLights);
     }
   });
-  return { group, road, triangles, update, roadLights };
+  // Ліхтарі траси — після сфер відсікання (квади рахує шейдер, згасання за відстанню — теж).
+  const flareSet = buildTrackFlares(
+    trackFlarePoints(crp, crp.articles.filter((a) => {
+      const tr = articleTransform(crp, a, 0);
+      return !isTemplate(crp, a, tr ? new THREE.Matrix4().fromArray(tr) : null);
+    }), (a) => {
+      const tr = articleTransform(crp, a, 0);
+      return tr ? new THREE.Matrix4().fromArray(tr) : null;
+    }),
+  );
+  group.add(flareSet.object);
+  const flares: TrackScene['flares'] = {
+    points: flareSet.points,
+    quads: flareSet.quads,
+    setArt(defs, common) {
+      const made = new Map<string, THREE.Texture | null>();
+      flareSet.setArt(defs, (name) => {
+        if (!made.has(name)) {
+          const im = common.images.find((i) => i.name.trim() === name);
+          const t = im ? fshTexture(im) : null;
+          if (t) t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+          made.set(name, t);
+        }
+        return made.get(name)!;
+      });
+    },
+  };
+  return { group, road, triangles, update, roadLights, flares };
 }
 
 /** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */
