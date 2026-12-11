@@ -88,7 +88,7 @@ interface Saved {
   hudLayout: 'auto' | 'phone' | 'original';
   /** Схема пошкоджень машини на табло. */
   hudDamage: boolean;
-  /** Дальність огляду 1…4 (`Graphics.ViewDistance` оригіналу, 4 рівні; їзда: множник 0,5/0,67/0,83/1,0 дальності `.key`). */
+  /** Дальність огляду 0…3 (`Graphics.ViewDistance` оригіналу, 4 рівні; їзда: множник 0,5/0,67/0,83/1,0 дальності `.key`). */
   viewDistance: number;
   /** Друга машина на екрані порівняння (id з nfs5.car; 0 — наступна після вибраної). */
   compareCar: number;
@@ -637,7 +637,7 @@ export async function runFrontEnd(
       case 'Opt.HudDamage':
         return { labels: OWN.optOnOff, index: s.hudDamage ? 1 : 0 };
       case 'Opt.ViewDistance':
-        return { labels: OWN.optViewDistanceValues, index: Math.min(3, Math.max(0, (s.viewDistance ?? 3) - 1)) };
+        return { labels: OWN.optViewDistanceValues, index: Math.min(3, Math.max(0, s.viewDistance ?? 3)) };
       case 'Opt.Music':
         return { labels: VOLUME.map((v) => `${Math.round(v * 100)}%`), index: nearest(VOLUME, s.musicVolume) };
       case 'Opt.Sound':
@@ -802,7 +802,7 @@ export async function runFrontEnd(
         s.hudDamage = i === 1;
         break;
       case 'Opt.ViewDistance':
-        s.viewDistance = Math.min(4, Math.max(1, i + 1));
+        s.viewDistance = Math.min(3, Math.max(0, i));
         break;
       case 'Opt.Music':
         s.musicVolume = VOLUME[i] ?? 0.6;
