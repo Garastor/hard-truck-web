@@ -17,6 +17,8 @@ export interface TrackRecord {
   scenery: string;
   art: string;
   artSmall: string;
+  /** u16 0x6C: 3 — траса тест-драйву відкривається лише турнірами кар'єри (0x502990; дані «Їзди»). */
+  access: number;
 }
 
 const dec = new TextDecoder('latin1');
@@ -39,6 +41,7 @@ export function parseTrackDb(d: Uint8Array): TrackRecord[] {
       scenery: str(d, o + 0x30, 20),
       art: str(d, o + 0x44, 20),
       artSmall: str(d, o + 0x58, 20),
+      access: v.getUint16(o + 0x6c, true),
     });
   }
   return out;

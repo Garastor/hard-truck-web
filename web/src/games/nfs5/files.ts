@@ -112,6 +112,16 @@ export const NFS5_DRIVE_FILES: string[] = [
   'FEData/Data/nfs5.per',
 ];
 
+/** Фото вітрини машин (`FEData/Showcase/<nfs5.car showcase>.fsh`). */
+export const NFS5_SHOWCASE: string[] = [
+  '356-01', '356-02', '356-03', '356-04', '356-05', '356-06', '356-08', '356-09', '356-10', '356-11', '356-12', '356-13',
+  '356-14', '356-a07', '550-1', '901-01', '901-02', '901-03', '901-04', '901-05', '901-06', '901-07', '914-1', '924-1',
+  '924-2', '924-3', '928-1', '928-2', '928-3', '930-1', '930-2', '935-1', '944-1', '944-2', '944-3', '944-4', '944-5',
+  '959-1', '964-1', '964-2', '964-3', '965-1', '965-2', '968-1', '968-2', '968-4', '993-01', '993-02', '993-03', '993-04',
+  '993-05', '993-06', '993-07', '993-08', '996-01', '996-02', '996-03', '996-04', '996-05', 'b1', 'bs-1', 'gt1-1',
+  'gt2-1', 'Gt3-1',
+];
+
 /**
  * Тексти машин гравця `FEData/Locale/<nfs5.car locFile>.loc` (як `festrings.loc`): технічні дані — рядок 12 потужність,
  * 14 крутний момент, 16 розгін 0–60 миль/год (с), 18 максимальна швидкість (миль/год), 24 маса (кг). Екран порівняння.
@@ -178,6 +188,7 @@ export const NFS5_MENU_FILES: string[] = [
     'factorydriver', 'missionbrief', 'missionmap', 'teamprofile', 'factwelcome', 'factfirst', 'firstlicense',
     'levelvictory', 'levelbadge', 'FactoryVictory', 'factdone', 'selectname', 'createplayer', 'knockout',
     'quickknockout', 'credits', 'repair', 'parts', 'usedcars', 'carsetup', 'paintshop', 'loadreplay',
+    'showcase', 'showcasetabs', 'general', 'performance', 'chassis', 'glancestats',
   ].map((f) => `FEData/Layouts/${f}.lay`),
   // Карти завдань Factory Driver (назви — як `nfs5.fac`, великими: `1M01`).
   ...['0M01', ...[1, 2, 3].flatMap((l) => Array.from({ length: l === 2 ? 10 : 12 }, (_, i) => `${l}M${String(i + 1).padStart(2, '0')}`))]
@@ -193,6 +204,8 @@ export const NFS5_MENU_FILES: string[] = [
   ...['356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'gt1',
     'gt2', 'gt3', 'f901', 'f996', 'fboxster'].map((c) => `CarModel/${c}.clr`),
   ...NFS5_CAR_LOCALE.map((f) => `FEData/Locale/${f}.loc`),
+  // Фото вітрини (`nfs5.car` 0xE3): дві світлини по чотири чверті (128/127 × 90/91).
+  ...NFS5_SHOWCASE.map((f) => `FEData/Showcase/${f}.fsh`),
   ...NFS5_CHRON.map((f) => `FEData/Chron/${f}.fsh`),
 ];
 
