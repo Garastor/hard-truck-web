@@ -26,6 +26,10 @@ import { buildCar, buildTrack, sceneObjects } from './render/crpScene';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
+import { parseBnk, parseCrd } from './formats/bnk';
+import { parseViv } from './formats/viv';
+import { EngineSound } from './audio/engineSound';
+import { NFS5_ENGINE_SOUNDS } from './physics/carSpecs';
 import { Car, STEP } from './physics/car';
 import { Ground, Walls } from './physics/ground';
 import { carSpec, type CarGeometry } from './physics/params';
@@ -419,6 +423,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   const exit = () => {
     renderer.setAnimationLoop(null);
+    stopSound();
     input.dispose();
     hud.remove();
     raceHud.remove();
@@ -618,6 +623,57 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   window.addEventListener('resize', resize);
   resize();
 
+  // Звук двигуна (audio/engineSound.ts): банк машини з `Sounds/<sound>.viv`; AudioContext — з першого жесту.
+  let engineSound: EngineSound | null = null;
+  let audio: AudioContext | null = null;
+  const soundName = NFS5_ENGINE_SOUNDS.find((n) => n === (record?.sound ?? '').toLowerCase()) ?? null;
+  const soundRaw = soundName && !params.has('mute') ? source.read(`Sounds/${soundName}.viv`).catch(() => null) : null;
+  const startSound = async () => {
+    window.removeEventListener('pointerdown', startSound);
+    window.removeEventListener('keydown', startSound);
+    const raw = await soundRaw;
+    if (!raw || audio) return;
+    try {
+      const viv = parseViv(raw);
+      const find = (ext: string) => viv.entries.find((e) => e.name.toLowerCase().endsWith(ext));
+      const bnk = find('.bnk');
+      const ect = find('.ect');
+      const elt = find('.elt');
+      if (!bnk || !ect || !elt) return;
+      audio = new AudioContext();
+      // Перші 4 шари таблиці; 4–7 — ті самі криві для іншого набору звуків (ГІПОТЕЗА: якість/перспектива).
+      engineSound = new EngineSound(
+        audio,
+        audio.destination,
+        parseBnk(viv.get(bnk.name)!),
+        parseCrd(viv.get(ect.name)!).slice(0, 4),
+        parseCrd(viv.get(elt.name)!).slice(0, 4),
+        800,
+        car.p.redline + 50,
+      );
+      await audio.resume();
+    } catch (e) {
+      console.warn('Звук двигуна не запущено', e);
+    }
+  };
+  const stopSound = () => {
+    window.removeEventListener('pointerdown', startSound);
+    window.removeEventListener('keydown', startSound);
+    document.removeEventListener('visibilitychange', onVisibility);
+    engineSound?.dispose();
+    void audio?.close();
+  };
+  if (soundRaw) {
+    window.addEventListener('pointerdown', startSound);
+    window.addEventListener('keydown', startSound);
+  }
+  const onVisibility = () => {
+    if (!audio) return;
+    if (document.hidden) void audio.suspend();
+    else void audio.resume();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
   /** Кадр: вода й анімації траси, небо (купол за камерою, туман), світ. */
   const draw = (dt: number) => {
     trackScene.update?.(camera, dt);
@@ -641,6 +697,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateVisuals(paused ? 1 : acc / STEP);
     updateCamera(dt);
     updateHud();
+    engineSound?.update(car.displayRpm, car.controls.throttle, dt);
     draw(dt);
   });
 
@@ -659,6 +716,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     atmosphere,
     carLighting,
     record,
+    get sound() {
+      return engineSound;
+    },
+    startSound,
     /** Прогнати симуляцію sec секунд синхронно (керування — override або з input). */
     run(sec: number, controls?: typeof override | 'auto') {
       const wasAuto = autopilot;

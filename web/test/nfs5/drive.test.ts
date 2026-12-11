@@ -16,7 +16,9 @@ import { Car, STEP } from '@nfs5/physics/car';
 import { Race } from '@nfs5/race/race';
 import { routePath, withRunUp } from '@nfs5/race/route';
 import { parseAis } from '@nfs5/formats/ais';
-import { NFS5_AIS, aisPath } from '@nfs5/physics/carSpecs';
+import { NFS5_AIS, NFS5_ENGINE_SOUNDS, aisPath } from '@nfs5/physics/carSpecs';
+import { parseBnk, parseCrd } from '@nfs5/formats/bnk';
+import { parseViv } from '@nfs5/formats/viv';
 import { carSpec, type CarGeometry } from '@nfs5/physics/params';
 import type { Ground as GroundT } from '@nfs5/physics/ground';
 import { Path, SliceDriver } from '@nfs5/race/driver';
@@ -296,6 +298,39 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     expect(st[0].finish!).toBeGreaterThan(90);
     expect(st[3].finish!).toBeLessThan(240);
   }, 60_000);
+
+  it('звук двигуна: банки sd*.viv — BNK, таблиці .ect/.elt, EA-XA v2 декодується гладко', () => {
+    const files = readdirSync(join(GAME, 'Sounds')).filter((f) => /^sd\w+\.viv$/i.test(f) && !/16\.viv$/i.test(f)).map((f) => f.slice(0, -4).toLowerCase());
+    expect([...NFS5_ENGINE_SOUNDS].sort()).toEqual(files.sort());
+    for (const name of NFS5_ENGINE_SOUNDS) {
+      const viv = parseViv(read(`Sounds/${name}.viv`));
+      const bnk = parseBnk(viv.get(`${name}.bnk`)!);
+      for (const ext of ['ect', 'elt']) {
+        const layers = parseCrd(viv.get(`${name}.${ext}`)!).slice(0, 4);
+        expect(layers.length, `${name}.${ext}`).toBeGreaterThanOrEqual(3);
+        for (const l of layers) {
+          const s = bnk.sounds[l.sound];
+          expect(s, `${name}.${ext} звук ${l.sound}`).toBeTruthy();
+          expect(s!.loopEnd, `${name} ${l.sound} петля`).not.toBeNull();
+        }
+      }
+      // Декодування: сигнал гучний, але гладкий (різниця сусідніх відліків ≪ сигналу) — шум означав би помилку.
+      const s = bnk.sounds[parseCrd(viv.get(`${name}.ect`)!)[1].sound]!;
+      const pcm = bnk.decode(s);
+      let e = 0;
+      let de = 0;
+      for (let i = 1; i < pcm.length; i++) {
+        e += pcm[i] * pcm[i];
+        de += (pcm[i] - pcm[i - 1]) ** 2;
+      }
+      expect(Math.sqrt(e / pcm.length), name).toBeGreaterThan(0.03);
+      expect(de / e, name).toBeLessThan(0.5);
+    }
+    // Машини гравця указують на наявні банки (трафік — `maz2`, `Sbus`… — у своїх банках, не тут).
+    const db = playerCars(parseCarDb(read('../FEData/Data/nfs5.car')));
+    const used = new Set(db.map((c) => c.sound.toLowerCase()));
+    for (const u of used) expect(NFS5_ENGINE_SOUNDS as readonly string[], u).toContain(u);
+  });
 });
 
 /** Колеса як у моделі 996 (≈): база 2,35 м, колія 1,46 м, радіус 0,32 м. */
