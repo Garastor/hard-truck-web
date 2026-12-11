@@ -196,7 +196,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         const sceneName = new URLSearchParams(location.search).get('scene') ?? 'fstart';
         const scnRaw = await source.read(`Track/${name}_${sceneName}.scn`).catch(() => null);
         const objects: TrackObject[] = scnRaw ? sceneObjects(parseScn(new TextDecoder('latin1').decode(scnRaw))) : [];
-        const t = buildTrack(crp, parseFsh(fshRaw), objects);
+        const t = buildTrack(crp, parseFsh(fshRaw), objects, { layers: new URLSearchParams(location.search).has('layers') });
         const skyNames = NFS5_SKY[name];
         atmosphere = null;
         let skyBin: SkyBin | null = null;

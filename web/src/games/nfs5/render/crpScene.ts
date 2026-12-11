@@ -253,7 +253,118 @@ const TRACK_CELL = 500;
 /** Матеріали з меншою кількістю трикутників не ділимо: клітинки лише додали б викликів (Monaco). */
 const TRACK_CELL_MIN_TRIS = 1000;
 
-export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): TrackScene {
+/** Підсітки за клітинками TRACK_CELL (за центром), дрібні набори — одна клітинка. */
+function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
+  const cells = new Map<string, CrpMesh[]>();
+  const tris = meshes.reduce((sum, m) => sum + m.positions.length / 9, 0);
+  for (const m of meshes) {
+    let key = 'all';
+    if (tris >= TRACK_CELL_MIN_TRIS) {
+      let x = 0;
+      let z = 0;
+      const n = m.positions.length / 3;
+      for (let i = 0; i < m.positions.length; i += 3) {
+        x += m.positions[i];
+        z += m.positions[i + 2];
+      }
+      key = `${Math.floor(x / n / TRACK_CELL)},${Math.floor(z / n / TRACK_CELL)}`;
+    }
+    const list = cells.get(key);
+    if (list) list.push(m);
+    else cells.set(key, [m]);
+  }
+  return [...cells.values()];
+}
+
+/**
+ * Масиви текстур траси (див. TrackBuildOptions.layers): забирає з byMaterial матеріали, що зливаються, і додає в group
+ * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
+ */
+function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group): void {
+  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
+  const buckets = new Map<string, Bucket>();
+  const alpha = new Map<string, { cut: boolean; blend: boolean }>();
+  for (const [mi, meshes] of byMaterial) {
+    const mat = crp.materials[mi];
+    const im = mat ? fsh.get(mat.texture) : null;
+    if (!mat || !im) continue;
+    let a = alpha.get(mat.texture);
+    if (!a) alpha.set(mat.texture, (a = alphaKind(im)));
+    const mode = trackMaterialMode(mat.name, a);
+    if (mode.uvAnim) continue;
+    const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''} ${im.width}x${im.height}`;
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { key, mode, colors, w: im.width, h: im.height, images: [], meshes: [] }));
+    let layer = b.images.indexOf(im);
+    if (layer < 0) layer = b.images.push(im) - 1;
+    for (const m of meshes) b.meshes.push({ m, layer });
+  }
+  for (const b of buckets.values()) {
+    // Один матеріал — нема чого зливати: лишаємо звичайний шлях.
+    const mats = new Set<number>(b.meshes.map((x) => x.m.material));
+    if (mats.size < 2) continue;
+    for (const mi of mats) byMaterial.delete(mi);
+    const data = new Uint8Array(b.w * b.h * 4 * b.images.length);
+    b.images.forEach((im, i) => data.set(im.rgba, i * b.w * b.h * 4));
+    const tex = new THREE.DataArrayTexture(data, b.w, b.h, b.images.length);
+    tex.format = THREE.RGBAFormat;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    // Заглушка карти: вмикає USE_MAP (uv, vMapUv) у шейдері; вибірку підмінюємо.
+    const dummy = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    dummy.needsUpdate = true;
+    const material = new THREE.MeshBasicMaterial({
+      map: dummy,
+      vertexColors: b.colors,
+      alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? 0.02 : 0,
+      transparent: b.mode.blend,
+      depthWrite: !b.mode.blend,
+      side: THREE.FrontSide,
+    });
+    material.name = `шари ${b.key} (${b.images.length})`;
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.layers = { value: tex };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float layer;\nvarying float vLayer;')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\nvLayer = layer;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform highp sampler2DArray layers;\nvarying float vLayer;')
+        .replace('#include <map_fragment>', 'diffuseColor *= texture(layers, vec3(vMapUv, floor(vLayer + 0.5)));');
+    };
+    material.customProgramCacheKey = () => 'nfs5-layers';
+    const layerOf = new Map<CrpMesh, number>(b.meshes.map((x) => [x.m, x.layer]));
+    for (const list of cellsOf(b.meshes.map((x) => x.m))) {
+      const g = mergeGeometry(list, null);
+      const layers = new Float32Array(g.getAttribute('position').count);
+      let k = 0;
+      for (const m of list) {
+        const n = m.positions.length / 3;
+        layers.fill(layerOf.get(m)!, k, k + n);
+        k += n;
+      }
+      g.setAttribute('layer', new THREE.BufferAttribute(layers, 1));
+      const mesh = new THREE.Mesh(g, material);
+      mesh.name = material.name;
+      if (b.mode.blend) mesh.renderOrder = 1;
+      group.add(mesh);
+    }
+  }
+}
+
+export interface TrackBuildOptions {
+  /**
+   * Злиття матеріалів у масиви текстур (WebGL2 `DataArrayTexture`): матеріали з однаковим режимом (непрозорий /
+   * вирізання / змішування, кольори вершин) і розміром текстури — одна сітка на клітинку, шар текстури — атрибут
+   * вершини. Повтор UV зберігається (кожен шар — окрема текстура з повтором). Прокрутка UV — окремо, як раніше.
+   */
+  layers?: boolean;
+}
+
+export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts: TrackBuildOptions = {}): TrackScene {
   const byMaterial = new Map<number, CrpMesh[]>();
   const road: THREE.Vector3[] = [];
   let triangles = 0;
@@ -310,6 +421,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): Tra
   const textures = new Map<string, { tex: THREE.Texture; alpha: { cut: boolean; blend: boolean } }>();
   const group = new THREE.Group();
   const scrolling: THREE.Texture[] = [];
+  if (opts.layers) layeredMaterials(crp, fsh, byMaterial, group);
   for (const [mi, meshes] of byMaterial) {
     const mat = crp.materials[mi];
     let t = mat ? textures.get(mat.texture) : undefined;
