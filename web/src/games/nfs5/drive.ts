@@ -260,6 +260,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
     const c = box.getCenter(new THREE.Vector3());
     for (const m of node.children) if (m instanceof THREE.Mesh) m.geometry.translate(-c.x, -c.y, -c.z);
     node.position.copy(c);
+    node.userData.baseY = c.y;
     node.userData.front = /Front/.test(node.name);
     node.userData.left = c.x > 0;
     wheelNodes.push(node);
@@ -594,6 +595,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const oc = new Car(carSpec(withParts(opp.sim, oppPartIds?.[i], opp.aiName), g.geo, false));
       if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
+      oc.bodyMotion = false;
       opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0 });
     }
   }
@@ -1198,6 +1200,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     for (const n of wheelNodes) {
       const w = car.wheels[(n.userData.front ? 0 : 2) + (n.userData.left ? 0 : 1)];
       n.rotation.set(w.spin, n.userData.front ? car.steerAngle : 0, 0, 'YXZ');
+      n.position.y = n.userData.baseY + w.compression;
     }
     for (const o of opponents) {
       const c = o.car, pp = c.prevPos, cp = c.pos;
