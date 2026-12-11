@@ -15,7 +15,10 @@
  *   (нагорі, при швидкості камери > 45 м/с — на дальній межі z); зайві зникають лише при обгортанні (n = 0 і
  *   > 45 м/с — одразу всі).
  * - Текстури `Render/particle.fsh` `rain`/`snow` (16×16; `rai0..3`/`sno0..3` у файлі немає), колір вершин білий.
- * ГІПОТЕЗИ: звичайне альфа-змішування без запису глибини, без туману. Не відтворено: тріпотіння снігу (зсуви в
+ * - Змішування (реверс 0x5379f0 → THRASH 0x38 = 1, 0x537870(0)): **адитивне** SRCALPHA/ONE, без запису глибини (з
+ *   перевіркою), без відсікання граней, туман світу діє; текстура WRAP, білінійна, без mip-рівнів — на ребрі u = 0/1
+ *   стовпці 0 і 15 зливаються в штрих ≈ 1,5 тексела (≈ 2 см).
+ * Не відтворено: тріпотіння снігу (зсуви в
  * кілька сантиметрів), краплі на склі (`SPLT`), блискавки в текстурі хмар.
  */
 import * as THREE from 'three';
@@ -67,9 +70,9 @@ class System {
     const mat = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
-      fog: false,
       // Порядок трикутників не важливий: без другого проходу для прозорих двобічних.
       forceSinglePass: true,
     });
@@ -193,7 +196,8 @@ export function buildPrecipitation(particleFsh: Fsh): Precipitation {
     const im = particleFsh.images.find((i) => i.name.trim() === name);
     if (!im) return null;
     const t = fshTexture(im);
-    t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+    // WRAP, як оригінал: на ребрі білінійний фільтр зливає лівий і правий стовпці в штрих.
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
     // Без mip-рівнів (у файлі їх немає): тонка смуга дощу (1 піксель із 16) у mip-рівнях розмивалася до невидимої.
     t.minFilter = THREE.LinearFilter;
     t.generateMipmaps = false;
