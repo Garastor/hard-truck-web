@@ -7,6 +7,15 @@
  * - тримаються в межах ±RANGE м від гравця: що відстали — переставляються наперед, у зону, яку камера ще не бачить;
  * - зіткнення з машинами гонки — коло-коло, трафік важчий (маса 2:1), після удару стоїть 2 с.
  * В оригіналі трафік — окремий шар з `.dtx`/`.jnc` (не розібрано).
+ *
+ * Міліція (моделі `cops`) — за реверсом `Porsche.exe` (re/notes/nfs5/drive.md «Міліція»): патрулює смугою, як
+ * трафік (запис `.cop` з c = 1). Гравець у розшуку (0x403990), якщо від старту чи минулого розшуку минуло 10 с і:
+ * |v| > 22 м/с, рух проти напрямку траси > 4 м/с або удар машини міліції. Тоді найближча вільна машина міліції (до
+ * 3 одночасно, 0x405ad0) кидається навздогін (стан 4): ціль — місце в шикуванні відносно гравця (таблиця 0x5cbee8,
+ * тактика 0), протримала його — атакує (їде прямо на гравця 8 с), далеко від гравця — розгін ×3 і швидкість ×2,5.
+ * Відстала понад 216 м — повертається в трафік. Арешту й штрафів в оригіналі немає — міліція лише заважає.
+ * ГІПОТЕЗИ порту: тік оригіналу = 1/64 с (640 тіків = 10 с), рух погоні кінематичний (поворот ≤ 2,5 рад/с; далі 15 м від гравця — уздовж маршруту), поява з
+ * точок `.cop` (31 зріз попереду, засідки c = 0) не відтворена — міліція вже їде в трафіку.
  */
 import type { Car } from '../physics/car';
 import type { Ground, GroundHit } from '../physics/ground';
@@ -32,7 +41,19 @@ export interface TrafficCar {
   stunned: number;
   /** Модель (індекс у списку моделей drive.ts). */
   model: number;
+  /** Міліція в погоні: номер місця в шикуванні (−1 — ні), скільки тримає місце й скільки ще атакує, с. */
+  chase: number;
+  hold: number;
+  attack: number;
 }
+
+/** Шикування тактики 0 (0x5cbee8): (бік, уперед) відносно гравця, м; + праворуч. */
+export const COP_SLOTS: [number, number][] = [[0, 8], [-6, 8], [6, 0]];
+/** Розшук: швидкість, рух проти напрямку, м/с; пауза між розшуками, с; відрив, після якого погоня кидається, м. */
+export const COP_SPEED = 22;
+export const COP_WRONG_WAY = 4;
+export const COP_CALM = 10;
+export const COP_LOSE = 216;
 
 export const TRAFFIC_RANGE = 320;
 /** Удар (для звуку/пошкоджень): машина гонки, швидкість удару вздовж нормалі, м/с, нормаль (від машини). */
@@ -42,6 +63,16 @@ export class Traffic {
   readonly cars: TrafficCar[] = [];
   private readonly hit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
   onImpact: TrafficImpact | null = null;
+  /** Моделі міліції (індекси `model`). */
+  cops = new Set<number>();
+  /** Причина розшуку гравця: 0 — ні, 1 швидкість, 2 проти напрямку, 3 удар міліції. */
+  wanted = 0;
+  /** Час від старту чи кінця минулого розшуку, с. */
+  private calm = 0;
+  /** Удар машини міліції в цьому кроці. */
+  private copHit = false;
+  /** У цьому розшуку вже була погоня. */
+  private pursued = false;
 
   constructor(
     private readonly path: Path,
@@ -55,7 +86,7 @@ export class Traffic {
       const cruise = 11 + this.random() * 8;
       this.cars.push({
         s: 0, dir: i % 2 ? -1 : 1, speed: cruise, cruise, x: 0, y: 0, z: 0, yaw: 0,
-        prev: { x: 0, y: 0, z: 0, yaw: 0 }, ...sizes[model], stunned: 0, model,
+        prev: { x: 0, y: 0, z: 0, yaw: 0 }, ...sizes[model], stunned: 0, model, chase: -1, hold: 0, attack: 0,
       });
     }
   }
@@ -113,12 +144,20 @@ export class Traffic {
   }
 
   /** Крок dt: рух, гальмування перед перешкодами, перестановка, зіткнення з машинами гонки. */
+  private player: Car | null = null;
+
   step(dt: number, player: Car, others: Car[]): void {
+    this.player = player;
     const L = this.path.length;
     const ps = this.path.dist[this.path.nearest(player.pos[0], player.pos[1], player.pos[2])];
     const all = [player, ...others];
+    this.stepWanted(dt, player, ps);
     for (const c of this.cars) {
       c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
+      if (c.chase >= 0) {
+        this.pursue(c, dt, player);
+        continue;
+      }
       // Що попереду в смузі: машини гонки й трафік у межах 18 м по курсу, ±2,2 м убік.
       const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
       let gap = Infinity;
@@ -148,6 +187,108 @@ export class Traffic {
       this.place(c);
     }
     for (const a of all) for (const c of this.cars) this.collide(a, c);
+  }
+
+  /** Розшук гравця й початок/кінець погонь. */
+  private stepWanted(dt: number, player: Car, ps: number): void {
+    if (!this.cops.size) return;
+    this.calm += dt;
+    const chasing = this.cars.filter((c) => c.chase >= 0);
+    if (!this.wanted && this.calm >= COP_CALM) {
+      const p = this.at(ps);
+      const along = player.vel[0] * p.fx + player.vel[2] * p.fz;
+      const v = Math.hypot(player.vel[0], player.vel[2]);
+      this.wanted = this.copHit ? 3 : v > COP_SPEED ? 1 : along < -COP_WRONG_WAY ? 2 : 0;
+    }
+    this.copHit = false;
+    if (!this.wanted) return;
+    // Вільна машина міліції, найближча до гравця (у межах відриву), — у погоню, поки місць < 3.
+    if (chasing.length < COP_SLOTS.length) {
+      let best: TrafficCar | null = null;
+      let bd = COP_LOSE;
+      for (const c of this.cars) {
+        if (c.chase >= 0 || !this.cops.has(c.model)) continue;
+        const d = Math.hypot(c.x - player.pos[0], c.z - player.pos[2]);
+        if (d < bd) {
+          bd = d;
+          best = c;
+        }
+      }
+      if (best) {
+        const used = new Set(chasing.map((c) => c.chase));
+        best.chase = COP_SLOTS.findIndex((_, i) => !used.has(i));
+        best.hold = 0;
+        best.attack = 0;
+      }
+    }
+    if (chasing.length) this.pursued = true;
+    else if (this.pursued) {
+      // Усі відстали — розшук скінчено, наступний — не раніше ніж за 10 с.
+      this.wanted = 0;
+      this.calm = 0;
+      this.pursued = false;
+    }
+  }
+
+  /** Погоня: кінематичний рух до місця в шикуванні чи на гравця (атака). */
+  private pursue(c: TrafficCar, dt: number, player: Car): void {
+    const pf = [Math.sin(player.yaw), Math.cos(player.yaw)];
+    const pr = [-pf[1], pf[0]];
+    const d = Math.hypot(c.x - player.pos[0], c.z - player.pos[2]);
+    if (d > COP_LOSE) {
+      // Відстала — назад у трафік, на найближчу точку маршруту, у бік руху.
+      c.chase = -1;
+      const i = this.path.nearest(c.x, c.y, c.z);
+      c.s = this.path.dist[i];
+      const p = this.at(c.s);
+      c.dir = Math.sin(c.yaw) * p.fx + Math.cos(c.yaw) * p.fz >= 0 ? 1 : -1;
+      c.speed = Math.min(c.speed, c.cruise);
+      this.place(c);
+      c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
+      return;
+    }
+    const [side, ahead] = COP_SLOTS[c.chase];
+    let tx = player.pos[0] + pf[0] * ahead + pr[0] * side;
+    let tz = player.pos[2] + pf[1] * ahead + pr[1] * side;
+    const gap = Math.hypot(tx - c.x, tz - c.z);
+    // Тримає місце (ближче 10 м) понад 10 тіків — атака на 512 тіків (≈ 8 с при 64 Гц, ГІПОТЕЗА).
+    c.hold = gap < 10 ? c.hold + dt : 0;
+    if (c.attack <= 0 && c.hold > 10 / 64) c.attack = 8;
+    if (c.attack > 0) {
+      c.attack -= dt;
+      tx = player.pos[0];
+      tz = player.pos[2];
+    }
+    const pv = Math.hypot(player.vel[0], player.vel[2]);
+    // Далеко від гравця (> 20 м) — наздоганяння: швидкість до ×2,5 круїзу (не менше швидкості гравця + 10), розгін ×3.
+    const far = d > 20;
+    const vmax = far ? Math.max(c.cruise * 2.5, pv + 10) : pv + 6;
+    const want = c.stunned > 0 ? 0 : Math.min(vmax, pv + Math.hypot(tx - c.x, tz - c.z) * 0.8);
+    const acc = far ? 2.5 * 3 : 2.5;
+    c.stunned = Math.max(0, c.stunned - dt);
+    c.speed += Math.max(-8 * dt, Math.min(acc * dt, want - c.speed));
+    if (d > 15) {
+      // Здалеку — уздовж маршруту (щоб не різати крізь будинки): ціль — точка шляху на 12 м ближче до гравця,
+      // зі зсувом місця в шикуванні. Зблизька — прямо на ціль.
+      const i = this.path.nearest(c.x, c.y, c.z);
+      const sc = this.path.dist[i];
+      const sp = this.path.dist[this.path.nearest(player.pos[0], player.pos[1], player.pos[2], i, 120)];
+      let ds = sp - sc;
+      if (this.path.loop) {
+        const L = this.path.length;
+        ds = ((ds + L * 1.5) % L) - L / 2;
+      }
+      const p = this.at(this.wrap(sc + Math.sign(ds) * Math.min(12, Math.abs(ds))));
+      tx = p.x + p.sx * side * 0.5;
+      tz = p.z + p.sz * side * 0.5;
+    }
+    let dy = Math.atan2(tx - c.x, tz - c.z) - c.yaw;
+    dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+    c.yaw += Math.max(-2.5 * dt, Math.min(2.5 * dt, dy));
+    c.x += Math.sin(c.yaw) * c.speed * dt;
+    c.z += Math.cos(c.yaw) * c.speed * dt;
+    const h = this.ground.height(c.x, c.z, c.y + 3, this.hit);
+    if (h) c.y = h.y;
   }
 
   /** Машина гонки об трафік: кола вздовж кузовів (по 3), трафік важчий удвічі. */
@@ -182,7 +323,8 @@ export class Traffic {
         a.impact = Math.max(a.impact, -vn);
         a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
         c.speed *= 0.3;
-        c.stunned = 2;
+        c.stunned = c.chase >= 0 ? 0.5 : 2;
+        if (this.cops.has(c.model) && a === this.player) this.copHit = true;
         this.onImpact?.(a, -vn, nx, nz);
         return;
       }
