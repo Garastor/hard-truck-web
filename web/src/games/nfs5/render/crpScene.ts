@@ -14,6 +14,7 @@ import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
 import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixels, raceDecalColor, raceNumberText, type CarPaint } from './carPaint';
 import { carLodIndex, carScreenSize } from './carLod';
+import { buildCarDriver, driverTypes, type CarDriver } from './carDriver';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 import { buildTrackFlares, trackFlarePoints, type TrackFlarePoint } from './trackFlares';
 import type { FlareDef } from '../formats/flareDat';
@@ -588,6 +589,12 @@ export interface CarLook {
    * 0…2. Лише для злитої моделі в грі (не меню). Для перевірки — `&carLod=2` в адресі.
    */
   lod?: boolean | 0 | 1 | 2;
+  /**
+   * Водій (render/carDriver.ts): індекс k 0…8 вибирає варіант тіла, рук і кистей, як в оригіналі (0x43ae50); типово
+   * 8 — тіло, руки й кисті типу 1, як у стилях `.tpg` (який k у гравця — ГІПОТЕЗА); null — без водія (трафік
+   * оригіналу).
+   */
+  driver?: number | null;
 }
 
 /**
@@ -806,6 +813,12 @@ export interface CarScene {
   driver: THREE.Object3D[];
   /** Пошкодження моделі: `damage.update(zones)` — 10 зон 0…100 (`Damage.zones`). */
   damage: CarDamage;
+  /**
+   * Водій з анімацією (render/carDriver.ts): щокадру `driverRig.update({ steer, lateral, accel, reverse, horn }, dt,
+   * 'outside' | 'cockpit' | 'none')`, на початку перемикання — `driverRig.shift(с)`. Тіло — вузол `DriverBody`
+   * (у `driver`), кисті — окремий вузол, видно лише з кабіни. null — у кімнаті меню.
+   */
+  driverRig: CarDriver | null;
 }
 
 export interface CarJoint {
@@ -956,8 +969,9 @@ function addCarLod(
   group.traverse((o) => {
     if (o instanceof THREE.Mesh && !(o instanceof THREE.SkinnedMesh) && o.visible && (o.geometry as THREE.BufferGeometry).getAttribute('position').count > 2) {
       let x: THREE.Object3D | null = o;
-      while (x && x !== merged && x !== group) x = x.parent;
-      if (x !== merged) extras.push(o);
+      // Водій (render/carDriver.ts) видимість за рівнем деталізації веде сам (lod < 4).
+      while (x && x !== merged && x !== group && !x.userData.ownLod) x = x.parent;
+      if (x !== merged && !x?.userData.ownLod) extras.push(o);
     }
   });
   const box = new THREE.Box3().setFromObject(merged);
@@ -1196,6 +1210,12 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   // Наліпки гоночного номера (`Decal*`, геометрія 10) — тип 1, коли номер є (0x437b00, 0x4d1160: тип = номер ≥ 0).
   const decal = (look.paint?.raceNumber ?? -1) >= 0 ? 1 : 0;
   if ((style?.types.get(10) ?? 0) !== decal) style = { ...(style ?? { name: '' }), types: new Map(style?.types ?? []).set(10, decal) };
+  // Водій: варіант тіла (9), рук і ніг (43), кистей (56) — за індексом водія, поверх стилю (0x43ae50).
+  const rigOn = !look.room;
+  if (rigOn) {
+    const types = look.driver === null ? new Map([[9, 0], [43, 0], [56, 0]]) : driverTypes(look.driver ?? 8);
+    style = { ...(style ?? { name: '' }), types: new Map([...(style?.types ?? []), ...types]) };
+  }
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
   const pages = pageSet.textures;
   const group = new THREE.Group();
@@ -1275,8 +1295,14 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     }
     return out;
   };
+  const driverArticles: CrpArticle[] = [];
   for (const a of crp.articles) {
     if (!inStyle(a, style)) continue;
+    // Водій — окремо, з кадрами морфінгу (`LODDriver*` оригінал не малює).
+    if (rigOn && DRIVER.test(a.name.trim())) {
+      driverArticles.push(a);
+      continue;
+    }
     const lods = a.parts.filter((p) => p.tag === 'pr').map(meshLod);
     if (!lods.length) continue;
     const lod = lods.includes(1) ? 1 : Math.min(...lods);
@@ -1307,7 +1333,14 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     group.add(node);
     shown.push(a.name);
   }
-  const driver = group.children.filter((o) => DRIVER.test(o.name.trim()));
+  const rig = rigOn ? buildCarDriver(crp, driverArticles, mergeGeometry, (mi) => materialFor(mi)) : null;
+  if (rig) {
+    group.add(rig.body, rig.hands);
+    rig.body.userData.ownLod = rig.hands.userData.ownLod = true;
+    for (const a of driverArticles) if (!/^LODDriver/.test(a.name.trim())) shown.push(a.name);
+  }
+  const driver = rig ? [rig.body] : group.children.filter((o) => DRIVER.test(o.name.trim()));
+  let driverLod = () => true;
   let pageRefresh: (() => void) | null = null;
   if (look.merge ?? !/[?&]carMerge=0/.test(globalThis.location?.search ?? '')) {
     const keep = new Set([...joints.map((j) => j.node), ...driver]);
@@ -1333,7 +1366,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     group.add(merged);
     // Водія «Їзда» ховає цілим (вид з кабіни) — його статті в один вузол, `DriverBody`.
     const body = driver.find((n) => /^DriverBody/.test(n.name.trim())) ?? driver[0];
-    if (body) mergeNodes(driver.filter((n) => n.matrix.equals(IDENTITY)), body, target);
+    if (body && !rig) mergeNodes(driver.filter((n) => n.matrix.equals(IDENTITY)), body, target);
     // Колесо разом із протектором свого боку — одна сітка з атласа (центр і обертання ті самі; габарит протектора —
     // усередині колеса, тож радіус колеса для фізики не змінюється): 8–12 → 4 виклики на машину.
     const treads = group.children.filter((n) => /^Tread(Front|Rear)$/.test(n.name.trim()) && n.matrix.equals(IDENTITY));
@@ -1349,11 +1382,12 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Рухомі деталі (колеса, кермо, стрілки, водій) — одна сітка на матеріал із «кістками»-вузлами: 11 → 7 викликів.
     const lodDetail = look.room || look.frontend ? null : lodOption(look.lod);
     const lodState = { near: true, wheels: true, driver: true };
+    driverLod = () => lodState.driver;
     const gate = (n: THREE.Object3D) => {
       const name = n.name.trim();
       return SEPARATE.test(name) ? lodState.wheels : DRIVER.test(name) ? lodState.driver : lodState.near;
     };
-    if (!look.room) skinMovingParts(group, [...group.children.filter((n) => SEPARATE.test(n.name.trim())), ...joints.map((j) => j.node), ...(body ? [body] : [])], gate);
+    if (!look.room) skinMovingParts(group, [...group.children.filter((n) => SEPARATE.test(n.name.trim())), ...joints.map((j) => j.node), ...(body && !rig ? [body] : [])], gate);
     if (lodDetail !== null) addCarLod(group, merged, lodDetail, lodState, maxLevel(), (level, take) => levelNodes(level, take), target);
   }
   const compose = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
@@ -1364,5 +1398,10 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         pageRefresh?.();
       }
     : null;
-  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch) };
+  // Водій ззовні — лише на ближніх рівнях деталізації (lod < 4, як оригінал).
+  if (rig) {
+    const update = rig.update;
+    rig.update = (pose, dt, view) => update(pose, dt, view === 'outside' && !driverLod() ? 'none' : view);
+  }
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig };
 }
