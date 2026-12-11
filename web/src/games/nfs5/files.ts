@@ -159,7 +159,7 @@ export const NFS5_MENU_FILES: string[] = [
     'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',
     'factorydriver', 'missionbrief', 'missionmap', 'teamprofile', 'factwelcome', 'factfirst', 'firstlicense',
     'levelvictory', 'levelbadge', 'FactoryVictory', 'factdone', 'selectname', 'createplayer', 'knockout',
-    'quickknockout', 'credits', 'repair', 'parts',
+    'quickknockout', 'credits', 'repair', 'parts', 'usedcars',
   ].map((f) => `FEData/Layouts/${f}.lay`),
   // Карти завдань Factory Driver (назви — як `nfs5.fac`, великими: `1M01`).
   ...['0M01', ...[1, 2, 3].flatMap((l) => Array.from({ length: l === 2 ? 10 : 12 }, (_, i) => `${l}M${String(i + 1).padStart(2, '0')}`))]

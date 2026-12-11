@@ -21,6 +21,7 @@ import type { TrnEvent, TrnRace } from '../formats/trn';
 import type { PartRecord } from '../formats/prt';
 import { addRaceWear, stockParts, valueFactor, type Wear } from './repair';
 import { installedParts } from './upgrades';
+import { updateMarket, type UsedCar } from './usedCars';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -75,6 +76,8 @@ export interface CareerState {
   pending: { event: number; race: number; ts: number } | null;
   /** Вибрана в списку подія (номер запису `nfs5.trn`). */
   selected: number;
+  /** Ринок вживаних машин (fe/usedCars.ts); оновлюється після кожного заїзду. */
+  market?: UsedCar[];
 }
 
 /**
@@ -196,6 +199,17 @@ export function buyCar(s: CareerState, c: CarRecord, color: number): boolean {
 /** Ціна продажу: частка ціни купівлі, зменшена за пошкодженням (як вартість машини в оригіналі). */
 export const sellValue = (o: OwnedCar) => Math.round(o.paid * SELL_RATE * valueFactor(o.wear));
 
+/** Купити вживану машину `k` з ринку: знос переходить у гараж як є. */
+export function buyUsed(s: CareerState, k: number): boolean {
+  const u = s.market?.[k];
+  if (!u || s.cash < u.asking) return false;
+  s.cash -= u.asking;
+  s.garage.push({ carId: u.carId, color: u.color, paid: u.asking, ...(u.wear ? { wear: u.wear } : {}) });
+  s.market!.splice(k, 1);
+  s.current = s.garage.length - 1;
+  return true;
+}
+
 export function sellCar(s: CareerState, k: number): boolean {
   const o = s.garage[k];
   if (!o || s.active?.car === k) return false;
@@ -272,6 +286,8 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   if (own && rec && parts && (r.damageZones || r.damageNodes)) {
     own.wear = addRaceWear(own.wear, installedParts(rec, own.parts, parts, stockParts(all)), r.damageZones, r.damageNodes);
   }
+  // Ринок вживаних машин оновлюється після кожного заїзду кар'єри (реверс: обробник після заїзду).
+  s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars));
   const n = a.points.length;
   if (!r.finished) {
     s.news.push(`${trackName(r.track)}: заїзд не завершено — спробуйте ще раз`);
