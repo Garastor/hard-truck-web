@@ -110,6 +110,8 @@ export const NFS5_DRIVE_FILES: string[] = [
   ...NFS5_ENGINE_SOUNDS.map((s) => `Sounds/${s}.viv`),
   // Сирена міліції (audio/siren.ts: проби 6 і 8).
   'Sounds/SND_coll.bnk',
+  // Звуки меню (fe/sfx.ts): кнопки, списки, переходи, купівля, старт заїзду.
+  'Sounds/fesfx.bnk',
   // Особистості суперників (formats/per.ts).
   'FEData/Data/nfs5.per',
 ];

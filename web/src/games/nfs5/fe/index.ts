@@ -12,6 +12,7 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
+import { initSfx, playSfx, setSfxVolume, SFX } from './sfx';
 import { MenuRoom, roomOf } from './menuRoom';
 import { deleteReplay, listReplays, refreshReplays, replayUrl, type ReplayMeta } from '../race/replay';
 import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
@@ -301,6 +302,7 @@ export async function runFrontEnd(
     }),
   );
   const start = (opts: Omit<DriveOptions, 'onExit'>) => {
+    playSfx(SFX.start());
     stopMusic();
     stopOvalMovie();
     startDrive(opts);
@@ -374,6 +376,7 @@ export async function runFrontEnd(
   ctx.setStatus(null);
 
   const s = load();
+  initSfx(source, s.soundVolume);
   const models = new Set<string>(NFS5_CARS.map((c) => c.toLowerCase()));
   const cars: CarRecord[] = playerCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
   const tracks: TrackRecord[] = assets.tracks.filter((t) => t.file !== 'skidpad');
@@ -906,6 +909,7 @@ export async function runFrontEnd(
         break;
       case 'Opt.Sound':
         s.soundVolume = VOLUME[i] ?? 1;
+        setSfxVolume(s.soundVolume);
         break;
     }
     save(s);
@@ -1386,6 +1390,7 @@ export async function runFrontEnd(
 
   const back = () => {
     const prev = stack.pop();
+    playSfx(prev ? SFX.back : SFX.backRoot);
     if (prev) void show(prev, false);
   };
   view.onBack = back;
@@ -1624,6 +1629,7 @@ export async function runFrontEnd(
       const rec = usedRec();
       if (!rec) return void say(OWN.usedEmpty);
       if (!buyUsed(cs, Math.min(usedIdx, usedList().length - 1))) return void say(OWN.careerNoCash);
+      playSfx(SFX.buy);
       usedIdx = Math.max(0, Math.min(usedIdx, usedList().length - 1));
       saveCareer(cs);
       return void say(`${OWN.careerBought}: ${rec.name}`);
@@ -1632,12 +1638,14 @@ export async function runFrontEnd(
       const c = dealerCar();
       if (!c) return;
       if (!buyCar(cs, c, dealerColor)) return void say(OWN.careerNoCash);
+      playSfx(SFX.buy);
       saveCareer(cs);
       say(`${OWN.careerBought}: ${c.name}`);
       return;
     }
     if (cb === 'SELLCAR' && cs) {
       if (!sellCar(cs, cs.current)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
+      playSfx(SFX.sell);
       saveCareer(cs);
       return void say(OWN.careerSold);
     }
@@ -1744,6 +1752,7 @@ export async function runFrontEnd(
 
   const liftedPanels = new WeakSet<Layout>();
   async function show(name: ScreenName, push = true): Promise<void> {
+    if (push) playSfx(SFX.screen);
     if (push && name !== current) stack.push(current);
     if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
     if (name !== 'endofera') eraT0 = 0;

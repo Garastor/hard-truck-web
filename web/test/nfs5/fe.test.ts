@@ -15,6 +15,8 @@ import { carSpecs } from '@nfs5/formats/carSpecs';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseFac } from '@nfs5/formats/fac';
 import { parsePrt } from '@nfs5/formats/prt';
+import { parseBnk } from '@nfs5/formats/bnk';
+import { decodeChannels, SFX } from '@nfs5/fe/sfx';
 import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
 import { chronItems, chronRows } from '@nfs5/fe/chronicle';
 import { FACTORY_UK } from '@nfs5/fe/factoryStrings';
@@ -32,6 +34,20 @@ function files(dir: string, ext: RegExp): string[] {
 }
 
 describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
+  it('звуки меню fesfx.bnk: кожен слот подій (fe/sfx.ts) є й декодується', () => {
+    const raw = read('GameData/Sounds/fesfx.bnk');
+    const bnk = parseBnk(raw);
+    const slots = [SFX.screen, SFX.back, SFX.listOpen, SFX.listClose, SFX.backRoot, SFX.press, SFX.hover, SFX.slider, SFX.type, SFX.sell, SFX.buy, 20, 21, 22, 23, 24];
+    for (const k of slots) {
+      const snd = bnk.sounds[k];
+      expect(snd, `слот ${k}`).toBeTruthy();
+      const chans = decodeChannels(raw, snd!);
+      expect(chans.length).toBe(snd!.channels);
+      for (const pcm of chans) expect(pcm.some((v) => Math.abs(v) > 0.01), `слот ${k} не тиша`).toBe(true);
+    }
+    expect(bnk.sounds[7]).toBeNull();
+  });
+
   it('FSH: усі картинки меню (стиснені 0xF8/0xFB/0xED, палітра 0x29) читаються', () => {
     const list = files('FEData', /\.fsh$/i);
     expect(list.length).toBeGreaterThan(200);
