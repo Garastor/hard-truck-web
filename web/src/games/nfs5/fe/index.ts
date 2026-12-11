@@ -11,6 +11,7 @@
  */
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
+import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
 import type { DriveOptions } from '../drive';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
@@ -63,6 +64,9 @@ interface Saved {
   steerSensitivity: number;
   /** Множник розміру сенсорних кнопок: 0.8, 1, 1.25. */
   buttonScale: number;
+  /** Гучність музики й звуків гри 0…1 (музика — fe/music.ts, звуки застосовує їзда). */
+  musicVolume: number;
+  soundVolume: number;
   /** Камера на старті: 0 ззаду, 1 ззаду далеко, 2 з капота, 3 з кабіни (порядок CAMERAS у drive.ts). */
   camera: number;
   /** Друга машина на екрані порівняння (id з nfs5.car; 0 — наступна після вибраної). */
@@ -74,7 +78,7 @@ interface Saved {
 const DEFAULT: Saved = {
   car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
   transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
-  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, camera: 0, compareCar: 0, koOpponents: 3,
+  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, musicVolume: 0.6, soundVolume: 1, camera: 0, compareCar: 0, koOpponents: 3,
 };
 
 /** Варіанти чутливості керма й розміру кнопок (опції). */
@@ -96,7 +100,12 @@ const OPTION_FIELDS: Record<string, { accessor: string; label: keyof typeof OWN;
   'Car.Traction': { accessor: 'Opt.Sensitivity', label: 'optSens', help: 'optSensHelp' },
   'Car.Roof': { accessor: 'Opt.ButtonSize', label: 'optSize', help: 'optSizeHelp' },
   'Game.Damage': { accessor: 'Opt.Camera', label: 'optCamera', help: 'optCameraHelp' },
+  // Немає в settings.lay — власні повзунки нижче «камери» (усі сім перерозставлено в optionsLayout).
+  'Own.Music': { accessor: 'Opt.Music', label: 'optMusic', help: 'optMusicHelp' },
+  'Own.Sound': { accessor: 'Opt.Sound', label: 'optSound', help: 'optSoundHelp' },
 };
+/** Гучність: 0…100 % кроком 10. */
+const VOLUME = Array.from({ length: 11 }, (_, i) => i / 10);
 
 function optionsLayout(settings: Layout): Layout {
   const items: LayItem[] = [];
@@ -112,6 +121,28 @@ function optionsLayout(settings: Layout): Layout {
     props.set('stringID', '0');
     props.set('helptext', '0');
     items.push({ ...it, name: `ID_OWN_${f.label}`, props });
+  }
+  const last = settings.items.find((i) => i.props.get('accessor') === 'Game.Damage');
+  if (last) {
+    const [x, y] = (last.props.get('pos') ?? '239,333').split(',').map(Number);
+    (['Own.Music', 'Own.Sound'] as const).forEach((key, k) => {
+      const f = OPTION_FIELDS[key];
+      const props = new Map(last.props);
+      props.set('accessor', f.accessor);
+      props.set('stringID', '0');
+      props.set('helptext', '0');
+      props.set('pos', `${x},${y + 30 * (k + 1)}`);
+      items.unshift({ ...last, index: 910 + k, name: `ID_OWN_${f.label}`, props });
+    });
+    // Сім повзунків замість п'яти — рівно в межах панелі (200…365, як GOURAUDBOX/GLINTYLINE макета) кроком 25.
+    const rows = items
+      .filter((i) => i.id === 'NFS5.ComboBoxSlider' && i.name.startsWith('ID_OWN_'))
+      .sort((a, b) => Number(a.props.get('pos')?.split(',')[1]) - Number(b.props.get('pos')?.split(',')[1]));
+    rows.forEach((r, k) => {
+      const props = new Map(r.props);
+      props.set('pos', `${x},${208 + 25 * k}`);
+      items[items.indexOf(r)] = { ...r, props };
+    });
   }
   items.push({ index: 901, id: 'NFS5.HEADER', name: 'ID_OWN_OPTIONSHEADER', props: new Map() });
   return { screen: settings.screen, items };
@@ -162,9 +193,15 @@ function eraLetter(year: number): string {
 export async function runFrontEnd(
   ctx: GameContext,
   source: FileSource,
-  start: (opts: Omit<DriveOptions, 'onExit'>) => void,
+  startDrive: (opts: Omit<DriveOptions, 'onExit'>) => void,
 ): Promise<void> {
   ctx.setStatus('Завантаження меню…');
+  initMusic(source);
+  void playMusic('menu');
+  const start = (opts: Omit<DriveOptions, 'onExit'>) => {
+    stopMusic();
+    startDrive(opts);
+  };
   const assets = new FeAssets(source);
   await assets.init();
   const strings = new FeStrings(assets.loc);
@@ -413,6 +450,10 @@ export async function runFrontEnd(
         return { labels: OWN.optSizeValues, index: nearest(BUTTON_SCALE, s.buttonScale) };
       case 'Opt.Camera':
         return { labels: OWN.optCameraValues, index: s.camera };
+      case 'Opt.Music':
+        return { labels: VOLUME.map((v) => `${Math.round(v * 100)}%`), index: nearest(VOLUME, s.musicVolume) };
+      case 'Opt.Sound':
+        return { labels: VOLUME.map((v) => `${Math.round(v * 100)}%`), index: nearest(VOLUME, s.soundVolume) };
       case 'GenericCar.Colour':
         return {
           labels: currentPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`),
@@ -548,6 +589,13 @@ export async function runFrontEnd(
         break;
       case 'Opt.Camera':
         s.camera = i;
+        break;
+      case 'Opt.Music':
+        s.musicVolume = VOLUME[i] ?? 0.6;
+        setMusicVolume(s.musicVolume);
+        break;
+      case 'Opt.Sound':
+        s.soundVolume = VOLUME[i] ?? 1;
         break;
     }
     save(s);

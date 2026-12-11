@@ -154,6 +154,10 @@ export const OWN = {
   optCamera: 'камера',
   optCameraValues: ['ззаду', 'ззаду далеко', 'з капота', 'з кабіни'],
   optCameraHelp: 'Камера на старті заїзду',
+  optMusic: 'музика',
+  optMusicHelp: 'Гучність музики в меню й у заїзді',
+  optSound: 'звуки',
+  optSoundHelp: 'Гучність двигуна й інших звуків у заїзді',
   done: 'готово',
   // Кар'єра «Еволюція» (fe/career.ts)
   careerLocked: 'подія ще закрита',
