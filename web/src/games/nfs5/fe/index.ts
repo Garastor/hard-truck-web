@@ -17,6 +17,7 @@ import { deleteReplay, listReplays, refreshReplays, replayUrl, type ReplayMeta }
 import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
 import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
+import type { TestDriveKind } from '../driveUrl';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
 import { playerCars, type CarRecord } from '../formats/carDb';
@@ -53,7 +54,19 @@ import { loadKnockout, newKnockout, saveKnockout, settleKnockout, type KnockoutS
 
 const KEY = 'nfs5.fe.v1';
 
+/** Звідки запущено тест-драйв — туди повертаємось після заїзду (0x4d3420). */
+interface TestDriveBack {
+  kind: TestDriveKind;
+  dealer: number;
+  color: number;
+  used: number;
+  ts: number;
+}
+
 interface Saved {
+  /** Траса тест-драйву (вікна testdrive*.lay). */
+  testDriveTrack?: string;
+  testDriveBack?: TestDriveBack | null;
   car: number;
   color: number;
   track: string;
@@ -861,6 +874,9 @@ export async function runFrontEnd(
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
     if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
+    // Вікна тест-драйву: назва машини салону / ринку над списком трас.
+    if (acc === 'UsedCar.Car' && current === 'tdused') return usedRec()?.name ?? '';
+    if (acc === 'DealerCar.Car' && current === 'tdnew') return dealerCar()?.name ?? '';
     if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
     if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
     const dw = damageWatch(acc);
@@ -960,11 +976,12 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays' | 'showcase';
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays' | 'showcase'
+    | 'tdnew' | 'tdused' | 'tdsetup';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', tdnew: 'testdriveoval', tdused: 'testdrivesquare', tdsetup: 'testdrivecarsetup', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -981,9 +998,8 @@ export async function runFrontEnd(
   const soon = () => say(OWN.soon, 1400);
 
   // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
-  const SOON_CALLBACKS = new Set(['SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK', 'TESTDRIVECHECK']);
-  const SOON_DEST = new Set(['protocol', 'testdrivesquare', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay',
-    'testdriveoval']);
+  const SOON_CALLBACKS = new Set(['SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK']);
+  const SOON_DEST = new Set(['protocol', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
@@ -1131,6 +1147,57 @@ export async function runFrontEnd(
       ...(driveTuning(o.tuning) ? { tuning: driveTuning(o.tuning) } : {}),
       ...(oppCars.length ? opponentPartsOption(e, oppCars) : {}),
     });
+  };
+
+  /**
+   * Тест-драйв (вікна testdriveoval/testdrivesquare/testdrivecarsetup): траси nfs5.trk без Skidpad; траси з
+   * `access` = 3 — лише ті, що вже є у відкритих подіях кар'єри (0x502990). Напрямок лише прямий; суперників, кіл,
+   * трафіку їзда ставить сама (`testDrive`). Результату для кар'єри немає; повернення — на екран старту.
+   */
+  const tdTracks = () => {
+    const open = new Set<number>();
+    if (cs) for (const e of events) if (isOpen(cs, events, e)) for (const r of e.races) open.add(r.track);
+    return tracks.filter((t) => t.access !== 3 || open.has(t.id));
+  };
+  const tdTrack = () => {
+    const l = tdTracks();
+    return l.find((t) => t.file === s.testDriveTrack) ?? l[0];
+  };
+  const testDrive = (kind: TestDriveKind) => {
+    const t = tdTrack();
+    if (!t || !cs) return;
+    let opts: Omit<DriveOptions, 'onExit'>;
+    const common = { track: t.file, reverse: false, opponents: 0, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: s.difficulty, damage: s.damage };
+    if (kind === 'new') {
+      const c = dealerCar();
+      if (!c) return;
+      opts = { ...common, car: c.crp.toLowerCase(), style: c.style, color: dealerColor, carId: c.id };
+    } else if (kind === 'used') {
+      const u = usedCar();
+      const c = usedRec();
+      if (!u || !c) return;
+      opts = {
+        ...common, car: c.crp.toLowerCase(), style: c.style, color: u.color, carId: c.id,
+        ...(u.wear && overallDamage(u.wear) > 0 ? { wear: driveWear(u.wear) } : {}),
+      };
+    } else {
+      const o = ownedCar();
+      const c = ownedRec();
+      if (!o || !c) return;
+      opts = {
+        ...common, car: c.crp.toLowerCase(), style: c.style, color: o.color, carId: c.id,
+        ...(o.wear && overallDamage(o.wear) > 0 ? { wear: driveWear(o.wear) } : {}),
+        ...partsOption(c, o.parts),
+        ...(driveTuning(o.tuning) ? { tuning: driveTuning(o.tuning) } : {}),
+      };
+    }
+    s.testDriveBack = { kind, dealer: dealerIdx, color: dealerColor, used: usedIdx, ts: Date.now() };
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    menuRoom.destroy();
+    start({ ...opts, testDrive: kind });
   };
 
   /** «Тренування» на екрані заїздів: показаний заїзд без суперників і без зарахування (машина з гаража). */
@@ -1506,6 +1573,14 @@ export async function runFrontEnd(
       if (e) raceView = (viewRace(e) + (cb === 'TOURNREMAININC' ? 1 : e.races.length - 1)) % e.races.length;
       return;
     }
+    // Тест-драйв: кнопки салону (destination=testdriveoval), вживаних (testdrivesquare, колбек TESTDRIVE) і
+    // налаштувань (TESTDRIVECHECK — в оригіналі ще перевірка обов'язкових деталей 0x4f1a90; у порту деталей не бракує).
+    if (dest === 'testdriveoval') return void (dealerCar() && show('tdnew'));
+    if (dest === 'testdrivesquare') return void (usedCar() ? show('tdused') : say(OWN.careerNoCar));
+    if (cb === 'TESTDRIVECHECK') return void (ownedCar() ? show('tdsetup') : say(OWN.careerEmptyGarage));
+    if (cb === 'TESTDRIVENEW') return testDrive('new');
+    if (cb === 'TESTDRIVEUSED') return testDrive('used');
+    if (cb === 'TESTDRIVECARSETUP') return testDrive('setup');
     if (cb === 'TESTDRIVE') return practice();
     if (cb === 'FORFEITTOURNY' && cs) {
       forfeit(cs);
@@ -1774,7 +1849,7 @@ export async function runFrontEnd(
           const fc = name === 'fprize' ? prizeCar() : name === 'factory' ? carById(mission()?.car ?? -1) : undefined;
           if (FACTORY_SCREENS.includes(name) && !fc) continue;
           const la = it.props.get('accessor');
-          const which = fc ?? (la === 'GenericCar2.Car' ? car2() : la === 'UsedCar.Car' ? usedRec() : la === 'OwnedCars.Car' ? ownedRec() : car());
+          const which = fc ?? (la === 'GenericCar2.Car' ? car2() : la === 'UsedCar.Car' ? usedRec() : la === 'OwnedCars.Car' ? ownedRec() : la === 'DealerCar.Car' ? dealerCar() : car());
           if (!which) continue;
           const align = name === 'settings' ? 'center' : layNum(it, 'align', 0) === 2 ? 'right' : 'left';
           drawLogo(g, which, lx, ly, lw, Math.min(lh, 30), align);
@@ -2191,6 +2266,40 @@ export async function runFrontEnd(
           drawReplays(g, it, x, y, hits);
           break;
         }
+        if (acc === 'Track1.Track' && (name === 'tdnew' || name === 'tdused' || name === 'tdsetup')) {
+          // Поле — `width` × `selectionboxmaxheight` макета (190×124 в овалі, 162×94 у квадраті). Рядок 12 пікселів;
+          // не вміщаються — видно вікно рядків навколо вибраної (дотик до крайнього прокручує), ▲/▼ — є ще.
+          const l = tdTracks();
+          const sel = tdTrack();
+          const bw = layNum(it, 'width', 190) - 1;
+          const row = 12;
+          const fit = Math.max(1, Math.floor(layNum(it, 'selectionboxmaxheight', 124) / row));
+          const si = Math.max(0, l.indexOf(sel!));
+          const top = Math.max(0, Math.min(si - Math.floor(fit / 2), l.length - fit));
+          l.slice(top, top + fit).forEach((t, k) => {
+            const ry = y + 1 + k * row;
+            const on = t === sel;
+            if (on) {
+              g.fillStyle = 'rgba(255,187,0,0.45)';
+              g.fillRect(x, ry, bw, row);
+            }
+            smallFont.draw(g, trackName(t), x + 6, ry + 2, on ? '#a00000' : '#101010');
+            hits.push({ x, y: ry, w: bw, h: row, item: it, help: '', run: () => ((s.testDriveTrack = t.file), save(s)) });
+          });
+          // Шрифт гри без ▲/▼ — трикутники.
+          const tri = (ty: number, up: boolean) => {
+            const cx = x + bw - 8;
+            g.beginPath();
+            g.moveTo(cx - 4, up ? ty + 7 : ty + 3);
+            g.lineTo(cx + 4, up ? ty + 7 : ty + 3);
+            g.lineTo(cx, up ? ty + 3 : ty + 7);
+            g.fill();
+          };
+          g.fillStyle = '#a00000';
+          if (top > 0) tri(y + 1, true);
+          if (top + fit < l.length) tri(y + 1 + (fit - 1) * row, false);
+          break;
+        }
         if (acc !== 'UserList.UserList') break;
         const pl = loadPlayers();
         const bw = layNum(it, 'width', 152);
@@ -2582,6 +2691,25 @@ export async function runFrontEnd(
     if (ko.news.length) say(ko.news.join(' · '), 6000);
     ko.news = [];
     saveKnockout(ko);
+  }
+  // Повернення з тест-драйву — на екран, з якого його запустили (кар'єра → салон / гараж → вживані, налаштування).
+  const td = s.testDriveBack;
+  if (td) {
+    s.testDriveBack = null;
+    save(s);
+    if (!backTo && cs && Date.now() - td.ts < 6 * 3600e3) {
+      dealerIdx = td.dealer;
+      dealerColor = td.color;
+      usedIdx = td.used;
+      await show('career');
+      if (td.kind === 'new') {
+        void refreshDealerPaints();
+        await show('dealer');
+      } else {
+        await show('garage');
+        await show(td.kind === 'used' ? 'used' : 'setup');
+      }
+    }
   }
   // Налагодження: `?mode=fe&screen=quick` — одразу на екран (назад веде в головне меню).
   const first = new URLSearchParams(location.search).get('screen') as ScreenName | null;
