@@ -1685,7 +1685,8 @@ export async function runFrontEnd(
             it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
             // Вживані: панелі «деталі»/«пошкодження» оригіналу перемикаються цими кнопками — у порту одна панель стану.
             it.name !== 'ID_SHOWPARTSBUTTON' && it.name !== 'ID_SHOWDAMAGEBUTTON' &&
-            // Фарбування: смуги, салон і номер — даних (пакетів смуг, кольорів салону, наліпок) порт не читає.
+            // Фарбування: смуги (packages.ini), салон і номер (racedecal) — дані відомі (re/notes/nfs5/fe.md,
+            // «Фарбування»), але фарбує їх render/carPaint.ts, а він їх ще не малює. Фарбування в оригіналі безкоштовне.
             !PAINT_HIDDEN.has(it.props.get('accessor') ?? '') && it.props.get('callback') !== 'CHANGEDECAL' &&
             // Налаштування: деталі ставляться на екрані «деталі»; набори зберігаються самі (одна машина — один набір);
             // друга панель передач (346,161) — дубль (рамки значень макета — під 379,160).
