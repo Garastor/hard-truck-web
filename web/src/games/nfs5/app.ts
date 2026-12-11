@@ -10,7 +10,7 @@ import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
-const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId'] as const;
+const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic'] as const;
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
   const source = cachedSource(nfs5DevSource, NFS5_FILES);
