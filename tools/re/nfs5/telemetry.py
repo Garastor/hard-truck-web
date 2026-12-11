@@ -70,8 +70,20 @@ FIELDS = [
 ]
 WHEEL_FIELDS = [("surf", 0x8C, "B"), ("lat", 0x90, "f"), ("long", 0x98, "f"), ("req", 0xA8, "f"),
                 ("lim", 0xAC, "f"), ("angle", 0xB4, "f"), ("slip", 0xB8, "f"), ("lock", 0xBC, "B")]
+# Камера виду 0 (глобальна, 0x463c30/0x465790; re/notes/nfs5/drive.md «Камера»): позиція, відстаючий зсув камера −
+# машина, осі (праворуч, вгору, вперед), FOV (півкут, °), режим (i16) і кут голови (i16, °).
+CAM_FIELDS = [
+    ("cam_x", 0x627EA4, "f"), ("cam_y", 0x627EA8, "f"), ("cam_z", 0x627EAC, "f"),
+    ("cam_ox", 0x627E88, "f"), ("cam_oy", 0x627E8C, "f"), ("cam_oz", 0x627E90, "f"),
+    ("cam_rt_x", 0x627EFC, "f"), ("cam_rt_y", 0x627F00, "f"), ("cam_rt_z", 0x627F04, "f"),
+    ("cam_up_x", 0x627F08, "f"), ("cam_up_y", 0x627F0C, "f"), ("cam_up_z", 0x627F10, "f"),
+    ("cam_fwd_x", 0x627F14, "f"), ("cam_fwd_y", 0x627F18, "f"), ("cam_fwd_z", 0x627F1C, "f"),
+    ("cam_fov", 0x627ED8, "f"), ("cam_mode", 0x627F3C, "h"), ("cam_head", 0x627F46, "h"),
+]
+CAM_BASE = 0x627E88
+CAM_SIZE = 0x627F48 - CAM_BASE
 COLUMNS = ["t", "tick", "throttle", "brake"] + [f[0] for f in FIELDS] + [
-    f"w{i}_{n}" for i in range(4) for n, _, _ in WHEEL_FIELDS]
+    f"w{i}_{n}" for i in range(4) for n, _, _ in WHEEL_FIELDS] + [f[0] for f in CAM_FIELDS]
 
 
 class Proc(procmem.Proc):
@@ -117,6 +129,10 @@ def sample(p, car, t0):
         base = WHEELS + i * WHEEL_STRIDE
         for name, off, fmt in WHEEL_FIELDS:
             row[f"w{i}_{name}"] = struct.unpack_from("<" + fmt, raw, base + off)[0]
+    cam = p.read(CAM_BASE, CAM_SIZE)
+    for name, addr, fmt in CAM_FIELDS:
+        ok = cam and len(cam) == CAM_SIZE
+        row[name] = struct.unpack_from("<" + fmt, cam, addr - CAM_BASE)[0] if ok else None
     return row
 
 

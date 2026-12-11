@@ -31,6 +31,7 @@ import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
 import { loadPaintKit } from './render/carPaint';
 import { articleTypeCode, buildCar, buildTrack, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
+import type { CarDriver, DriverView } from './render/carDriver';
 import type { ClrSection } from './formats/clr';
 import { createHud, type Hud } from './ui/hud';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
@@ -157,6 +158,11 @@ export interface DriveOptions {
 /** Результат для меню (`nfs5.result.v1`): RaceResult + поля випробування Factory Driver. */
 
 type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
+/**
+ * Кут огляду всіх видів гравця: півкут 37,5° (`0x627ed8`), сталий. ГІПОТЕЗА: кут горизонтальний для 4 : 3 — у
+ * three.js (вертикальний) це 2·atan(tan 37,5°·¾) ≈ 59,8°; ширший екран бачить більше по горизонталі.
+ */
+const CAM_FOV = (2 * Math.atan(Math.tan((37.5 * Math.PI) / 180) * 0.75) * 180) / Math.PI;
 /** Машин трафіку в тест-драйві (0x4fc0b0). */
 export const TEST_DRIVE_TRAFFIC = 5;
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
@@ -212,6 +218,27 @@ interface CarViews {
   eye: THREE.Vector3;
   /** Тіло водія (ховаємо в камері з кабіни). */
   driver: THREE.Object3D[];
+}
+
+/** Стан водія машини між кадрами: остання передача (для руки до важеля) і швидкість (для нахилів від прискорень). */
+interface RiderState { lastGear: number | null; prevVel: number[] }
+const riderState = (c: Car): RiderState => ({ lastGear: null, prevVel: [c.vel[0], c.vel[1], c.vel[2]] });
+
+/** Поза водія за машиною: кермо, бічне й поздовжнє прискорення (м/с²), задній хід; перемикання — рука до важеля. */
+function driveRider(rig: CarDriver, c: Car, st: RiderState, dt: number, view: DriverView): void {
+  if (c.gear !== st.lastGear) {
+    if (st.lastGear !== null && c.gear !== 0) rig.shift(0.25);
+    st.lastGear = c.gear;
+  }
+  let ax = 0, az = 0;
+  if (dt > 1e-4) {
+    ax = (c.vel[0] - st.prevVel[0]) / dt;
+    az = (c.vel[2] - st.prevVel[2]) / dt;
+  }
+  st.prevVel[0] = c.vel[0];
+  st.prevVel[2] = c.vel[2];
+  const s = Math.sin(c.yaw), co = Math.cos(c.yaw);
+  rig.update({ steer: c.steerUnits / 127, lateral: ax * co - az * s, accel: ax * s + az * co, reverse: c.gear === -1 }, Math.max(dt, 0), view);
 }
 
 /**
@@ -543,7 +570,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
-  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number }
+  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number; rider: RiderState }
   const opponents: Opponent[] = [];
   const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
@@ -620,7 +647,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
       oc.bodyMotion = false;
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0 });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc) });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
@@ -667,7 +694,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const pool = copSpots.length > 0 && models[models.length - 1].name.startsWith('cop');
       const sizes: { halfLen: number; halfWid: number }[] = [];
       const scenes = models.map((m) => {
-        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null });
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null, driver: null });
         const box = new THREE.Box3().setFromObject(sc.group);
         sizes.push({ halfLen: (box.max.z - box.min.z) / 2, halfWid: (box.max.x - box.min.x) / 2 });
         return { m, minY: box.min.y, cz: (box.max.z + box.min.z) / 2, cx: (box.max.x + box.min.x) / 2 };
@@ -690,7 +717,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const k = trafficViews.length;
         const color = m.colors.length ? m.colors[k % m.colors.length] : null;
         // Трафік — без гоночного номера (`race: false`) і без знака.
-        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, race: false, lod: carLod });
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, race: false, lod: carLod, driver: null });
         showNeedles(sc, false);
         for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
         sc.group.position.set(-cx, -minY, -cz);
@@ -840,7 +867,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let tvCams: ReplayCameraDirector | null = null;
   let paused = false;
   const camPos = new THREE.Vector3();
-  const camLook = new THREE.Vector3();
+  /** Стан водія гравця (перемикання, прискорення для нахилів). */
+  const playerRider = riderState(car);
+  /** Відстаючий зсув камера − машина у світі (`0x627e88`) і тіки після зміни виду (усталення 50 тіків). */
+  const camOff = new THREE.Vector3();
+  const camWant = new THREE.Vector3();
+  const camEye = new THREE.Vector3();
+  let camSettle = 0;
   let camInit = false;
   /** Машину — на найближчу точку маршруту, курсом уздовж нього (вилетіла, перекинулась, R). */
   const resetOnPath = (c: Car) => {
@@ -1210,7 +1243,6 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
 
   const q = new THREE.Quaternion();
-  const tmp = new THREE.Vector3();
   const qPrev = new THREE.Quaternion();
   /** Малювання між тіками фізики (32 Гц): a — частка кроку від попереднього стану. */
   // −1 — намалювати косметичний знос (`visualZones`) уже в першому кадрі.
@@ -1269,7 +1301,6 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
 
   const updateCamera = (dt: number) => {
-    const fwd = tmp.set(0, 0, 1).applyQuaternion(q);
     const tv = camMode === 'tv' ? tvCams?.update(carRoot.position.x, carRoot.position.y, carRoot.position.z) : null;
     if (tv) {
       // Телекамера траси: стоїть у своїй точці й дивиться на машину.
@@ -1279,39 +1310,63 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camera.fov = tv.fov;
       camInit = false;
     } else if (camMode === 'chase' || camMode === 'far' || camMode === 'tv') {
-      const dist = camMode === 'far' ? 9 : 5.6;
-      const height = camMode === 'far' ? 3 : 1.9;
-      // Камера йде за напрямком руху (на малій швидкості — за кузовом).
-      const vel = new THREE.Vector3(car.vel[0], 0, car.vel[2]);
-      const flat = new THREE.Vector3(fwd.x, 0, fwd.z).normalize();
-      const dir = vel.length() > 3 && vel.dot(flat) > 0 ? vel.normalize().lerp(flat, 0.5).normalize() : flat;
-      const want = carRoot.position.clone().addScaledVector(dir, -dist);
-      want.y += height;
-      const look = carRoot.position.clone().setY(carRoot.position.y + 0.8).addScaledVector(dir, 2);
+      // Переслідування (`0x461e80` — близько, режим 2; `0x4623d0` — далеко, режим 5; варіант 0): ціль — зсув із
+      // таблиці `0x5cf610`, повернутий ПОВНОЮ орієнтацією кузова (з тангажем і креном); відстаючий світовий зсув іде
+      // до цілі на 0,1 (xz) і 0,05 (y) за тік ~64 Гц (ГІПОТЕЗА частоти), перші 50 тіків — 0,1 на всіх осях.
+      // Курс — кузова, не вектора швидкості; запізнення на поворотах дає саме згладжування.
+      const far = camMode === 'far';
+      const vf = Math.abs(car.forwardSpeed), vl = Math.abs(car.speed ** 2 - car.forwardSpeed ** 2) ** 0.5;
+      const sv = Math.max(vf, vl) + 0.25 * Math.min(vf, vl);
+      const z = far ? -6 - Math.min(2, 0.05 * sv) : -3.3 - geo.size[2] / 2;
+      camWant.set(0, far ? 2 : 1.15, z).applyQuaternion(q);
+      const ticks = dt * 64;
       if (!camInit) {
-        camPos.copy(want);
-        camLook.copy(look);
+        camOff.copy(camWant);
+        camSettle = 0;
         camInit = true;
       }
-      const k = 1 - Math.exp(-dt * 8);
-      camPos.lerp(want, k);
-      camLook.lerp(look, 1 - Math.exp(-dt * 14));
-      // Не під землю.
+      const kxz = 1 - (1 - 0.1) ** ticks;
+      const ky = 1 - (1 - (camSettle < 50 ? 0.1 : 0.05)) ** ticks;
+      camSettle += ticks;
+      camOff.x += (camWant.x - camOff.x) * kxz;
+      camOff.z += (camWant.z - camOff.z) * kxz;
+      camOff.y += (camWant.y - camOff.y) * ky;
+      // Після усталення зсув не коротший за 4,94 (близько) / 6,32 (далеко) м.
+      const minLen = far ? 6.32 : 4.94;
+      const len = camOff.length();
+      if (camSettle >= 50 && len > 1e-3 && len < minLen) camOff.multiplyScalar(minLen / len);
+      camPos.copy(carRoot.position).add(camOff);
+      // Земля під камерою — не нижче +1 м (`0x464330`, лише для кадру; стан відставання не змінюється).
       const g = ground.height(camPos.x, camPos.z, camPos.y + 2, { y: 0, nx: 0, ny: 1, nz: 0, material: 0 });
-      if (g && camPos.y < g.y + 0.6) camPos.y = g.y + 0.6;
+      if (g && camPos.y < g.y + 1) camPos.y = g.y + 1;
       camera.position.copy(camPos);
       camera.up.set(0, 1, 0);
-      camera.lookAt(camLook);
-      camera.fov = 65;
+      // Погляд (`0x464bf0`): уперед = (машина − камера)·0,25, y += 0,325 (близько) / 0,4 (далеко); «верх» світовий.
+      camEye.copy(carRoot.position).sub(camPos).multiplyScalar(0.25);
+      camEye.y += far ? 0.4 : 0.325;
+      camera.lookAt(camEye.add(camPos));
+      camera.fov = CAM_FOV;
     } else {
-      // Точки з моделі (carGeometry) у систему центру мас.
+      // Точки з моделі (carGeometry) у систему центру мас; матриця — повна копія кузова (з креном і тангажем).
+      // Бампер/капот (режим 0) — жорстко; кабіна (режим 1, `0x461a30`) — око відстає: зсув += (R·око − зсув)·
+      // {0,2; 0,2; 0,5} за тік (x, y, z світу).
       const local = (camMode === 'hood' ? views.hood : views.eye).clone().add(carScene.group.position);
-      camera.position.copy(local.applyQuaternion(q)).add(carRoot.position);
+      camWant.copy(local.applyQuaternion(q));
+      if (camMode === 'cockpit' && camInit) {
+        const t = dt * 64;
+        camOff.x += (camWant.x - camOff.x) * (1 - 0.8 ** t);
+        camOff.y += (camWant.y - camOff.y) * (1 - 0.8 ** t);
+        camOff.z += (camWant.z - camOff.z) * (1 - 0.5 ** t);
+      } else camOff.copy(camWant);
+      camInit = camMode === 'cockpit';
+      camera.position.copy(camOff).add(carRoot.position);
       camera.quaternion.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI));
-      camera.fov = camMode === 'hood' ? 70 : 75;
-      camInit = false;
+      camera.fov = CAM_FOV;
     }
-    for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
+    // Водій «Вигляду» (render/carDriver.ts): з кабіни — кисті, з капота — нікого, ззовні — тіло з нахилами.
+    if (carScene.driverRig) driveRider(carScene.driverRig, car, playerRider, dt, camMode === 'cockpit' ? 'cockpit' : camMode === 'hood' ? 'none' : 'outside');
+    else for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
+    for (const o of opponents) if (o.look.driverRig) driveRider(o.look.driverRig, o.car, o.rider, dt, 'outside');
     // Стрілки приладів (суглоби 11, 12) видно лише з салону: інакше — 2 зайві виклики малювання.
     showNeedles(carScene, camMode === 'cockpit');
     camera.near = camMode === 'cockpit' ? 0.02 : 0.2;
@@ -1733,7 +1788,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       override = null;
       autopilot = wasAuto;
       updateVisuals();
-      updateCamera(1);
+      // Камера відстає за часом: прогін малими кроками (run(1/32) у циклі) показує її запізнення.
+      updateCamera(n * STEP);
       updateHud();
       draw(0);
       return api.info();

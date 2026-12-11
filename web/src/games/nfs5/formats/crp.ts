@@ -196,7 +196,11 @@ export function triangulate(prim: number, n: number): number[] | null {
 export const meshLod = (p: CrpPart) => p.info >>> 12;
 
 /** Сітки статті для рівня деталізації lod (машини: 1 — найдокладніша, «гаражна»; траси: 0). */
-export function articleMeshes(crp: Crp, article: CrpArticle, lod: number): CrpMesh[] {
+/**
+ * Сітки статті рівня lod. `frame` — кадр морфінгу (водій, re/notes/nfs5/look.md §6с): вершини — частина `vt` з інфо
+ * рівень | кадр << 4 (решта частин — з кадру 0); примітиви без такого кадру пропускаються.
+ */
+export function articleMeshes(crp: Crp, article: CrpArticle, lod: number, frame = 0): CrpMesh[] {
   const d = crp.data;
   const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
   const out: CrpMesh[] = [];
@@ -229,7 +233,7 @@ export function articleMeshes(crp: Crp, article: CrpArticle, lod: number): CrpMe
     }
     if (nIndex === 0) vIdx = uIdx = Array.from({ length: n }, (_, i) => i);
     const vr = rows.get(ROW_VERTEX);
-    const vt = vr && dataPart('vt', vr.level);
+    const vt = vr && dataPart('vt', vr.level | (frame << 4));
     if (!vr || !vt || !vIdx) continue;
     const corners = triangulate(prim, n);
     if (!corners) throw new Error(`CRP: невідомий тип примітива ${prim} (${article.name})`);
