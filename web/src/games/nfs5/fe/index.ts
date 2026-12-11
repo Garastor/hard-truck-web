@@ -12,7 +12,8 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
-import { fullscreenMovies, MOVIES, ovalMovie, stopOvalMovie } from './movies';
+import { fullscreenMovies, MOVIES, ovalMovie, setMoviePlayer, stopOvalMovie } from './movies';
+import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
@@ -200,6 +201,7 @@ export async function runFrontEnd(
 ): Promise<void> {
   ctx.setStatus('Завантаження меню…');
   initMusic(source);
+  setMoviePlayer(moviePlayer(source));
   void playMusic('menu');
   const start = (opts: Omit<DriveOptions, 'onExit'>) => {
     stopMusic();
