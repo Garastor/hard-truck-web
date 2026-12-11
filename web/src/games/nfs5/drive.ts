@@ -45,7 +45,8 @@ import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
 import { parseParticleIni } from './formats/particles';
-import { Traffic } from './race/traffic';
+import { COP_POOL, Traffic } from './race/traffic';
+import { parseCop } from './formats/cop';
 import { Damage } from './physics/damage';
 import { hudText } from './race/hudText';
 import { Commentator, SPEECH_FILE } from './audio/commentator';
@@ -94,6 +95,8 @@ export interface DriveOptions {
   opponentCarId?: number;
   /** Трафік (1 — увімкнено; меню: «Трафік»). Без поля — з `nfs5.fe.v1` чи `&traffic=1`. */
   traffic?: number;
+  /** Міліція з точок `Track/Cops/<траса>.cop` (ключ `COPS` оригіналу). Без поля — `&cops=1`; доставка — завжди. */
+  cops?: boolean;
   /** Машини суперників по черзі (номери записів `nfs5.car`; i-й суперник — i-й запис, по колу) — кар'єра. */
   opponentCars?: number[];
   damage?: number;
@@ -564,7 +567,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
   // Доставка Factory Driver — завжди з трафіком і міліцією (текст 3090: «міліція не зупиняє, але заважає»).
-  const trafficOn = delivery || (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
+  const trafficWanted = delivery || (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
+  // Міліція з `.cop` (race/traffic.ts «Поява»): позиція запису — номер зрізу; точки — лише на маршруті заїзду,
+  // записи на інших гілках і за межами зрізів (autobahn 4100, castle 3700) не спрацьовують.
+  const copsOn = !testDrive && (delivery || (opts.cops ?? params.get('cops') === '1'));
+  const copFile = copsOn ? await source.read(`Track/Cops/${t}.cop`).then(parseCop, () => null) : null;
+  const routeIndex = new Map<number, number>();
+  route.slices.forEach((sl, k) => routeIndex.has(sl) || routeIndex.set(sl, k));
+  const copSpots = (copFile ?? []).flatMap((r) => (r.a === 1 && routeIndex.has(r.slice) ? [{ k: routeIndex.get(r.slice)!, ambush: r.c === 0 }] : []));
+  const trafficOn = trafficWanted || copSpots.length > 0;
   let traffic: Traffic | null = null;
   const trafficViews: { root: THREE.Group; light: CarLight }[] = [];
   if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
@@ -573,7 +584,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const names = year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
     // Міліція — машина епохи (ГІПОТЕЗА): до 1975 — 356, до 1995 — 930, далі — 993.
     // Перша модель — міліція: їй дістаються машини 0 і 11 із 12.
-    if (delivery) names.unshift(year < 1975 ? 'cop356' : year < 1995 ? 'cop930' : 'cop993');
+    const copModel = year < 1975 ? 'cop356' : year < 1995 ? 'cop930' : 'cop993';
+    // Є точки `.cop` — міліція в пулі (остання модель); інакше доставка — міліція в трафіку (як раніше).
+    if (copSpots.length) names.push(copModel);
+    else if (delivery) names.unshift(copModel);
     const models = (
       await Promise.all(
         names.map(async (m) => {
@@ -591,7 +605,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       )
     ).filter((m): m is NonNullable<typeof m> => !!m);
     if (models.length) {
-      const count = delivery ? 12 : testDrive ? TEST_DRIVE_TRAFFIC : 10;
+      const count = !trafficWanted ? 0 : delivery ? 12 : testDrive ? TEST_DRIVE_TRAFFIC : 10;
+      const pool = copSpots.length > 0 && models[models.length - 1].name.startsWith('cop');
       const sizes: { halfLen: number; halfWid: number }[] = [];
       const scenes = models.map((m) => {
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null });
@@ -599,9 +614,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         sizes.push({ halfLen: (box.max.z - box.min.z) / 2, halfWid: (box.max.x - box.min.x) / 2 });
         return { m, minY: box.min.y, cz: (box.max.z + box.min.z) / 2, cx: (box.max.x + box.min.x) / 2 };
       });
-      traffic = new Traffic(path, ground, count, sizes);
+      traffic = new Traffic(path, ground, pool && sizes.length === 1 ? 0 : count, pool ? sizes.slice(0, -1) : sizes);
       // Міліція (race/traffic.ts): розшук і погоня за гравцем.
-      traffic.cops = new Set(models.flatMap((m, i) => (m.name.startsWith('cop') ? [i] : [])));
+      traffic.cops = new Set(models.flatMap((m, i) => (m.name.startsWith('cop') && !pool ? [i] : [])));
+      if (pool) {
+        traffic.addCopPool(COP_POOL, models.length - 1, sizes[sizes.length - 1]);
+        traffic.setCopSpots(copSpots, copFile!.length, difficulty);
+      }
       // Напрямок заїзду випробування відносно маршруту (старт сцени дивиться проти маршруту — доставка «назад»).
       if (course?.start && path.pts.length > 1) {
         const i = path.nearest(course.start.x, course.start.y, course.start.z);
@@ -841,6 +860,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const lanes = [2.5, 0, -2.5].map((o) => Math.max(-half + 1.2, Math.min(half - 1.2, o)));
     const block = lanes.map(() => ({ along: Infinity, tv: 0 }));
     for (const t of traffic.cars) {
+      if (t.hidden) continue;
       const rx = t.x - car.pos[0], rz = t.z - car.pos[2];
       const along = rx * fx + rz * fz;
       if (along <= 0 || along > 150) continue;
@@ -1173,6 +1193,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (traffic)
       traffic.cars.forEach((c, i) => {
         const v = trafficViews[i];
+        v.root.visible = !c.hidden;
+        if (c.hidden) return;
         const p = c.prev;
         v.root.position.set(p.x + (c.x - p.x) * a, p.y + (c.y - p.y) * a, p.z + (c.z - p.z) * a);
         let dy = c.yaw - p.yaw;
@@ -1540,10 +1562,6 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const shadowSlots: ShadowSlot[] = [];
   const addShadow = (root: THREE.Object3D, hw: number, hl: number, floor: number, player = false) => {
     const shadow = buildCarShadow(shadowTex);
-    // Один прохід (прозорий двобічний матеріал three.js інакше малює двічі) і відсікання поза кадром: сферу меж
-    // update() перераховує щокадру. Заміри — Docs/nfs5/driving.md «Тіні».
-    (shadow.object.material as THREE.Material).forceSinglePass = true;
-    shadow.object.frustumCulled = true;
     scene.add(shadow.object);
     shadowSlots.push({ shadow, root, hw, hl, floor, player });
   };
@@ -1567,13 +1585,6 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         cameraDistance: replay ? 0 : camera.position.distanceTo(sl.root.position),
         ground: shadowGround,
       });
-      // Сфера меж — по машині: computeBoundingSphere у carShadow.ts бере весь буфер 7×7 (зокрема нульові вузли), і
-      // радіус виходив 40–180 м — тінь не відсікалася поза кадром.
-      const bs = sl.shadow.object.geometry.boundingSphere;
-      if (bs) {
-        bs.center.copy(sl.root.position);
-        bs.radius = Math.hypot(sl.hw, sl.hl) + 2;
-      }
     }
   };
   const draw = (dt: number) => {
