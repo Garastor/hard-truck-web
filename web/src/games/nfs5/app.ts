@@ -20,7 +20,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
   if (mode === 'view') return (await import('./ui/viewer')).runViewer(ctx, source);
   const toMenu = () => {
     const url = new URL(location.href);
-    url.search = '';
+    // Вступ оригінал показує лише на старті гри — повернення з їзди чи переглядача йде без нього.
+    url.search = '?nointro';
     location.href = url.toString();
   };
   if (mode === 'drive') {

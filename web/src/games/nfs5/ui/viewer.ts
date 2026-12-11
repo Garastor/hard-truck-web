@@ -80,7 +80,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   // Вихід — у меню гри (`/nfs5/` без параметрів), як з їзди.
   back.addEventListener('click', () => {
     const url = new URL(location.href);
-    url.search = '';
+    url.search = '?nointro';
     location.href = url.toString();
   });
   const pick = document.createElement('select');
