@@ -599,6 +599,18 @@ export async function runFrontEnd(
         const l = dealerList();
         return { labels: l.map((c) => `${c.name} — ${money(c.price)}`), index: Math.min(dealerIdx, l.length - 1) };
       }
+      case 'OwnedCar.ExtColour': {
+        // Фарбування (paintshop.lay): колір кузова — секції `.clr` машини, як у салоні.
+        const c = ownedRec();
+        const o = ownedCar();
+        if (!c || !o) return null;
+        const p = ownedPaints.get(c.crp.toLowerCase());
+        if (!p) {
+          void carPaints(c.crp).then((x) => ownedPaints.set(c.crp.toLowerCase(), x));
+          return null;
+        }
+        return { labels: p.map((_, i) => `${strings.get(15008)} ${i + 1}`), index: Math.min(o.color, p.length - 1), swatches: p.map((x) => x.main) };
+      }
       case 'DealerCar.Colour':
         return { labels: dealerPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`), index: dealerColor, swatches: dealerPaints.map((p) => p.main) };
       case 'Tournament.RemainingTracks': {
@@ -742,6 +754,14 @@ export async function runFrontEnd(
       case 'UsedCar.Car':
         usedIdx = i;
         break;
+      case 'OwnedCar.ExtColour': {
+        const o = ownedCar();
+        if (o && cs) {
+          o.color = i;
+          saveCareer(cs);
+        }
+        break;
+      }
       case 'DealerCar.Car':
         dealerIdx = i;
         dealerColor = 0;
@@ -903,11 +923,11 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup';
-  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup'];
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint';
+  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -927,7 +947,7 @@ export async function runFrontEnd(
   const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK',
     'SHOWCASE.USEDCAR', 'TESTDRIVECHECK']);
   const SOON_DEST = new Set(['loadreplay', 'protocol', 'testdrivesquare', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay',
-    'paintshop', 'showcase', 'testdriveoval']);
+    'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
@@ -1324,6 +1344,10 @@ export async function runFrontEnd(
       quickfix.clear();
       return void show('repair');
     }
+    if (dest === 'paintshop') {
+      if (!ownedCar()) return void say(OWN.careerEmptyGarage);
+      return void show('paint');
+    }
     if (dest === 'carsetup') {
       if (!ownedCar()) return void say(OWN.careerEmptyGarage);
       return void show('setup');
@@ -1564,6 +1588,8 @@ export async function runFrontEnd(
             it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
             // Вживані: панелі «деталі»/«пошкодження» оригіналу перемикаються цими кнопками — у порту одна панель стану.
             it.name !== 'ID_SHOWPARTSBUTTON' && it.name !== 'ID_SHOWDAMAGEBUTTON' &&
+            // Фарбування: смуги, салон і номер — даних (пакетів смуг, кольорів салону, наліпок) порт не читає.
+            !PAINT_HIDDEN.has(it.props.get('accessor') ?? '') && it.props.get('callback') !== 'CHANGEDECAL' &&
             // Налаштування: деталі ставляться на екрані «деталі»; набори зберігаються самі (одна машина — один набір);
             // друга панель передач (346,161) — дубль (рамки значень макета — під 379,160).
             !SETUP_HIDDEN.has(it.name) && !SETUP_HIDDEN.has(it.props.get('callback') ?? '') && !(it.name === 'ID_GEARRATIOPANEL' && it.props.get('pos') === '346,161') &&
@@ -1645,7 +1671,7 @@ export async function runFrontEnd(
           const fc = name === 'fprize' ? prizeCar() : name === 'factory' ? carById(mission()?.car ?? -1) : undefined;
           if (FACTORY_SCREENS.includes(name) && !fc) continue;
           const la = it.props.get('accessor');
-          const which = fc ?? (la === 'GenericCar2.Car' ? car2() : la === 'UsedCar.Car' ? usedRec() : car());
+          const which = fc ?? (la === 'GenericCar2.Car' ? car2() : la === 'UsedCar.Car' ? usedRec() : la === 'OwnedCars.Car' ? ownedRec() : car());
           if (!which) continue;
           const align = name === 'settings' ? 'center' : layNum(it, 'align', 0) === 2 ? 'right' : 'left';
           drawLogo(g, which, lx, ly, lw, Math.min(lh, 30), align);
@@ -1942,6 +1968,7 @@ export async function runFrontEnd(
       }
     }
   };
+  const PAINT_HIDDEN = new Set(['OwnedCar.PackageNum', 'OwnedCar.S1Colour', 'OwnedCar.S2Colour', 'OwnedCar.IntColour']);
   const SETUP_HIDDEN = new Set(['ID_INSTALLBUTTON', 'ID_UNINSTALLBUTTON', 'ID_PARTSDESC', 'LOADSETTINGS', 'SAVESETTINGS']);
 
   const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[]) => {
