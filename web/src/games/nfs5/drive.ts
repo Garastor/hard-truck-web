@@ -471,7 +471,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
               source.read(`CarModel/${m}.tpg`),
               source.read(`CarModel/${m}.clr`).catch(() => null),
             ]);
-            return { crp: parseCrp(mc), tpg: parseTpg(mt), colors: mclr ? parseClr(mclr) : [] };
+            return { name: m, crp: parseCrp(mc), tpg: parseTpg(mt), colors: mclr ? parseClr(mclr) : [] };
           } catch {
             return null;
           }
@@ -488,6 +488,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         return { m, minY: box.min.y, cz: (box.max.z + box.min.z) / 2, cx: (box.max.x + box.min.x) / 2 };
       });
       traffic = new Traffic(path, ground, count, sizes);
+      // Міліція (race/traffic.ts): розшук і погоня за гравцем.
+      traffic.cops = new Set(models.flatMap((m, i) => (m.name.startsWith('cop') ? [i] : [])));
       for (const c of traffic.cars) {
         const { m, minY, cz, cx } = scenes[c.model];
         const k = trafficViews.length;
