@@ -63,8 +63,10 @@ export interface DriveOptions {
   difficulty?: number;
   /** Кіл на кільцевих трасах (типово 2). */
   laps?: number;
-  /** Машина суперників — номер запису `nfs5.car` (меню: «Машина суперників»); без нього — як у гравця. */
+  /** Машина всіх суперників — номер запису `nfs5.car` (меню: «Машина суперників»); без нього — як у гравця. */
   opponentCarId?: number;
+  /** Машини суперників по черзі (номери записів `nfs5.car`; i-й суперник — i-й запис, по колу) — кар'єра. */
+  opponentCars?: number[];
   damage?: number;
   /** Повернутися до меню. */
   onExit: () => void;
@@ -291,36 +293,55 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight }
   const opponents: Opponent[] = [];
   const race = opts.opponents > 0 && path.pts.length > 1 ? new Race(path, { laps: opts.laps ?? 2, start: route.start ?? 0 }) : null;
-  let ai = aisRaw ? parseAis(aisRaw) : null;
+  const playerAi = aisRaw ? parseAis(aisRaw) : null;
   const difficulty = opts.difficulty ?? 1;
-  // Модель суперників: інша машина — свої .crp/.tpg/.clr/.sim/.ais.
-  let opp = { crp: carCrp, tpg, style: carStyle, colors, sim, firstColor: Math.max(0, opts.color) + 1 };
-  // Номер запису: з DriveOptions (меню) або з адреси `&opponentCarId=` (налагодження).
-  const oppId = opts.opponentCarId ?? (params.has('opponentCarId') ? Number(params.get('opponentCarId')) : undefined);
-  const oppRecord = race && oppId !== undefined ? db.find((c) => c.id === oppId) ?? null : null;
-  if (oppRecord && !(oppRecord.crp.toLowerCase() === opts.car.toLowerCase() && oppRecord.sim === record?.sim)) {
-    try {
-      const m = oppRecord.crp.toLowerCase();
-      const [oCrp, oTpg, oSim, oClr, oAis] = await Promise.all([
-        source.read(`CarModel/${m}.crp`),
-        source.read(`CarModel/${m}.tpg`),
-        source.read(simPath(oppRecord.sim)),
-        source.read(`CarModel/${m}.clr`).catch(() => null),
-        source.read(aisPath(m, oppRecord.sim, oppRecord.family)).catch(() => null),
-      ]);
-      const ot = parseTpg(oTpg);
-      opp = {
-        crp: parseCrp(oCrp), tpg: ot, style: ot.styles[oppRecord.style] ?? ot.styles[0] ?? null,
-        colors: oClr ? parseClr(oClr) : [], sim: parseSim(oSim), firstColor: 0,
-      };
-      if (oAis) ai = parseAis(oAis);
-    } catch (e) {
-      console.warn('Машину суперників не завантажено — як у гравця', e);
+  // Модель суперника: та сама, що в гравця (інші кольори), чи інший запис nfs5.car — свої .crp/.tpg/.clr/.sim/.ais.
+  interface OppModel { crp: typeof carCrp; tpg: typeof tpg; style: typeof carStyle; colors: typeof colors; sim: typeof sim; ai: typeof playerAi; firstColor: number; used: number }
+  const sameModel: OppModel = { crp: carCrp, tpg, style: carStyle, colors, sim, ai: playerAi, firstColor: Math.max(0, opts.color) + 1, used: 0 };
+  const models = new Map<number, Promise<OppModel>>();
+  const loadModel = (id: number): Promise<OppModel> => {
+    const r = db.find((c) => c.id === id);
+    if (!r || (r.crp.toLowerCase() === opts.car.toLowerCase() && r.sim === record?.sim)) return Promise.resolve(sameModel);
+    if (!models.has(id)) {
+      const m = r.crp.toLowerCase();
+      models.set(
+        id,
+        Promise.all([
+          source.read(`CarModel/${m}.crp`),
+          source.read(`CarModel/${m}.tpg`),
+          source.read(simPath(r.sim)),
+          source.read(`CarModel/${m}.clr`).catch(() => null),
+          source.read(aisPath(m, r.sim, r.family)).catch(() => null),
+        ])
+          .then(([oCrp, oTpg, oSim, oClr, oAis]): OppModel => {
+            const ot = parseTpg(oTpg);
+            return {
+              crp: parseCrp(oCrp), tpg: ot, style: ot.styles[r.style] ?? ot.styles[0] ?? null,
+              colors: oClr ? parseClr(oClr) : [], sim: parseSim(oSim), ai: oAis ? parseAis(oAis) : null, firstColor: 0, used: 0,
+            };
+          })
+          .catch((e) => {
+            console.warn(`Машину суперника ${id} не завантажено — як у гравця`, e);
+            return sameModel;
+          }),
+      );
     }
-  }
+    return models.get(id)!;
+  };
+  // Машини суперників (номери записів nfs5.car): список `opponentCars` (i-й суперник — i-й запис, по колу), одна
+  // `opponentCarId`, для налагодження — `&opponentCars=1,2` / `&opponentCarId=` в адресі; без них — як у гравця.
+  const urlList = (params.get('opponentCars') ?? params.get('opponentCarId') ?? '').split(',').filter(Boolean).map(Number);
+  const oppIds = opts.opponentCars?.length ? opts.opponentCars : opts.opponentCarId !== undefined ? [opts.opponentCarId] : urlList;
+  const oppCount = race ? Math.min(7, opts.opponents) : 0;
+  const oppModels = await Promise.all(
+    Array.from({ length: oppCount }, (_, i) => (oppIds.length ? loadModel(oppIds[i % oppIds.length]) : Promise.resolve(sameModel))),
+  );
+  const oppAi: (typeof playerAi)[] = [];
   if (race) {
-    for (let i = 0; i < Math.min(7, opts.opponents); i++) {
-      const color = opp.colors.length ? opp.colors[(opp.firstColor + i) % opp.colors.length] : null;
+    for (let i = 0; i < oppCount; i++) {
+      const opp = oppModels[i];
+      oppAi.push(opp.ai);
+      const color = opp.colors.length ? opp.colors[(opp.firstColor + opp.used++) % opp.colors.length] : null;
       const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, { paint: color ? { section: color } : null });
       const g = carGeometry(sc.group);
       for (const n of g.views.driver) n.visible = n.userData.shown !== false;
@@ -368,7 +389,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     opponents.forEach((o, i) => {
       const sp = spots[i];
       o.car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
-      const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty) * (1 - 0.03 * i), pace: 0.92 + 0.04 * difficulty, vmax: ai?.speed[0] };
+      const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty) * (1 - 0.03 * i), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0] };
       race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(path, style));
     });
     const sp = spots[opponents.length];
