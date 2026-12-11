@@ -27,6 +27,8 @@ import { parseCrp, type Crp } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
 import type { CarLight } from './carLight';
+import { buildCarGlares, type CarGlares } from './carGlares';
+import { buildCarShadow, shadowTexture } from './carShadow';
 import { alphaKind, buildCar, type CarJoint, type CarScene } from './crpScene';
 
 export type RoomId = 'ID_GARAGE' | 'ID_FACTORY' | 'ID_VICTORY' | 'ID_DEALER' | 'ID_TRACK' | 'ID_NONE';
@@ -119,6 +121,77 @@ export function blendPages(crp: Crp, tpg: Tpg): Set<number> {
   return out;
 }
 
+/** Сила ламп кімнати: усі 20 — 1,0, не змінюються (0x4d1160 режим 2, 0x4414c0; 0x439360 для кімнат не кличеться). */
+const ROOM_LAMPS = new Float32Array(20).fill(1);
+const IDENTITY = new THREE.Matrix4();
+
+/**
+ * Тінь машини в гаражі (0x4e9ce0): другий шар матеріалу `CarIntShd` (`R3DShadowMapTextureLayer`, 0x446130) — лише
+ * `GaragePit` і `GarageSpot`. Текстура `FESH` (`common.fsh`: чорна, альфа 187 усередині, 34 у рамці), проєкція згори:
+ * u = x/(2·півширина) + 0,5, v = z/(2·півдовжина) + 0,5 у осях машини (тут вона в початку кімнати без повороту).
+ * ГІПОТЕЗИ: змішування — колір × (1 − альфа) (альфа-змішування чорного); поза прямокутником — нічого (рамка
+ * прозорого пікселя довкола; адресацію не з'ясовано).
+ */
+function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: number; l: number } | null): void } {
+  const im = common.images.find((i) => i.name.trim() === 'FESH');
+  const overlays: { mesh: THREE.Mesh; pos: Float32Array; uv: Float32Array }[] = [];
+  if (!im) return { update() {} };
+  // Текстура з прозорою рамкою в 1 піксель: поза прямокутником машини тіні немає.
+  const W = im.width + 2;
+  const H = im.height + 2;
+  const data = new Uint8Array(W * H * 4);
+  for (let y = 0; y < im.height; y++) data.set(im.rgba.subarray(y * im.width * 4, (y + 1) * im.width * 4), ((y + 1) * W + 1) * 4);
+  const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  tex.magFilter = tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  const material = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  model.updateMatrixWorld(true);
+  const toModel = new THREE.Matrix4().copy(model.matrixWorld).invert();
+  const v = new THREE.Vector3();
+  model.traverse((o) => {
+    const m = o as THREE.Mesh;
+    const def = (m.material as THREE.Material | undefined)?.userData?.def as { name?: string } | undefined;
+    if (!m.isMesh || def?.name !== 'CarIntShd') return;
+    const src = m.geometry.attributes.position;
+    const rel = new THREE.Matrix4().multiplyMatrices(toModel, m.matrixWorld);
+    const pos = new Float32Array(src.count * 3);
+    for (let i = 0; i < src.count; i++) v.fromBufferAttribute(src, i).applyMatrix4(rel).toArray(pos, i * 3);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const uv = new Float32Array(src.count * 2);
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    if (m.geometry.index) g.setIndex(m.geometry.index);
+    const mesh = new THREE.Mesh(g, material);
+    mesh.name = 'FESH';
+    mesh.renderOrder = 1;
+    mesh.visible = false;
+    model.add(mesh);
+    overlays.push({ mesh, pos, uv });
+  });
+  return {
+    update(half) {
+      for (const o of overlays) {
+        o.mesh.visible = !!half;
+        if (!half) continue;
+        for (let i = 0; i < o.uv.length / 2; i++) {
+          const u = o.pos[i * 3] / (2 * half.w) + 0.5;
+          const w = o.pos[i * 3 + 2] / (2 * half.l) + 0.5;
+          o.uv[i * 2] = (u * im.width + 1) / W;
+          o.uv[i * 2 + 1] = (w * im.height + 1) / H;
+        }
+        o.mesh.geometry.attributes.uv.needsUpdate = true;
+      }
+    },
+  };
+}
+
 /** Осі оригіналу → three (z дзеркальна). */
 const toThree = (v: [number, number, number]) => new THREE.Vector3(v[0], v[1], -v[2]);
 const TURN = Math.PI * 2;
@@ -145,8 +218,20 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       return { name, crp, tpg };
     }),
   );
-  const build = (m: (typeof models)[number]) =>
-    buildCar(m.crp, m.tpg, null, new Map(), { frontend: true, room: { joints: ROOM_JOINTS, blendPages: blendPages(m.crp, m.tpg) } });
+  const common = parseFsh(await source.read('Render/common.fsh'));
+  const glares: CarGlares[] = [];
+  const build = (m: (typeof models)[number]) => {
+    const built = buildCar(m.crp, m.tpg, null, new Map(), { frontend: true, room: { joints: ROOM_JOINTS, blendPages: blendPages(m.crp, m.tpg) } });
+    // Відблиски ламп `Glare*` (салон, перемога) — той самий код, що в машин (0x43cdd0); лампи кімнати горять завжди.
+    const g = buildCarGlares(m.crp, common);
+    if (g.records.length) {
+      built.group.add(g.object);
+      glares.push(g);
+    }
+    return built;
+  };
+  // Тінь машини на підлозі `SHAD` (у гаражі вимкнена — там шар `FESH` на ямі й плямі).
+  const shadow = id === 'ID_GARAGE' || id === 'ID_TRACK' ? null : buildCarShadow(shadowTexture(common, 'SHAD'));
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000000);
@@ -174,6 +259,9 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       roomAmbient.setRGB(params.ambient[0] / 255, params.ambient[1] / 255, params.ambient[2] / 255).multiplyScalar(room.fade);
       for (const l of lights) setLight(l, roomAmbient, (room.fade * params.sun) / 255, sunDir);
       if (car) setLight(car.light, carAmbient.setScalar(ROOM_CAR_LIGHT.ambient * room.fade), ROOM_CAR_LIGHT.sun * room.fade, ROOM_CAR_LIGHT.dir);
+      // Згасання кімнати відблиски не читають (гіпотеза агента реверсу).
+      scene.updateMatrixWorld();
+      for (const g of glares) g.update(camera, ROOM_LAMPS);
       renderer.render(scene, camera);
     },
     dispose() {
@@ -204,13 +292,21 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     }
   };
   /** Машина: центр — над початком моделі, колеса на підлозі (y = 0; ГІПОТЕЗА — оригінал додає висоту car+0x3ac). */
-  const seat = (c: CarScene) => {
+  const seat = (c: CarScene, holder: THREE.Object3D) => {
     c.group.position.set(0, 0, 0);
     c.group.rotation.set(0, 0, 0);
     c.group.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(c.group);
     const center = box.getCenter(new THREE.Vector3());
     c.group.position.set(-center.x, -box.min.y, -center.z);
+    // Габарит (ГІПОТЕЗА: півширина/півдовжина car+0x3a8/+0x3b0 ≈ видимий габарит).
+    const half = { w: (box.max.x - box.min.x) / 2, l: (box.max.z - box.min.z) / 2 };
+    holder.add(c.group);
+    if (shadow) {
+      holder.add(shadow.object);
+      shadow.update({ matrix: IDENTITY, halfWidth: half.w, halfLength: half.l });
+    }
+    return half;
   };
 
   if (id === 'ID_DEALER') {
@@ -252,10 +348,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       if (oldCar && opts.dir) oldHolder.add(oldCar.group);
       carHolder.clear();
       car = c;
-      if (c) {
-        seat(c);
-        carHolder.add(c.group);
-      }
+      if (c) seat(c, carHolder);
       index = opts.index ?? 0;
       dir = opts.dir ?? 0;
       shift = dir ? 0 : 1;
@@ -352,13 +445,12 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     const built = build(models[0]);
     lights.push(built.light);
     root.add(built.group, carHolder);
+    const pit = id === 'ID_GARAGE' ? garageShadow(built.group, common) : null;
     room.setCar = (c) => {
       carHolder.clear();
       car = c;
-      if (c) {
-        seat(c);
-        carHolder.add(c.group);
-      }
+      const half = c ? seat(c, carHolder) : null;
+      pit?.update(half);
     };
     room.update = (dt) => {
       ticks += dt * TICKS;

@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { existsSync, readFileSync } from 'node:fs';
+import { parseFsh } from '@nfs5/formats/fsh';
+import { buildCarShadow, cellsForDistance } from '@nfs5/render/carShadow';
+import { NFS5_DIR } from '../gameDirs';
+
+const COMMON = `${NFS5_DIR}/GameData/Render/common.fsh`;
+
+describe('NFS5: тінь машини (SHAD, FESH)', () => {
+  it.skipIf(!existsSync(COMMON))('SHAD і FESH у common.fsh: чорні, альфа 136/187 усередині, 34 у рамці, 0 у куті', () => {
+    const f = parseFsh(new Uint8Array(readFileSync(COMMON)));
+    for (const [name, inner] of [['SHAD', 136], ['FESH', 187]] as const) {
+      const im = f.images.find((i) => i.name.trim() === name)!;
+      expect([im.width, im.height], name).toEqual([64, 64]);
+      const a = (x: number, y: number) => im.rgba[(y * 64 + x) * 4 + 3];
+      expect(a(32, 32), name).toBe(inner);
+      expect(a(32, 0), name).toBe(34);
+      expect(a(0, 0), name).toBe(0);
+      expect(im.rgba[(32 * 64 + 32) * 4], name).toBe(0);
+    }
+  });
+
+  it('сітка за відстанню: 6 зблизька, 1 далеко (n = 6 − round(d²·0,01), 0 → 1)', () => {
+    expect(cellsForDistance(0)).toBe(6);
+    expect(cellsForDistance(10)).toBe(5);
+    expect(cellsForDistance(23)).toBe(1);
+    expect(cellsForDistance(100)).toBe(1);
+  });
+
+  it('прямокутник під машиною лягає на дорогу, далекі відхилення (> 1,5 м) — площина машини', () => {
+    const s = buildCarShadow(null);
+    const matrix = new THREE.Matrix4().makeTranslation(10, 2, 5);
+    s.update({ matrix, halfWidth: 1, halfLength: 2, cameraDistance: 0, ground: (x) => (x < 10 ? 1.5 : -5) });
+    const pos = s.object.geometry.attributes.position.array as Float32Array;
+    expect(s.object.geometry.drawRange.count).toBe(6 * 6 * 6);
+    expect([pos[0], pos[2]]).toEqual([9, 3]);
+    expect(pos[1]).toBeCloseTo(1.52); // дорога 1,5 + підйом
+    expect(pos[6 * 3 + 1]).toBeCloseTo(2.02); // x = 11: дорога −5 далеко — площина машини
+    s.update({ matrix, halfWidth: 1, halfLength: 2 });
+    expect(s.object.geometry.drawRange.count).toBe(6);
+  });
+});
