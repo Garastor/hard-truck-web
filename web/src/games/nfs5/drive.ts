@@ -15,7 +15,7 @@ import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
-import { clampSkill, parseIdList, parseTuning, type DriveWear } from './driveUrl';
+import { clampSkill, parseIdList, parseTuning, type DriveWear, testDriveKind, type TestDriveKind } from './driveUrl';
 import { loadReplay, packReplay, ReplayRecorder, saveReplay, type ReplayFrame } from './race/replay';
 import { parseReplayCameras, ReplayCameraDirector } from './race/replayCameras';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
@@ -125,6 +125,14 @@ export interface DriveOptions {
    * запису (код сцени, ліміт часу, кола, суперники); `timeLimit` — заміна ліміту.
    */
   mission?: { index: number; timeLimit?: number };
+  /**
+   * Тест-драйв (типи гри оригіналу 6/7/8, `0x4ed5d0`, `0x4fc0b0`; re/notes/nfs5/drive.md «Тест-драйв»): `new` — нова
+   * машина салону, `used` — вживана, `setup` — своя з незбереженими налаштуваннями. Один заїзд без суперників і
+   * міліції, 1 коло (не кільцеві — від старту до фінішу), лише прямий напрямок, 5 машин трафіку, без підсумків і
+   * результату для кар'єри (рекорд траси — пишеться, як в оригіналі); після фінішу — назад у меню. Адреса —
+   * `&testDrive=new|used|setup`. Машину, деталі, знос і налаштування меню передає звичайними полями.
+   */
+  testDrive?: TestDriveKind;
   /** Повернутися до меню. */
   onExit: () => void;
 }
@@ -132,6 +140,8 @@ export interface DriveOptions {
 /** Результат для меню (`nfs5.result.v1`): RaceResult + поля випробування Factory Driver. */
 
 type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
+/** Машин трафіку в тест-драйві (0x4fc0b0). */
+export const TEST_DRIVE_TRAFFIC = 5;
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
 const CAMERA_NAMES: Record<CameraMode, string> = { chase: 'ззаду', far: 'ззаду далеко', hood: 'з капота', cockpit: 'з кабіни', tv: 'телекамери' };
 
@@ -255,6 +265,9 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
 }
 
 export async function runDrive(ctx: GameContext, source: FileSource, opts: DriveOptions): Promise<void> {
+  const testDrive = opts.testDrive ?? testDriveKind(new URLSearchParams(location.search).get('testDrive'));
+  // Тест-драйв: параметри заїзду — як у 0x4fc0b0 (суперників 0, 1 коло, прямий напрямок, трафік).
+  if (testDrive) opts = { ...opts, testDrive, opponents: 0, laps: 1, reverse: false, traffic: 1, mission: undefined, opponentCars: undefined };
   const { renderer } = ctx;
   // Кольори «як Direct3D» — до створення матеріалів (render/screenColors.ts).
   useScreenColors(renderer);
@@ -477,7 +490,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // race/driver.ts з найбільшою швидкістю з `.ais`.
   interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number }
   const opponents: Opponent[] = [];
-  const race = (oppWanted > 0 || missionRace) && path.pts.length > 1
+  const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
     : null;
   const playerAi = aisRaw ? parseAis(aisRaw) : null;
@@ -574,7 +587,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       )
     ).filter((m): m is NonNullable<typeof m> => !!m);
     if (models.length) {
-      const count = delivery ? 12 : 10;
+      const count = delivery ? 12 : testDrive ? TEST_DRIVE_TRAFFIC : 10;
       const sizes: { halfLen: number; halfWid: number }[] = [];
       const scenes = models.map((m) => {
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null });
@@ -759,7 +772,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camInit = false;
   };
   const exit = () => {
-    if ((race || missionRun) && !resultWritten) writeResult(false);
+    if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
     renderer.setAnimationLoop(null);
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
@@ -1017,7 +1030,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (me.finish !== null && !recorded) {
         recorded = true;
         // Рекорд траси (fe/records.ts) — лише якщо гравець їхав сам, без автопілота.
-        writeResult(true);
+        if (!testDrive) writeResult(true);
         if (!usedAutopilot) addRecord(t, opts.reverse, { player: currentPlayerName(), car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
       }
       for (const r of race.racers) {
@@ -1314,9 +1327,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (wrongWay > 1.5) msg.textContent = hudText(18159);
     else if (!r.started) msg.textContent = String(Math.ceil(COUNTDOWN - r.time));
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
-    else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = `Фініш: ${place}-е місце`;
+    else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';
-    if (me.finish !== null && (r.done || r.raceTime - me.finish > 3)) {
+    // Тест-драйв: підсумків немає (0x426c90) — через 3 с після фінішу назад у меню (ГІПОТЕЗА: оригінал на фініші не розібрано).
+    if (testDrive && me.finish !== null && r.raceTime - me.finish > 3 && !shownResults) {
+      shownResults = true;
+      exit();
+      return;
+    }
+    if (!testDrive && me.finish !== null && (r.done || r.raceTime - me.finish > 3)) {
       if (!shownResults || r.done) {
         results.innerHTML = missionNote + '<table>' + st.map((x, i) =>
           `<tr><td>${i + 1}</td><td>${x.name}</td><td>${x.finish !== null ? fmt(x.finish) : '—'}</td></tr>`).join('') + '</table>';
