@@ -14,6 +14,7 @@ import { parseClr } from './formats/clr';
 import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
+import { parsePer, pickPersonalities } from './formats/per';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -556,13 +557,20 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const dir = sliceDir(i).multiplyScalar(reverseSign);
     placeAt(v3(s.pos).addScaledVector(dir, -back), dir);
   };
+  // Особистості суперників (`nfs5.per`, formats/per.ts): як у швидкій гонці оригіналу — випадково з групи складності.
+  const perRaw = race && opponents.length ? await source.read('FEData/Data/nfs5.per').catch(() => null) : null;
+  const perAll = perRaw ? parsePer(perRaw) : [];
+  const perGroup = perAll.filter((p) => p.group === Math.max(0, Math.min(2, difficulty)));
+  const perNorm = perGroup.length ? perGroup.reduce((s, p) => s + p.skill[3], 0) / perGroup.length : 1;
+  const personalities = pickPersonalities(perAll, Math.max(0, Math.min(2, difficulty)), opponents.length);
   if (race) {
     // Решітка: суперники попереду, гравець — останній (ГІПОТЕЗА: порядок старту оригіналу не розібрано).
     const spots = race.grid(route.start ?? 0, opponents.length + 1);
     opponents.forEach((o, i) => {
       const sp = spots[i];
       o.car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
-      const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty) * (1 - 0.03 * i), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0] };
+      const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0],
+        personality: personalities[i] && { skill: personalities[i].skill, range: personalities[i].range, norm: perNorm } };
       race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(path, style));
     });
     const sp = spots[opponents.length];
