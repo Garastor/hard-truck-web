@@ -90,6 +90,10 @@ export interface RaceResult {
   penalties?: number;
   failed?: boolean;
   mission?: number;
+  /** Пошкодження гравця наприкінці заїзду (лише з увімкненими пошкодженнями): 10 зон 0…100 (`car+0x4e4`). */
+  damageZones?: number[];
+  /** Пошкодження вузлів 0…100 тими самими формулами, що й у фізиці (physics/damage.ts); окремих вузлів немає — пропущено. */
+  damageNodes?: Partial<Record<'engine' | 'brakes' | 'transmission' | 'suspension' | 'shocks' | 'bodywork' | 'swaybars' | 'tires', number>>;
 }
 
 export function newCareer(player = 'гравець'): CareerState {

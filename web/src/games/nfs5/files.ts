@@ -51,7 +51,7 @@ export const NFS5_LOOK_FILES: string[] = [
   // Світло машини на трасі (`.map`) і текстури відблисків на кузові (`.env`).
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
   // Частинки (дим шин, бризки, іскри) і спільні текстури ефектів (тінь SHAD, сліди SKDP, відблиски HEAD/GLAR).
-  'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh',
+  'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh', 'Render/night.psh',
   // Подряпини кузова (render/crpScene.ts scratchVariant): темна (D) і світла (L) фарба; у eas3 — лише L.
   ...[
     '356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'cop356',
@@ -88,6 +88,8 @@ export const NFS5_DRIVE_FILES: string[] = [
   ...NFS5_ENGINE_SOUNDS.map((s) => `Sounds/${s}.viv`),
   // Сирена міліції (audio/siren.ts: проби 6 і 8).
   'Sounds/SND_coll.bnk',
+  // Особистості суперників (formats/per.ts).
+  'FEData/Data/nfs5.per',
 ];
 
 /**

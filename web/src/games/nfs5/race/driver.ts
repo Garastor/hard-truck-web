@@ -85,6 +85,21 @@ export interface DriverStyle {
   pace: number;
   /** Найбільша швидкість на прямій, м/с (суперники — перше число таблиці `.ais`); типово 90. */
   vmax?: number;
+  /**
+   * Особистість суперника (`nfs5.per`, formats/per.ts): множник швидкості розігрується на кожній зміні типу ділянки
+   * (`0x40b650`). `norm` — ділене (середнє DEFAULT групи), щоб загальний темп лишався за `pace`.
+   */
+  personality?: { skill: readonly number[]; range: readonly number[]; norm: number; random?: () => number };
+}
+
+/**
+ * Тип ділянки за кривиною попереду: 0 — крута («повільна»), 1 — середня, 2 — пряма («швидка»). Оригінал рахує його
+ * за індексом кривизни таблиці `.ais` (k > 20 / 10…20 / ≤ 10); тут — ГІПОТЕЗА: швидкість повороту відносно найбільшої
+ * < 0,45 / < 0,8 / решта.
+ */
+export function sectionKind(cornerSpeed: number, vmax: number): 0 | 1 | 2 {
+  const r = cornerSpeed / Math.max(1, vmax);
+  return r < 0.45 ? 0 : r < 0.8 ? 1 : 2;
 }
 
 export class SliceDriver {
@@ -94,6 +109,9 @@ export class SliceDriver {
   target = 0;
   /** Зовнішнє обмеження швидкості, м/с (об'їзд перешкоди автопілотом). */
   speedCap = Infinity;
+  /** Множник швидкості особистості (`car+0xea0`; на старті 1) і поточний тип ділянки (−1 — ще не було). */
+  skillFactor = 1;
+  kind = -1;
   constructor(readonly path: Path, readonly style: DriverStyle) {}
 
   /** Керування для машини car. */
@@ -118,7 +136,9 @@ export class SliceDriver {
     const ang = Math.atan2(fx * dz - fz * dx, fx * dx + fz * dz);
     out.steer = Math.max(-1, Math.min(1, (ang * 1.8) / car.steerMax));
     // Швидкість: найменша з дозволених на відрізку попереду (кривина з напрямків).
-    let vmax = (this.style.vmax ?? 90) * this.style.pace;
+    const vtop = (this.style.vmax ?? 90) * this.style.pace;
+    let vmax = vtop;
+    let near = Infinity;
     const span = Math.round((20 + v * 3) / step);
     for (let k = 1; k <= span; k += 2) {
       const a = path.pts[path.ahead(this.at, k)];
@@ -130,11 +150,25 @@ export class SliceDriver {
       if (dh > Math.PI) dh = 2 * Math.PI - dh;
       const len = Math.hypot(c.x - a.x, c.z - a.z) / 2 || 1;
       const curv = dh / len;
-      const vc = curv > 1e-4 ? Math.sqrt(this.style.latAcc / curv) : vmax;
+      const vc = curv > 1e-4 ? Math.sqrt(this.style.latAcc / curv) : vtop;
+      if (k <= 3) near = Math.min(near, vc);
       // Відстань до точки — можна ще загальмувати (≈ 7 м/с²).
       const distK = k * step;
       const allowed = Math.sqrt(vc * vc + 2 * 7 * distK);
       vmax = Math.min(vmax, allowed);
+    }
+    const per = this.style.personality;
+    if (per) {
+      const kind = sectionKind(Math.min(near, vtop), vtop);
+      if (kind !== this.kind) {
+        // Як `0x40b650`: на зміні типу — r ≤ SKILL типу → типовий DEFAULT ± RANGE, інакше SKILL типу ± RANGE.
+        const rnd = per.random ?? Math.random;
+        const i = kind === 0 ? 0 : kind === 1 ? 1 : 2;
+        const [c, w] = rnd() <= per.skill[i] ? [per.skill[3], per.range[3]] : [per.skill[i], per.range[i]];
+        if (this.kind >= 0) this.skillFactor = (c + (rnd() * 2 - 1) * w) / per.norm;
+        this.kind = kind;
+      }
+      vmax *= this.skillFactor;
     }
     vmax = Math.min(vmax, this.speedCap);
     this.target = vmax;

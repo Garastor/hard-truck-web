@@ -152,7 +152,7 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
   it('список файлів їзди: усе є в грі', () => {
     for (const f of NFS5_DRIVE_FILES) {
       const p = /^(AI)?CarData\//.test(f) ? `Simulation/${f}` : f;
-      expect(existsSync(join(GAME, p)), f).toBe(true);
+      expect(existsSync(f.startsWith('FEData/') ? join(NFS5_DIR, f) : join(GAME, p)), f).toBe(true);
     }
   });
 
