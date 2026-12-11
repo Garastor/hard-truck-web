@@ -38,16 +38,20 @@ export interface MissionDef {
   track: number;
   /** u16 0x26 (1 — доставка чи дорожній заїзд, ГІПОТЕЗА). */
   flags: number;
+  /** 6 рядків `hud.loc` (0x58): 0–2 — репліки успіху, 3–5 — провалу; 0 — немає. */
+  messages: number[];
 }
 
 /** Завдання з `nfs5.fac` за номером запису. */
 export function missionDef(fac: Uint8Array, index: number): MissionDef | null {
   const m = parseFac(fac)[index];
   if (!m) return null;
-  const flags = new DataView(fac.buffer, fac.byteOffset, fac.byteLength).getUint16(index * FAC_RECORD + 0x26, true);
+  const v = new DataView(fac.buffer, fac.byteOffset, fac.byteLength);
+  const flags = v.getUint16(index * FAC_RECORD + 0x26, true);
+  const messages = Array.from({ length: 6 }, (_, i) => v.getUint32(index * FAC_RECORD + 0x58 + i * 4, true));
   return {
     index, name: m.name, code: m.code, kind: m.kind, timeLimit: m.timeLimit, laps: m.laps,
-    rivals: m.rivals.map((r) => r.car), car: m.car, track: m.track, flags,
+    rivals: m.rivals.map((r) => r.car), car: m.car, track: m.track, flags, messages,
   };
 }
 
@@ -133,6 +137,12 @@ export function missionMode(m: MissionDef): MissionMode {
 
 export function isDelivery(m: MissionDef): boolean {
   return missionMode(m) === 'course' && (m.flags & 1) === 1;
+}
+
+/** Підсумкова репліка (номер рядка `hud.loc`) — випадкова з успішних чи провальних слотів; 0 — немає. */
+export function missionMessage(m: MissionDef, won: boolean, random: () => number = Math.random): number {
+  const list = m.messages.slice(won ? 0 : 3, won ? 3 : 6).filter((x) => x);
+  return list.length ? list[Math.floor(random() * list.length)] : 0;
 }
 
 export function spinsNeeded(m: MissionDef): number {
