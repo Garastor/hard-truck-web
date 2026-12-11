@@ -35,8 +35,12 @@ export interface Bindings {
   /** Варіанти списку для `accessor` (ComboBoxSlider, ColorBox). */
   choice?(accessor: string): Choice | null;
   select?(accessor: string, index: number): void;
-  /** Значення смужки `GouraudIndicatorBar` за її `othersource`, 0…1 (null — не малювати). */
+  /** Значення смужки `GouraudIndicatorBar` за її `othersource` (порожнє — за `accessor`), 0…1 (null — не малювати). */
   level?(source: string): number | null;
+  /** Стан прапорця `CheckBox` за `boolAccessor`. */
+  flag?(accessor: string): boolean;
+  /** Перемкнути прапорець `CheckBox`. */
+  toggle?(accessor: string): void;
   /** Текст `AccessorWatch`. */
   watch?(accessor: string): string;
   /** Натиснуто кнопку переходу чи нижньої панелі. */
@@ -202,6 +206,17 @@ export class ScreenPainter {
         if (s) drawFlipped(g, s.canvas, x, y, layNum(it, 'flip', 0));
         break;
       }
+      case 'NFS5.CheckBox': {
+        // Прапорець (repair.lay): картинка `onIndex`/`offIndex` з `shapePathName`, натискання перемикає `boolAccessor`.
+        const acc = it.props.get('boolAccessor') ?? '';
+        const on = this.bind.flag?.(acc) ?? false;
+        const s = this.shapes(it.props.get('shapePathName') ?? '')?.get(layNum(it, on ? 'onIndex' : 'offIndex', 0));
+        const [w, h] = layPair(it, 'size') ?? [15, 13];
+        if (s) g.drawImage(s.canvas, x, y);
+        // Зона натискання — із запасом: прапорець 15×13 замалий для пальця.
+        if (this.bind.toggle) hits.push({ x: x - 6, y: y - 3, w: w + 12, h: h + 6, item: it, help: this.help(it), run: () => this.bind.toggle!(acc) });
+        break;
+      }
       case 'NFS5.POPUPCIRCLE': {
         // Світле овальне тло вікон-повідомлень (Factory Driver): чверть `PopUp.fsh` (207×175), віддзеркалена в чотири
         // боки навколо центру овалу екрана (320,274 — як внутрішній овал FullOval; *заміряно*).
@@ -313,7 +328,7 @@ export class ScreenPainter {
       case 'NFS5.GouraudIndicatorBar': {
         // Смужка-показник (carcompare): градієнт c0 → c50 → c100 уздовж смуги, заповнена частка — значення
         // `othersource`; goingleft=1 — росте від правого краю.
-        const v = this.bind.level?.(it.props.get('othersource') ?? '');
+        const v = this.bind.level?.(it.props.get('othersource') || (it.props.get('accessor') ?? ''));
         if (v == null) break;
         const [w, h] = layPair(it, 'size') ?? [100, 6];
         const fw = Math.round(w * Math.max(0, Math.min(1, v)));

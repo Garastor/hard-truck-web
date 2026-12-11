@@ -16,6 +16,7 @@ import { parseTrn } from '@nfs5/formats/trn';
 import { parseFac } from '@nfs5/formats/fac';
 import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
 import { chronItems, chronRows } from '@nfs5/fe/chronicle';
+import { FACTORY_UK } from '@nfs5/fe/factoryStrings';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = NFS5_DIR;
@@ -166,6 +167,17 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     expect(first.races.map((r) => [r.track, r.reverse])).toEqual([[14, false], [8, false]]);
     expect(first.races[0].prizes[0]).toBe(4500);
     expect(ev[26].races.length).toBe(9);
+  });
+
+  it('nfs5.fac: у всіх 34 завдань — український брифінг, назва й текст кінця рівня', () => {
+    const fac = parseFac(read('FEData/Data/nfs5.fac'));
+    const loc = parseLoc(read('FEData/Locale/festrings.loc'));
+    for (const m of fac) {
+      expect(loc.get(m.briefId), `${m.name} англ. брифінг`).toBeTruthy();
+      expect(FACTORY_UK[m.briefId], `${m.name} брифінг ${m.briefId}`).toBeTruthy();
+      expect(FACTORY_UK[m.briefId + 1], `${m.name} назва ${m.briefId + 1}`).toBeTruthy();
+      if (m.levelDoneId) expect(FACTORY_UK[m.levelDoneId], `${m.name} кінець рівня ${m.levelDoneId}`).toBeTruthy();
+    }
   });
 
   it('nfs5.fac: 34 завдання Factory Driver — картинки, машини, траси, ліміти часу', () => {

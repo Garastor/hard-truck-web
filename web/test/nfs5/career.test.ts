@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseCarDb } from '@nfs5/formats/carDb';
+import { parsePrt } from '@nfs5/formats/prt';
 import {
   applyResult, buyCar, cannotEnter, careerYear, dealerCars, enter, eraEvents, isOpen, newCareer, START_CASH,
 } from '@nfs5/fe/career';
@@ -19,6 +20,7 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
   const events = parseTrn(read('FEData/Data/nfs5.trn'));
   const cars = parseCarDb(read('FEData/Data/nfs5.car'));
   const name = (f: string) => f;
+  const parts = parsePrt(read('FEData/Data/nfs5.prt'));
 
   it('нова кар\'єра: 1950 рік, салон з машинами 1950 р., відкрита лише перша подія', () => {
     const s = newCareer();
@@ -49,6 +51,23 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(s.cash).toBe(START_CASH - c.price - e.entryFee + prizes);
     expect(isOpen(s, events, eraEvents(events, 0)[1])).toBe(true);
     expect(careerYear(s, events, cars)).toBe(1956);
+  });
+
+  it('пошкодження заїзду (зони) додаються машині події, і після незавершеного заїзду теж', () => {
+    const s = newCareer();
+    const c = dealerCars(s, events, cars).find((x) => x.name.includes('356'))!;
+    buyCar(s, c, 0);
+    const e = eraEvents(events, 0)[0];
+    enter(s, e);
+    const zones = [30, 30, 30, 0, 0, 0, 0, 0, 0, 0];
+    applyResult(s, events, { ts: 1, track: 't', reverse: false, finished: false, place: 8, damageZones: zones }, cars, name, parts);
+    const first = s.garage[0].wear!;
+    expect(first.BRAKES).toBeGreaterThan(0);
+    applyResult(s, events, { ts: 2, track: 't', reverse: false, finished: true, place: 1, damageZones: zones }, cars, name, parts);
+    expect(s.garage[0].wear!.BRAKES).toBeCloseTo(2 * first.BRAKES!, 5);
+    // Без поля пошкоджень (старі результати, їзда без пошкоджень) — знос не змінюється.
+    applyResult(s, events, { ts: 3, track: 't', reverse: false, finished: true, place: 1 }, cars, name, parts);
+    expect(s.garage[0].wear!.BRAKES).toBeCloseTo(2 * first.BRAKES!, 5);
   });
 
   it('незавершений заїзд не рахується; уся ера — відкриває наступну', () => {

@@ -34,6 +34,7 @@ import {
   buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
+import { carParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
 import { parseFac, type FacMission } from '../formats/fac';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
@@ -267,7 +268,7 @@ export async function runFrontEnd(
   let intro: ReturnType<typeof fullscreenMovies> = null;
   if (ko && settleKnockout(ko, trackLabel)) backTo = 'knockout';
   else if (fs && settleMission(fs, missions, formatTime)) backTo = 'factory';
-  else if (cs && settlePending(cs, events, assets.cars, trackLabel)) backTo = 'career';
+  else if (cs && settlePending(cs, events, assets.cars, trackLabel, assets.parts)) backTo = 'career';
   if (ko) saveKnockout(ko);
   if (fs) saveFactory();
   if (cs) saveCareer(cs);
@@ -288,6 +289,24 @@ export async function runFrontEnd(
   const ownedRec = () => {
     const o = ownedCar();
     return o ? carById(o.carId) : undefined;
+  };
+  // Знос і ремонт (fe/repair.ts): прапорці QUICKFIX.<група> екрана ремонту, деталі й рік для цін.
+  const quickfix = new Set<Group | 'OVERALL'>();
+  const ownedParts = () => {
+    const c = ownedRec();
+    return c ? carParts(c, assets.parts) : [];
+  };
+  const repairYear = () => (cs ? careerYear(cs, events, assets.cars) : 1950);
+  /** `OwnedCars.Car(<ГРУПА>DAMAGE[COST])`: стан 0…100 чи ціна ремонту. */
+  const damageWatch = (acc: string): { cond: number; cost: number } | null => {
+    const m = /^OwnedCars\.Car\((\w+?)DAMAGE(COST)?\)$/.exec(acc);
+    const o = ownedCar();
+    if (!m || !o) return null;
+    const g = m[1] as Group | 'OVERALL';
+    if (g !== 'OVERALL' && !GROUPS.includes(g)) return null;
+    const d = g === 'OVERALL' ? overallDamage(o.wear) : groupDamage(o.wear, g);
+    const cost = g === 'OVERALL' ? totalCost(o.wear, ['OVERALL'], ownedParts(), repairYear()) : repairCost(o.wear, g, ownedParts(), repairYear());
+    return { cond: 100 - d, cost };
   };
   /** Заїзд, який показує екран «заїзди події» (-1 — поточний заїзд активної події чи перший). */
   let raceView = -1;
@@ -631,6 +650,8 @@ export async function runFrontEnd(
     if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
     if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
     if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
+    const dw = damageWatch(acc);
+    if (dw) return acc.endsWith('COST)') ? money(dw.cost) : String(Math.round(dw.cond));
     if (acc === 'DealerCar.Car') return dealerCar()?.name ?? '';
     if (acc === 'DealerCar.Car(CLASSLISTING)') return dealerCar() ? String(dealerCar()!.year) : '';
     if (acc === 'Tournament.Data(DEALERCARPRICE)') return dealerCar() ? money(dealerCar()!.price) : '';
@@ -725,8 +746,8 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits';
-  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace'];
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair';
+  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
     main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
@@ -735,7 +756,7 @@ export async function runFrontEnd(
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
     ffirst: 'factfirst', flicense: 'firstlicense', flevel: 'levelvictory', fbadge: 'levelbadge', fprize: 'FactoryVictory',
     fdone: 'factdone', players: 'selectname', newplayer: 'createplayer', knockout: 'knockout', qknockout: 'quickknockout',
-    credits: 'credits',
+    credits: 'credits', repair: 'repair',
   };
   const FACTORY_SCREENS: ScreenName[] = ['factory', 'fbrief', 'fmap', 'fteam', 'fwelcome', 'ffirst', 'flicense', 'flevel', 'fbadge', 'fprize', 'fdone'];
   const KO_SCREENS: ScreenName[] = ['knockout', 'qknockout'];
@@ -745,8 +766,8 @@ export async function runFrontEnd(
   const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
   const soon = () => say(OWN.soon, 1400);
 
-  const SOON_CALLBACKS = new Set(['GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER']);
-  const SOON_DEST = new Set(['loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
+  const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER']);
+  const SOON_DEST = new Set(['loadreplay', 'protocol', 'usedcars', 'advancedrepair', 'carsetup', 'parts',
     'paintshop', 'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -1123,6 +1144,23 @@ export async function runFrontEnd(
     }
     if (dest === 'chronicle') return void show('chronicle');
     if (dest === 'garage') return void show('garage');
+    if (dest === 'repair') {
+      if (!ownedCar()) return void say(OWN.careerEmptyGarage);
+      quickfix.clear();
+      return void show('repair');
+    }
+    if (cb === 'QUICKFIX' && cs) {
+      const o = ownedCar();
+      if (!o || !quickfix.size) return;
+      const cost = totalCost(o.wear, quickfix, ownedParts(), repairYear());
+      // Як в оригіналі: грошей замало — нічого не ремонтується (часткового ремонту немає).
+      if (cs.cash < cost) return void say(OWN.repairNoCash, 2400);
+      cs.cash -= cost;
+      o.wear = repaired(o.wear, quickfix);
+      quickfix.clear();
+      saveCareer(cs);
+      return void say(cost ? `${OWN.repairDone}: ${money(cost)}` : OWN.repairDone);
+    }
     if (dest === 'dealership') return void show('dealer');
     if (dest === 'prerace') return void show('prerace');
     if (cb === 'DEALERCARINC' || cb === 'DEALERCARDEC') {
@@ -1243,9 +1281,18 @@ export async function runFrontEnd(
       watch,
       format,
       custom: (g, it, x, y, hits) => drawCustom(g, name, it, x, y, hits),
-      level: (src) => metric(src)?.level ?? null,
+      level: (src) => {
+        const dw = damageWatch(src);
+        return dw ? dw.cond / 100 : (metric(src)?.level ?? null);
+      },
+      flag: (acc) => quickfix.has(acc.replace('QUICKFIX.', '') as Group | 'OVERALL'),
+      toggle: (acc) => {
+        const g = acc.replace('QUICKFIX.', '') as Group | 'OVERALL';
+        if (quickfix.has(g)) quickfix.delete(g);
+        else quickfix.add(g);
+      },
       press,
-      enabled: (it) => !isSoon(it),
+      enabled: (it) => !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size),
       text: (it) => {
         if (it === FREE) return OWN.freeRide;
         if (it === MISSION_PICK) return OWN.factMission;

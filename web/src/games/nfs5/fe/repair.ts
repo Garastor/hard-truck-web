@@ -1,0 +1,145 @@
+/**
+ * Знос і ремонт машин кар'єри (екрани `garage.lay`, `repair.lay`). Правила — з реверсу Porsche.exe
+ * (`re/notes/nfs5/fe.md`, «Знос і ремонт»):
+ * - пошкодження групи вузлів D (0…100) — середнє пошкоджень деталей її типів; на екрані — стан = 100 − D;
+ * - загальне — рівне середнє 9 груп; після заїзду деталь отримує середнє зон за своєю маскою × (1,5 − якість·0,005);
+ * - ремонт групи коштує Σ Pinf·⌊2·D⌋/100 за її деталями, обнуляє їх; грошей замало — нічого не ремонтує;
+ * - вартість машини падає за таблицею загального пошкодження (−1…−26 %).
+ * Які саме деталі стоять на машині, у даних не знайдено: порт бере деталі моделі машини (`nfs5.prt`) не новіші
+ * за її рік, від кожної назви — найновішу (*гіпотеза*). Пошкодження зберігається по групі, не по деталі.
+ */
+import type { CarRecord } from '../formats/carDb';
+import type { PartRecord } from '../formats/prt';
+
+export const GROUPS = ['ENGINE', 'BRAKES', 'TRANSMISSION', 'SUSPENSION', 'SHOCKS', 'BODYWORK', 'SWAYBARS', 'TIRES', 'COSMETIC'] as const;
+export type Group = (typeof GROUPS)[number];
+export type Wear = Partial<Record<Group, number>>;
+
+/** Типи деталей `nfs5.prt` у групі (BODYWORK — середнє типів 6 і 7). */
+export const GROUP_TYPES: Record<Group, number[]> = {
+  ENGINE: [1], BRAKES: [2], TRANSMISSION: [3], SUSPENSION: [4], SHOCKS: [5], BODYWORK: [6, 7], SWAYBARS: [8], TIRES: [9],
+  COSMETIC: [10],
+};
+
+/** Ключі `damageNodes` результату їзди → група. */
+const NODE_KEYS: Record<string, Group> = {
+  engine: 'ENGINE', brakes: 'BRAKES', transmission: 'TRANSMISSION', suspension: 'SUSPENSION', shocks: 'SHOCKS',
+  bodywork: 'BODYWORK', swaybars: 'SWAYBARS', tires: 'TIRES', cosmetic: 'COSMETIC',
+};
+
+/** Річна інфляція цін деталей, % (Porsche.exe 0x5ba4a4, з 1-го року після випуску деталі). */
+const INFLATION = [1, 2, 2, 2, 2, 3, 4, 5, 4, 5, 6, 7, 8, 12, 4, 5, 4, 2, 3, 2, 3, 4, 3, 5, 6, 7, 2, 4, 5, 8, 9, 2, 5, 4, 6, 3,
+  7, 4, 7, 6, 6, 4, 7, 3, 6, 8, 3, 4, 5, 2, 4, 3, 4, 2, 5, 2, 1, 3, 7, 5, 4, 3];
+
+/** Зміна вартості машини за загальним пошкодженням: [до D включно, %] (0x5b7c48). */
+const VALUE_BY_DAMAGE: [number, number][] = [[5, -1], [10, -6], [15, -11], [25, -16], [100, -26]];
+
+/** Сімейство машини (`nfs5.car` 0x115) → модель деталей у `nfs5.prt`. */
+const FAMILY_MODEL: Record<string, string> = {
+  '901': '911', '930T': '911 (930)', '964': '911 (964)', '965T': '911 (964)', '993': '911 (993)', '993T': '911 (993)',
+  '996': '911 (996)', '996T': '911 (996)', boxster: 'Boxster',
+};
+
+/** Деталі машини: модель сімейства, не новіші за рік машини, від кожної назви — найновіша (*гіпотеза*). */
+export function carParts(car: CarRecord, parts: PartRecord[]): PartRecord[] {
+  const model = FAMILY_MODEL[car.family] ?? car.family;
+  let own = parts.filter((p) => p.model === model);
+  // Немає деталей своєї моделі (GT2, GT3, 928, 959) — деталі будь-якої моделі свого року.
+  if (!own.length) own = parts;
+  const best = new Map<string, PartRecord>();
+  for (const p of own) {
+    const k = `${p.type}/${p.name}`;
+    const b = best.get(k);
+    const fits = p.year <= car.year;
+    const bFits = b ? b.year <= car.year : false;
+    if (!b || (fits && (!bFits || p.year > b.year)) || (!fits && !bFits && p.year < b.year)) best.set(k, p);
+  }
+  return [...best.values()];
+}
+
+/** Ціна деталі в рік `year` з інфляцією (цілі, як в оригіналі). */
+export function inflatedPrice(p: PartRecord, year: number): number {
+  const n = Math.max(0, Math.min(INFLATION.length, year - p.year));
+  let pct = 0;
+  for (let i = 0; i < n; i++) pct += INFLATION[i];
+  return p.price + Math.trunc((p.price * pct) / 100);
+}
+
+/** Пошкодження групи 0…100. */
+export const groupDamage = (w: Wear | undefined, g: Group) => w?.[g] ?? 0;
+
+/** Загальне пошкодження: рівне середнє 9 груп. */
+export function overallDamage(w: Wear | undefined): number {
+  return GROUPS.reduce((s, g) => s + groupDamage(w, g), 0) / GROUPS.length;
+}
+
+/** Вартість ремонту групи в рік `year`. */
+export function repairCost(w: Wear | undefined, g: Group, parts: PartRecord[], year: number): number {
+  const d = groupDamage(w, g);
+  if (d <= 0) return 0;
+  const k = Math.trunc(2 * d);
+  return parts.filter((p) => GROUP_TYPES[g].includes(p.type))
+    .reduce((s, p) => s + Math.trunc((inflatedPrice(p, year) * k) / 100), 0);
+}
+
+/** Скільки коштує ремонт вибраних груп; OVERALL — усіх. */
+export function totalCost(w: Wear | undefined, picked: Iterable<Group | 'OVERALL'>, parts: PartRecord[], year: number): number {
+  const set = new Set<Group>();
+  for (const g of picked) for (const x of g === 'OVERALL' ? GROUPS : [g]) set.add(x);
+  let sum = 0;
+  for (const g of set) sum += repairCost(w, g, parts, year);
+  return sum;
+}
+
+/** Відремонтувати вибрані групи: повертає нові пошкодження. */
+export function repaired(w: Wear | undefined, picked: Iterable<Group | 'OVERALL'>): Wear {
+  const out: Wear = { ...w };
+  for (const g of picked) for (const x of g === 'OVERALL' ? GROUPS : [g]) delete out[x];
+  return out;
+}
+
+/** Множник вартості машини за загальним пошкодженням (1 − 1…26 %). */
+export function valueFactor(w: Wear | undefined): number {
+  const d = overallDamage(w);
+  // Ціла машина — без знижки (в оригіналі й 0 % дає −1 %, але порт рахує продаж від ціни купівлі, не від вартості).
+  if (d <= 0) return 1;
+  const row = VALUE_BY_DAMAGE.find(([max]) => d <= max) ?? VALUE_BY_DAMAGE[VALUE_BY_DAMAGE.length - 1];
+  return 1 + row[1] / 100;
+}
+
+/**
+ * Додати пошкодження заїзду. `zones` (10 зон машини, 0…100) розкладаються на деталі за масками `nfs5.prt`:
+ * деталь = середнє зон маски × (1,5 − якість·0,005), група — середнє своїх деталей. Без зон — `nodes` їзди.
+ * Пошкодження групи — не більше 100.
+ */
+export function addRaceWear(w: Wear | undefined, parts: PartRecord[], zones?: number[], nodes?: Record<string, number>): Wear {
+  const out: Wear = { ...w };
+  const add = (g: Group, d: number) => {
+    if (!(d > 0)) return;
+    out[g] = Math.min(100, groupDamage(out, g) + d);
+  };
+  if (zones && zones.length >= 8) {
+    for (const g of GROUPS) {
+      const list: number[] = [];
+      for (const t of GROUP_TYPES[g]) {
+        const ps = parts.filter((p) => p.type === t);
+        // Тип без деталей дає 0 і все одно входить у середнє (як BODYWORK в оригіналі).
+        if (!ps.length) {
+          list.push(0);
+          continue;
+        }
+        let s = 0;
+        for (const p of ps) {
+          const idx = p.masks.map((m, i) => (m ? i : -1)).filter((i) => i >= 0 && i < zones.length);
+          const avg = idx.length ? idx.reduce((a, i) => a + (zones[i] ?? 0), 0) / idx.length : 0;
+          s += avg * (1.5 - p.quality * 0.005);
+        }
+        list.push(s / ps.length);
+      }
+      if (list.length) add(g, list.reduce((a, b) => a + b, 0) / list.length);
+    }
+  } else if (nodes) {
+    for (const [k, v] of Object.entries(nodes)) if (NODE_KEYS[k]) add(NODE_KEYS[k], v);
+  }
+  return out;
+}

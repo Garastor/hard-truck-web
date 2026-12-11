@@ -11,6 +11,7 @@ import { parseLay, type Layout } from '../formats/lay';
 import { parseLoc, type Loc } from '../formats/loc';
 import { parseCarDb, type CarRecord } from '../formats/carDb';
 import { parseTrackDb, type TrackRecord } from '../formats/trackDb';
+import { parsePrt, type PartRecord } from '../formats/prt';
 import { FeFont } from './font';
 
 const CANON = new Map(NFS5_MENU_FILES.map((p) => [p.toLowerCase(), p]));
@@ -60,14 +61,17 @@ export class FeAssets {
   loc!: Loc;
   cars!: CarRecord[];
   tracks!: TrackRecord[];
+  /** Деталі `nfs5.prt` (ремонт; fe/repair.ts). */
+  parts!: PartRecord[];
 
   constructor(readonly source: FileSource) {}
 
   async init(): Promise<void> {
-    [this.loc, this.cars, this.tracks] = await Promise.all([
+    [this.loc, this.cars, this.tracks, this.parts] = await Promise.all([
       this.read('Locale', 'festrings.loc').then(parseLoc),
       this.read('Data', 'nfs5.car').then(parseCarDb),
       this.read('Data', 'nfs5.trk').then(parseTrackDb),
+      this.read('Data', 'nfs5.prt').then(parsePrt),
     ]);
   }
 
