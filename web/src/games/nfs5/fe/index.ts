@@ -12,6 +12,8 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
+import { MenuRoom, roomOf } from './menuRoom';
+import { deleteReplay, listReplays, refreshReplays, replayUrl, type ReplayMeta } from '../race/replay';
 import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
 import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
@@ -322,6 +324,16 @@ export async function runFrontEnd(
   const view = new FeView(ctx.overlay, () => listFont);
   const car3d = new Car3d(ctx.renderer, source);
   const car3dB = new Car3d(ctx.renderer, source);
+  // 3D-кімната за овалом (room= макета); ролик кімнати перемоги — завжди er1 (look.md §6н).
+  const menuRoom = new MenuRoom(ctx.renderer, source);
+  menuRoom.movieFrame = () => ovalMovie(1)?.frame() ?? null;
+  // Налагодження: window.nfs5menu.room — кімната (id, frameMs, render), view.rect — прямокутник сцени.
+  (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect };
+  /** Салон: номер машини, з яким кімната бачила її востаннє (для напрямку переїзду). */
+  let roomDealerIdx = -1;
+  // Повтори заїздів (loadreplay.lay): список ReplayMeta (найновіші першими) і вибраний рядок.
+  let replays: ReplayMeta[] = [];
+  let replayIdx = 0;
   ctx.setStatus(null);
 
   const s = load();
@@ -924,11 +936,11 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint';
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -947,7 +959,7 @@ export async function runFrontEnd(
   // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
   const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK',
     'SHOWCASE.USEDCAR', 'TESTDRIVECHECK']);
-  const SOON_DEST = new Set(['loadreplay', 'protocol', 'testdrivesquare', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay',
+  const SOON_DEST = new Set(['protocol', 'testdrivesquare', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay',
     'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -1056,6 +1068,7 @@ export async function runFrontEnd(
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
+    menuRoom.destroy();
     start(opts);
   };
 
@@ -1080,6 +1093,7 @@ export async function runFrontEnd(
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
+    menuRoom.destroy();
     const oppCars = eventOpponentCars(e);
     start({
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
@@ -1109,6 +1123,7 @@ export async function runFrontEnd(
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
+    menuRoom.destroy();
     start({
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: r.reverse, opponents: 0,
       carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: s.difficulty, damage: s.damage,
@@ -1136,6 +1151,7 @@ export async function runFrontEnd(
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
+    menuRoom.destroy();
     start({
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: 0, reverse: false, opponents: rivals.length,
       carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: 1, damage: s.damage,
@@ -1157,6 +1173,7 @@ export async function runFrontEnd(
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
+    menuRoom.destroy();
     start({
       track: ko.tracks[ko.round], car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: ko.reverse,
       opponents: ko.remaining, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
@@ -1240,6 +1257,7 @@ export async function runFrontEnd(
         view.destroy();
         car3d.destroy();
         car3dB.destroy();
+        menuRoom.destroy();
         ctx.exit();
       }
       return;
@@ -1456,6 +1474,43 @@ export async function runFrontEnd(
     }
     if (cb === 'CARCOMPARE.MERGEDCAR' || dest === 'carcompare') return void show('compare');
     if (dest === 'trackrecords') return void show('records');
+    if (dest === 'loadreplay') {
+      // Список одразу з localStorage, потім — без записів, чиїх байтів уже немає в IndexedDB.
+      replays = listReplays();
+      replayIdx = 0;
+      void refreshReplays().then((l) => {
+        replays = l;
+        replayIdx = Math.min(replayIdx, Math.max(0, l.length - 1));
+      });
+      return void show('replays');
+    }
+    if (cb === 'STARTREPLAY') {
+      const m = replays[replayIdx];
+      if (!m) return void say(OWN.replayNone);
+      const url = new URL(replayUrl(m), location.href);
+      if (new URLSearchParams(location.search).has('mute')) url.searchParams.set('mute', '');
+      view.destroy();
+      car3d.destroy();
+      car3dB.destroy();
+      menuRoom.destroy();
+      stopMusic();
+      stopOvalMovie();
+      location.href = url.toString();
+      return;
+    }
+    if (cb === 'KILLREPLAY') {
+      const m = replays[replayIdx];
+      if (!m) return void say(OWN.replayNone);
+      view.openList(OWN.replayKillAsk, [OWN.replayKillYes, OWN.replayKillNo], 1, (i) => {
+        if (i !== 0) return;
+        void deleteReplay(m.id).then(() => {
+          replays = listReplays();
+          replayIdx = Math.min(replayIdx, Math.max(0, replays.length - 1));
+          say(OWN.replayKilled);
+        });
+      });
+      return;
+    }
     if (cb === 'RESETRECORDS') return clearRecords(s.track, s.reverse);
     if (cb === 'LOOPEDINC' || cb === 'LOOPEDDEC') {
       // Стрілки обабіч карти на екрані траси — гортання трас по колу.
@@ -1506,6 +1561,7 @@ export async function runFrontEnd(
     current = name;
     const base = await assets.layout(LAYOUT[name]);
     const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : base;
+    menuRoom.setScreen(roomOf(base.screen.props.get('room')));
     const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
     const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
     const prep = await prepare(assets, layout, ['bottombar']);
@@ -1558,7 +1614,6 @@ export async function runFrontEnd(
         else quickfix.add(g);
       },
       press,
-      enabled: (it) => !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size),
       text: (it) => {
         if (it === FREE) return OWN.freeRide;
         if (it === MISSION_PICK) return OWN.factMission;
@@ -1601,6 +1656,11 @@ export async function runFrontEnd(
             (it !== KO_NEW || (!!ko && !ko.outcome && ko.quick === (name === 'qknockout'))) &&
             // Гравці: «видалити» — коли є кого.
             (it.name !== 'ID_REMOVEBUTTON' || !!profile()),
+      enabled: (it) =>
+        !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size) &&
+        // Повтори: «дивитися» й «вилучити» — коли є що.
+        !((it.name === 'ID_LOADREPLAYBUTTON' || it.name === 'ID_REMOVEREPLAYBUTTON') && !replays.length),
+      transparent: () => menuRoom.active,
       underlay: (g, it, x, y, w, h) => {
         if (it.id === 'NFS5.3DCAR') {
           // Машину малює рендерер під прозорим меню. У порівнянні внутрішній овал FullOval непрозорий (в оригіналі
@@ -1677,7 +1737,7 @@ export async function runFrontEnd(
           const align = name === 'settings' ? 'center' : layNum(it, 'align', 0) === 2 ? 'right' : 'left';
           drawLogo(g, which, lx, ly, lw, Math.min(lh, 30), align);
         }
-        if (name === 'location') drawTrackArt(g);
+        if (name === 'location' && menuRoom.id !== 'ID_TRACK') drawTrackArt(g);
         if (name === 'records') drawRecords(g, layout);
         if (name === 'chronicle') drawChronicle(g);
         if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
@@ -1695,7 +1755,7 @@ export async function runFrontEnd(
         if (name === 'prerace') {
           const e = selEvent();
           const t = e && trackById(e.races[viewRace(e)].track);
-          if (t) drawTrackArt(g, t);
+          if (t && menuRoom.id !== 'ID_TRACK') drawTrackArt(g, t);
         }
         if (name === 'options' || name === 'display') {
           // Смуга над полями (у налаштуваннях там логотип машини).
@@ -1780,6 +1840,21 @@ export async function runFrontEnd(
         sl.view3d.rect = { x: r.x + x * r.s, y: r.y + y * r.s, w: w * r.s, h: h * r.s };
         showSlot(sl);
       }
+      if (current !== name) return;
+      // 3D-кімната: машина поля NFS5.3DCAR — у кімнату; зала трас — картинки й поворот на вибрану трасу.
+      if (menuRoom.id) {
+        const cs3 = car3d.carScene;
+        const di = name === 'dealer' ? dealerIdx : 0;
+        const dir = name === 'dealer' && roomDealerIdx >= 0 ? (Math.sign(di - roomDealerIdx) as -1 | 0 | 1) : 0;
+        menuRoom.setCar(cs3, cs3, { index: di, dir });
+        if (cs3) roomDealerIdx = di;
+        if (menuRoom.id === 'ID_TRACK') {
+          const e = name === 'prerace' ? selEvent() : undefined;
+          const tr = e ? trackById(e.races[viewRace(e)].track) : tracks[trackIndex()];
+          if (tr) menuRoom.setTrack(tr.art, tracks.indexOf(tr));
+        }
+      }
+      if (menuRoom.render(t, r)) return;
       car3d.render(t);
       car3dB.render(t, false);
     };
@@ -2042,6 +2117,10 @@ export async function runFrontEnd(
           drawPartList(g, it, x, y, hits, acc === 'Parts.AllParts');
           break;
         }
+        if (acc === 'Replay.List') {
+          drawReplays(g, it, x, y, hits);
+          break;
+        }
         if (acc !== 'UserList.UserList') break;
         const pl = loadPlayers();
         const bw = layNum(it, 'width', 152);
@@ -2080,6 +2159,68 @@ export async function runFrontEnd(
         break;
       }
     }
+  };
+  /**
+   * Повтори (ListBox `Replay.List`, 150×100 у loadreplay.lay): у полі — траса й дата, вибраний рядок — бурштином. Про
+   * вибраний — у бічних полях рамки (між роздільниками 239 і 395, рамка 212…326): ліворуч траса й дата, праворуч машина,
+   * гравець, місце, час фінішу й тривалість запису (кнопки стоять одразу під рамкою, з 344).
+   */
+  const drawReplays = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
+    const bw = layNum(it, 'width', 150);
+    const row = 12;
+    const rows = Math.floor(layNum(it, 'selectionboxmaxheight', 100) / row);
+    if (!replays.length) {
+      const t = OWN.replayNone;
+      const words = t.split(': ');
+      words.forEach((w, k) => smallFont.draw(g, w, Math.round(320 - smallFont.measure(w) / 2), y + 30 + k * 13, '#101010'));
+      return;
+    }
+    const first = Math.max(0, Math.min(replayIdx - rows + 1, replays.length - rows));
+    const date = (ms: number) => {
+      const d = new Date(ms);
+      const p = (n: number) => String(n).padStart(2, '0');
+      return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    };
+    const trackLabel = (m: ReplayMeta) => {
+      const t = trackByFile(m.track);
+      return `${t ? trackName(t) : m.track}${m.reverse ? ` (${OWN.backward})` : ''}`;
+    };
+    const fit = (s: string, w: number) => {
+      let t = s;
+      while (t.length > 1 && smallFont.measure(t) > w) t = t.slice(0, -1);
+      return t === s ? s : `${t.slice(0, -1)}…`;
+    };
+    replays.slice(first, first + rows).forEach((m, k) => {
+      const i = first + k;
+      const ry = y + 2 + k * row;
+      const on = i === replayIdx;
+      if (on) {
+        g.fillStyle = 'rgba(255,187,0,0.45)';
+        g.fillRect(x, ry - 1, bw, row);
+      }
+      const d = date(m.date);
+      const dw = smallFont.measure(d);
+      smallFont.draw(g, fit(trackLabel(m), bw - dw - 12), x + 4, ry + 1, on ? '#a00000' : '#101010');
+      smallFont.draw(g, d, Math.round(x + bw - 3 - dw), ry + 1, on ? '#a00000' : '#404040');
+      hits.push({ x, y: ry - 1, w: bw, h: row, item: it, help: '', run: () => (replayIdx = i) });
+    });
+    const m = replays[replayIdx];
+    if (!m) return;
+    const column = (lines: string[], cx: number) =>
+      lines.filter(Boolean).forEach((t, k) => {
+        const s = fit(t, 98);
+        smallFont.draw(g, s, Math.round(cx - smallFont.measure(s) / 2), 222 + k * 14, '#101010');
+      });
+    const t = trackByFile(m.track);
+    const d = new Date(m.date);
+    column([t ? trackName(t) : m.track, m.reverse ? OWN.backward : '', d.toLocaleDateString('uk-UA'), date(m.date).slice(6)], 187);
+    // Назва машини — на два рядки (рік і модель / кузов), якщо не влазить.
+    const cw = m.car.split(' ');
+    const half = Math.ceil(cw.length / 2);
+    const carLines = smallFont.measure(m.car) <= 98 ? [m.car] : [cw.slice(0, half).join(' '), cw.slice(half).join(' ')];
+    column([...carLines, m.player ?? '', m.place ? `${OWN.replayPlace} ${m.place}` : '',
+      `${OWN.replayFinish} ${m.finish !== null ? formatTime(m.finish) : OWN.replayNoFinish}`,
+      `${OWN.replayLength} ${formatTime(m.duration)}`], 453);
   };
   const layoutCache = new Map<ScreenName, Set<string>>();
   const layoutHas = (name: ScreenName, id: string) => layoutCache.get(name)?.has(id) ?? false;
