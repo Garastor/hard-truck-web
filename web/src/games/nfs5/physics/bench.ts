@@ -48,11 +48,17 @@ function holdSpeed(car: Car, kmh: number): void {
 }
 
 export function runBench(car: Car): BenchResult {
-  car.random = () => 0.5;
-  // Розгін: повний газ з місця 60 с.
+  // Випадкові числа щотіку, як у грі (поріг автомата f21·(0,9 + 0,1·rand) тягнеться кожен тік — перемикання
+  // невдовзі після 0,9·f21), але з насінням — заміри відтворювані.
+  let seed = 12345;
+  car.random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
+  // Розгін: повний газ з місця 60 с. Як на старті оригіналу — з нейтралі: газ вмикає першу, і f5 тіків двигун
+  // від'єднано (телеметрія: лічильник перемикання 6 на старті).
   reset(car, 0);
+  car.shift(0);
   for (let i = 0; i < 32; i++) car.step(FLAT, null);
   car.controls.throttle = 1;
+  car.shift(1);
   const marks: Record<number, number | null> = { 50: null, 100: null, 150: null, 200: null };
   const shifts: BenchResult['accel']['shifts'] = [];
   let vmax = 0;
@@ -78,16 +84,18 @@ export function runBench(car: Car): BenchResult {
   const brake = { fromKmh: 100, dist: +Math.hypot(car.pos[0], car.pos[2] - z0).toFixed(1), time: +time.toFixed(2), decel: +(100 / 3.6 / time).toFixed(2) };
   // Ручне гальмо: 60 км/год, кермо до упору вліво, 2 с.
   reset(car, 60);
-  const y0 = car.yaw;
+  let turned = 0;
   let peak = 0;
   let prevYaw = car.yaw;
   Object.assign(car.controls, { throttle: 0, steer: -1, handbrake: true });
   for (let i = 0; i < 2 / STEP; i++) {
     car.step(FLAT, null);
-    peak = Math.max(peak, Math.abs(wrap(car.yaw - prevYaw)) / STEP);
+    const d = wrap(car.yaw - prevYaw);
+    turned += d;
+    peak = Math.max(peak, Math.abs(d) / STEP);
     prevYaw = car.yaw;
   }
-  const handbrake = { fromKmh: 60, yaw2sDeg: +((Math.abs(wrap(car.yaw - y0)) * 180) / Math.PI).toFixed(1), peakRate: +peak.toFixed(2), kmhAfter: +(car.forwardSpeed * 3.6).toFixed(1) };
+  const handbrake = { fromKmh: 60, yaw2sDeg: +((Math.abs(turned) * 180) / Math.PI).toFixed(1), peakRate: +peak.toFixed(2), kmhAfter: +(car.forwardSpeed * 3.6).toFixed(1) };
   const steer = (s: number): SteerResult => {
     reset(car, 100);
     const v0 = car.forwardSpeed;
