@@ -13,6 +13,7 @@ import { parseTpg, type Tpg } from '../formats/tpg';
 import { parseClr } from '../formats/clr';
 import { buildCar, buildTrack, sceneObjects, scratchVariant, type CarScene, type TrackObject } from '../render/crpScene';
 import { parseScn } from '../formats/trackData';
+import { parseFlareDat } from '../formats/flareDat';
 import { parseCarLightMap } from '../formats/carLightMap';
 import { sunDirection, trackCarLight, type TrackCarLight } from '../render/carLight';
 import { useScreenColors } from '../render/screenColors';
@@ -201,6 +202,9 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         const scnRaw = await source.read(`Track/${name}_${sceneName}.scn`).catch(() => null);
         const objects: TrackObject[] = scnRaw ? sceneObjects(parseScn(new TextDecoder('latin1').decode(scnRaw))) : [];
         const t = buildTrack(crp, parseFsh(fshRaw), objects, { layers: new URLSearchParams(location.search).has('layers') });
+        // Ліхтарі траси (render/trackFlares.ts): описи `flare.dat`, текстури `common.fsh`.
+        const [flareRaw, commonRaw] = await Promise.all([source.read('Render/flare.dat').catch(() => null), source.read('Render/common.fsh').catch(() => null)]);
+        if (flareRaw && commonRaw) t.flares.setArt(parseFlareDat(flareRaw), parseFsh(commonRaw));
         const skyNames = NFS5_SKY[name];
         atmosphere = null;
         let skyBin: SkyBin | null = null;

@@ -63,7 +63,7 @@ export const NFS5_LOOK_FILES: string[] = [
   // Світло машини на трасі (`.map`) і текстури відблисків на кузові (`.env`).
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
   // Частинки (дим шин, бризки, іскри) і спільні текстури ефектів (тінь SHAD, сліди SKDP, відблиски HEAD/GLAR).
-  'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh', 'Render/night.psh',
+  'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh', 'Render/night.psh', 'Render/flare.dat',
   // Подряпини кузова (render/crpScene.ts scratchVariant): темна (D) і світла (L) фарба; у eas3 — лише L.
   ...[
     '356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'cop356',
