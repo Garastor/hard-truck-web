@@ -83,6 +83,13 @@ export function inflatedPrice(p: PartRecord, year: number): number {
   return p.price + Math.trunc((p.price * pct) / 100);
 }
 
+/** Знос для їзди (`DriveOptions.wear`): ключі груп малими літерами, лише ненульові. */
+export function driveWear(w: Wear): Partial<Record<Lowercase<Group>, number>> {
+  const out: Partial<Record<Lowercase<Group>, number>> = {};
+  for (const g of GROUPS) if ((w[g] ?? 0) > 0) out[g.toLowerCase() as Lowercase<Group>] = Math.round(w[g]! * 10) / 10;
+  return out;
+}
+
 /** Пошкодження групи 0…100. */
 export const groupDamage = (w: Wear | undefined, g: Group) => w?.[g] ?? 0;
 

@@ -9,7 +9,7 @@ import { parsePrt, PRT_RECORD } from '@nfs5/formats/prt';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import { parseTrn } from '@nfs5/formats/trn';
 import {
-  addRaceWear, carParts, stockParts, inflatedPrice, overallDamage, repairCost, repaired, totalCost, valueFactor, GROUPS,
+  addRaceWear, carParts, driveWear, stockParts, inflatedPrice, overallDamage, repairCost, repaired, totalCost, valueFactor, GROUPS,
 } from '@nfs5/fe/repair';
 import { sellValue } from '@nfs5/fe/career';
 import { NFS5_DIR } from '../gameDirs';
@@ -50,6 +50,10 @@ describe.skipIf(!has)('NFS5 знос і ремонт', () => {
     const own = carParts(c, parts, stock);
     expect(own.map((p) => p.id)).toEqual(stock.get(76));
     expect(own.map((p) => p.type).sort((a, b) => a - b)).toEqual([1, 1, 1, 1, 1, 2, 3, 4, 5, 9, 10]);
+  });
+
+  it('знос для їзди (DriveOptions.wear): ключі малими, лише ненульові, до 0,1', () => {
+    expect(driveWear({ ENGINE: 7.4333, TIRES: 22.25, BRAKES: 0 })).toEqual({ engine: 7.4, tires: 22.3 });
   });
 
   it('ціна з інфляцією: рік деталі — без змін, далі — сума відсотків таблиці', () => {
