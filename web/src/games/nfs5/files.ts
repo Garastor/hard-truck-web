@@ -86,6 +86,8 @@ export const NFS5_DRIVE_FILES: string[] = [
   ...NFS5_SIMS.map((s) => `CarData/${s}.sim`),
   ...NFS5_AIS.map((s) => `AICarData/${s}.ais`),
   ...NFS5_ENGINE_SOUNDS.map((s) => `Sounds/${s}.viv`),
+  // Сирена міліції (audio/siren.ts: проби 6 і 8).
+  'Sounds/SND_coll.bnk',
 ];
 
 /**

@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
-import { NFS5_CAR_SHARED, NFS5_SKY } from './files';
+import { NFS5_CAR_SHARED, NFS5_REQUIRED, NFS5_SKY } from './files';
 import { parseClr } from './formats/clr';
 import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
@@ -39,6 +39,7 @@ import { Traffic } from './race/traffic';
 import { Damage } from './physics/damage';
 import { hudText } from './race/hudText';
 import { Commentator, SPEECH_FILE } from './audio/commentator';
+import { SIREN_FILE, Siren } from './audio/siren';
 import { MissionRun, courseRoute, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
@@ -217,6 +218,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   ctx.setStatus(`Завантаження траси ${t}…`);
   const readText = async (p: string) => new TextDecoder('latin1').decode(await source.read(p));
   const tryText = (p: string) => readText(p).catch(() => null);
+  // Необов'язкові файли машин (фарба .clr, подряпини .fsh є не в усіх): лише з набору гри — без запитів у порожнечу
+  // (на телефоні кожен такий запит іде в IndexedDB впусту).
+  const known = new Map(NFS5_REQUIRED.map((f) => [f.toLowerCase(), f]));
+  const readKnown = (p: string) => {
+    const f = known.get(p.toLowerCase());
+    return f ? source.read(f).catch(() => null) : Promise.resolve(null);
+  };
   const [crpRaw, fshRaw, edgRaw, startText, mapRaw, envRaw] = await Promise.all([
     source.read(`Track/${t}.crp`),
     source.read(`Track/${t}.fsh`),
@@ -309,7 +317,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     source.read(`CarModel/${opts.car}.crp`),
     source.read(`CarModel/${opts.car}.tpg`),
     source.read(simPath(record?.sim)),
-    source.read(`CarModel/${opts.car}.clr`).catch(() => null),
+    readKnown(`CarModel/${opts.car}.clr`),
     oppWanted > 0 ? source.read(aisPath(opts.car, record?.sim, record?.family)).catch(() => null) : null,
     ...NFS5_CAR_SHARED.map((f) => source.read(`CarModel/${f}`)),
   ]);
@@ -328,11 +336,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const loadScratches = async (name: string, section: ClrSection | null): Promise<Fsh | null> => {
     if (!damageOn) return null;
     const v = scratchVariant(section ? { section } : null);
-    for (const f of [`CarModel/${name}${v}.fsh`, `CarModel/${name}${v.toLowerCase()}.fsh`]) {
-      const d = await source.read(f).catch(() => null);
-      if (d) return parseFsh(d);
-    }
-    return null;
+    const d = await readKnown(`CarModel/${name}${v}.fsh`);
+    return d ? parseFsh(d) : null;
   };
   const carScene = buildCar(carCrp, tpg, carStyle, shared, { paint: paint ? { section: paint } : null, scratches: await loadScratches(opts.car, paint) });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
@@ -403,7 +408,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
           source.read(`CarModel/${m}.crp`),
           source.read(`CarModel/${m}.tpg`),
           source.read(simPath(r.sim)),
-          source.read(`CarModel/${m}.clr`).catch(() => null),
+          readKnown(`CarModel/${m}.clr`),
           source.read(aisPath(m, r.sim, r.family)).catch(() => null),
         ])
           .then(([oCrp, oTpg, oSim, oClr, oAis]): OppModel => {
@@ -469,7 +474,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
             const [mc, mt, mclr] = await Promise.all([
               source.read(`CarModel/${m}.crp`),
               source.read(`CarModel/${m}.tpg`),
-              source.read(`CarModel/${m}.clr`).catch(() => null),
+              readKnown(`CarModel/${m}.clr`),
             ]);
             return { name: m, crp: parseCrp(mc), tpg: parseTpg(mt), colors: mclr ? parseClr(mclr) : [] };
           } catch {
@@ -490,6 +495,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       traffic = new Traffic(path, ground, count, sizes);
       // Міліція (race/traffic.ts): розшук і погоня за гравцем.
       traffic.cops = new Set(models.flatMap((m, i) => (m.name.startsWith('cop') ? [i] : [])));
+      // Напрямок заїзду випробування відносно маршруту (старт сцени дивиться проти маршруту — доставка «назад»).
+      if (course?.start && path.pts.length > 1) {
+        const i = path.nearest(course.start.x, course.start.y, course.start.z);
+        const a = path.pts[Math.max(0, i - 1)], b = path.pts[Math.min(path.pts.length - 1, i + 1)];
+        traffic.direction = (b.x - a.x) * course.start.dx + (b.z - a.z) * course.start.dz < 0 ? -1 : 1;
+      }
       for (const c of traffic.cars) {
         const { m, minY, cz, cx } = scenes[c.model];
         const k = trafficViews.length;
@@ -669,7 +680,38 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let autopilot = params.has('auto');
   const pilot = new SliceDriver(path, { lane: 0.3, latAcc: 7, pace: 1 });
   // Автопілот випробування (не гонки) — через ворота, а не лінією траси (race/mission.ts courseRoute).
-  const missionRoute = missionRun && !race ? courseRoute(missionRun.course) : [];
+  const missionRoute = missionRun && !race ? courseRoute(missionRun.course, 6, 6.5, path) : [];
+  /**
+   * Об'їзд трафіку автопілотом випробування (власне, для перевірок). Коридори — у системі маршруту: +2,5 м (своя
+   * смуга праворуч), 0, −2,5 м. Машина трафіку займає коридор, якщо до неї ≤ 2,5 с з урахуванням зустрічної
+   * швидкості (чи ближче 12 м) і її бік ближче 2,4 м до осі коридору. Перший вільний — смуга; вільного нема —
+   * не швидше за найближчу перешкоду − 2 м/с.
+   */
+  const avoidTraffic = (d: SliceDriver) => {
+    d.speedCap = Infinity;
+    if (!traffic || d.at < 0) return;
+    const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+    const v = Math.max(0, car.forwardSpeed);
+    const p = d.path.pts[d.at];
+    const half = Math.max(1, p.half);
+    const routeLat = (x: number, z: number) => d.path.project(d.at, x, z).lat;
+    const lanes = [2.5, 0, -2.5].map((o) => Math.max(-half + 1.2, Math.min(half - 1.2, o)));
+    const block = lanes.map(() => ({ along: Infinity, tv: 0 }));
+    for (const t of traffic.cars) {
+      const rx = t.x - car.pos[0], rz = t.z - car.pos[2];
+      const along = rx * fx + rz * fz;
+      if (along <= 0 || along > 150) continue;
+      const tv = t.speed * (Math.sin(t.yaw) * fx + Math.cos(t.yaw) * fz);
+      if (along / Math.max(0.5, v - tv) > 2.5 && along > 12) continue;
+      const lat = routeLat(t.x, t.z);
+      lanes.forEach((o, k) => {
+        if (Math.abs(lat - o) < 2.4 && along < block[k].along) block[k] = { along, tv };
+      });
+    }
+    const k = block.findIndex((b) => b.along === Infinity);
+    if (k >= 0) d.style.lane = lanes[k] / (half * 0.6);
+    else d.speedCap = Math.max(0, Math.min(...block.map((b) => b.tv)) - 2);
+  };
   const missionPilot = missionRoute.length > 1 ? new SliceDriver(new Path(missionRoute, false), { lane: 0, latAcc: 9.5, pace: 1 }) : null;
   const stuck = new Map<unknown, number>();
   /**
@@ -776,7 +818,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         c.throttle = 0;
         c.brake = 1;
         c.handbrake = false;
-      } else (missionPilot ?? pilot).drive(car, c);
+      } else {
+        if (missionPilot) avoidTraffic(missionPilot);
+        (missionPilot ?? pilot).drive(car, c);
+      }
       car.step(ground, walls);
       simTime += STEP;
       if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
@@ -1060,6 +1105,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Звук двигуна (audio/engineSound.ts): банк машини з `Sounds/<sound>.viv`; AudioContext — з першого жесту.
   let engineSound: EngineSound | null = null;
+  let siren: Siren | null = null;
+  const sirenRaw = traffic?.cops.size && !params.has('mute') ? source.read(SIREN_FILE).catch(() => null) : null;
   let audio: AudioContext | null = null;
   const soundName = NFS5_ENGINE_SOUNDS.find((n) => n === (record?.sound ?? '').toLowerCase()) ?? null;
   const soundRaw = soundName && !params.has('mute') ? source.read(`Sounds/${soundName}.viv`).catch(() => null) : null;
@@ -1088,6 +1135,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const sp = await speechRaw;
         if (sp) commentator = new Commentator(audio, out, parseViv(sp));
       }
+      // Сирена міліції (audio/siren.ts) — лише якщо в трафіку є міліція.
+      if (sirenRaw) {
+        const sr = await sirenRaw;
+        if (sr) siren = new Siren(audio, out, parseBnk(sr));
+      }
       engineSound = new EngineSound(
         audio,
         out,
@@ -1107,6 +1159,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     window.removeEventListener('keydown', startSound);
     document.removeEventListener('visibilitychange', onVisibility);
     engineSound?.dispose();
+    siren?.stop();
+    siren = null;
     void audio?.close();
   };
   if (soundRaw) {
@@ -1191,6 +1245,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateCamera(dt);
     updateHud();
     engineSound?.update(car.displayRpm, car.controls.throttle, dt);
+    if (siren && traffic)
+      siren.update(traffic.cars.filter((c) => c.chase >= 0).map((c) => Math.hypot(c.x - car.pos[0], c.y - car.pos[1], c.z - car.pos[2])).sort((a, b) => a - b));
     updateAllFx(paused ? 0 : dt);
     updateCones(paused ? 0 : dt);
     missionMsgTime = Math.max(0, missionMsgTime - dt);
@@ -1216,6 +1272,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       return car.damage;
     },
     carScene,
+    missionPilot,
     renderer,
     layers,
     mission,
