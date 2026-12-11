@@ -960,7 +960,10 @@ export async function runFrontEnd(
       cs = newCareer(playerName());
       saveCareer(cs);
     }
-    void show(cs.garage.length ? 'career' : 'dealer');
+    if (cs.garage.length) return void show('career');
+    // Без машини — спершу салон, але «назад» з нього веде на екран кар'єри (не в головне меню).
+    stack.push(current, 'career');
+    void show('dealer', false);
   };
   const openFactory = () => {
     if (!fs) {
@@ -1325,6 +1328,7 @@ export async function runFrontEnd(
         // Вступні ролики поверх усього меню (дотик — пропустити); музика меню — лише після вступу.
         if (intro?.done) {
           intro = null;
+          early.clear(); // вступ пропущено до inPC — заздалегідь прочитаний файл більше не потрібен
           void playMusic('menu');
         }
         const iv = intro?.current()?.frame();
@@ -1822,6 +1826,9 @@ export async function runFrontEnd(
   }
   if (!intro) void playMusic('menu');
   if (backTo === 'career' && cs) {
+    // Подію закінчено — вибрати наступну відкриту непройдену (раніше лишалась вибраною щойно пройдена).
+    const sel = events[cs.selected];
+    if (!cs.active && sel && (cs.completed[sel.index] ?? 0) > 0) cs.selected = selEventFresh()?.index ?? cs.selected;
     await show('career');
     if (cs.news.length) say(cs.news.join(' · '), 6000);
     cs.news = [];
