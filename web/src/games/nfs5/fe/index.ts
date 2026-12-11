@@ -12,7 +12,7 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
-import { boxMovie, fullscreenMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
+import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
 import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
@@ -201,8 +201,21 @@ export async function runFrontEnd(
 ): Promise<void> {
   ctx.setStatus('Завантаження меню…');
   initMusic(source);
-  setMoviePlayer(moviePlayer(source));
-  void playMusic('menu');
+  // Вступ inPC-av (25 МБ) читається заздалегідь, поки йде логотип EA, — інакше між ними ~3 с чорного екрана.
+  // Прочитане віддається програвачу один раз і забувається (далі файл тримає кеш програвача).
+  const early = new Map<string, Promise<Uint8Array>>();
+  const preload = (path: string) => {
+    if (!early.has(path)) early.set(path, source.read(path));
+  };
+  setMoviePlayer(
+    moviePlayer({
+      read: (path) => {
+        const p = early.get(path);
+        early.delete(path);
+        return p ?? source.read(path);
+      },
+    }),
+  );
   const start = (opts: Omit<DriveOptions, 'onExit'>) => {
     stopMusic();
     stopOvalMovie();
@@ -1309,8 +1322,11 @@ export async function runFrontEnd(
         g.restore();
       },
       overlay: (g) => {
-        // Вступні ролики поверх усього меню (дотик — пропустити).
-        if (intro?.done) intro = null;
+        // Вступні ролики поверх усього меню (дотик — пропустити); музика меню — лише після вступу.
+        if (intro?.done) {
+          intro = null;
+          void playMusic('menu');
+        }
         const iv = intro?.current()?.frame();
         if (intro) {
           g.fillStyle = '#000';
@@ -1690,7 +1706,9 @@ export async function runFrontEnd(
   /** Поле відео хроніки (MOVIEBOX 93,123 454×280): кадр ролика з полями чи заглушка без програвача. */
   const drawChronMovie = (g: CanvasRenderingContext2D) => {
     const [bx, by, bw, bh] = [96, 126, 448, 274];
-    const frame = boxMovie(MOVIES.chronicle(chrMovie))?.frame();
+    // ch6 — без звуку (порада «Вигляду»).
+    const movie = boxMovie(MOVIES.chronicle(chrMovie), chrMovie === 6);
+    const frame = movie?.frame();
     g.fillStyle = '#000';
     g.fillRect(bx, by, bw, bh);
     if (frame) {
@@ -1699,7 +1717,8 @@ export async function runFrontEnd(
       const k = Math.min(bw / fw, bh / fh);
       g.drawImage(frame, bx + (bw - fw * k) / 2, by + (bh - fh * k) / 2, fw * k, fh * k);
     } else {
-      const t = OWN.chronNoVideo;
+      // Ролик є, але ще читається (9–20 МБ) — «завантаження», програвача немає — заглушка.
+      const t = movie ? (movie.ended ? OWN.chronVideoFailed : OWN.chronVideoLoading) : OWN.chronNoVideo;
       smallFont.draw(g, t, Math.round(bx + (bw - smallFont.measure(t)) / 2), by + bh / 2 - 4, '#808080');
     }
     const label = OWN.chronMovie(chrMovie, CHRON_MOVIES);
@@ -1774,7 +1793,18 @@ export async function runFrontEnd(
   };
 
   // Вступ (EA, потім inPC) — лише при відкритті меню, не після заїзду; без програвача відео — одразу меню.
-  if (!backTo) {
+  // Ролики починаються, коли меню вже зібране (overlay малюється лише тоді, а годинник ролика йде від
+  // завантаження файлу: раніше логотип «програвався» за екраном завантаження). Файли читаються заздалегідь,
+  // поки збирається меню.
+  // Без вступу: повернення після заїзду, налагоджувальні `?screen=<екран>` і `?nointro`.
+  const q = new URLSearchParams(location.search);
+  const withIntro = !backTo && hasMovies() && !q.has('screen') && !q.has('nointro');
+  if (withIntro) {
+    preload(MOVIES.logo);
+    preload(MOVIES.intro);
+  }
+  await show('main', false);
+  if (withIntro) {
     intro = fullscreenMovies([MOVIES.logo, MOVIES.intro]);
     if (intro) {
       // Дотик під час ролика лише пропускає його — до кнопок меню під ним не доходить.
@@ -1790,7 +1820,7 @@ export async function runFrontEnd(
       for (const t of ['pointerdown', 'pointerup', 'click']) window.addEventListener(t, swallow, true);
     }
   }
-  await show('main', false);
+  if (!intro) void playMusic('menu');
   if (backTo === 'career' && cs) {
     await show('career');
     if (cs.news.length) say(cs.news.join(' · '), 6000);
