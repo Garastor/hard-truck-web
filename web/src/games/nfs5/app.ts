@@ -60,6 +60,9 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...(o.opponentCars?.length ? { opponentCars: o.opponentCars.join(',') } : {}),
         // Особистості суперників (`id` записів nfs5.per) — через кому, у парі з opponentCars.
         ...(o.opponentDrivers?.length ? { opponentDrivers: o.opponentDrivers.join(',') } : {}),
+        // Деталі nfs5.prt гравця — через кому; суперників — набори через «|» (порожній набір — чистий .sim).
+        ...(o.parts?.length ? { parts: o.parts.join(',') } : {}),
+        ...(o.opponentParts?.length ? { opponentParts: o.opponentParts.map((p) => p.join(',')).join('|') } : {}),
         // Знос машини кар'єри — JSON (driveUrl.ts).
         ...(wearParam(o.wear) ? { wear: wearParam(o.wear)! } : {}),
         // Випробування Factory Driver — номер запису nfs5.fac (решту drive.ts бере із запису).
