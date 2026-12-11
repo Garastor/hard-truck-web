@@ -121,7 +121,7 @@ function bake(m: CrpMesh, matrix: THREE.Matrix4): void {
 /** Тип об'єкта траси — 2 символи в Base (0x44): 0 — геометрія світу, `ST`/`BU` — дерева й будівлі на своїх місцях. */
 
 /**
- * Траса: статті LOD 0, злиті за матеріалами (≈ 200 викликів малювання замість тисяч). Розставлені об'єкти
+ * Траса: статті LOD 0, злиті за матеріалами й клітинками 300 м (40–55 викликів малювання за кадр, відсікання за дальністю виду). Розставлені об'єкти
  * (`OBJ1706L (1 70k_Rigid1_SGN)` — знаки, відстані, заправки) — матрицею `tr` статті; їхні шаблони (`Box02`,
  * `100k_Rigid1_SGN`, машини, люди — тип у Base, без зсуву) лежать у нулі й не показуються: їх розставляють інші
  * дані траси (наступні етапи).
@@ -173,6 +173,11 @@ export function sceneObjects(elements: { kind: string; pos: TrackObject['pos']; 
   }
   return out;
 }
+
+/** Розмір клітинки злиття сіток траси, м (див. buildTrack): компроміс викликів малювання й відсікання. */
+const TRACK_CELL = 500;
+/** Матеріали з меншою кількістю трикутників не ділимо: клітинки лише додали б викликів (Monaco). */
+const TRACK_CELL_MIN_TRIS = 1000;
 
 export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): TrackScene {
   const byMaterial = new Map<number, CrpMesh[]>();
@@ -255,10 +260,36 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): Tra
       side: THREE.FrontSide,
     });
     material.name = mat ? `${mat.name} ${mat.texture}` : `#${mi}`;
-    const mesh = new THREE.Mesh(mergeGeometry(meshes, null), material);
-    mesh.name = material.name;
-    if (mode.blend) mesh.renderOrder = 1;
-    group.add(mesh);
+    // Злиття за матеріалом і клітинкою TRACK_CELL м (за центром підсітки — трикутники не ріжуться): злита на всю
+    // трасу сітка не відсікається, і GPU обробляв 30–45 тис. трикутників замість ≈ 5 тис. у межах дальності виду
+    // (Alps); викликів малювання — стільки ж (40–55).
+    const cells = new Map<string, CrpMesh[]>();
+    const tris = meshes.reduce((sum, m) => sum + m.positions.length / 9, 0);
+    for (const m of meshes) {
+      if (tris < TRACK_CELL_MIN_TRIS) {
+        const all = cells.get('all');
+        if (all) all.push(m);
+        else cells.set('all', [m]);
+        continue;
+      }
+      let x = 0;
+      let z = 0;
+      const n = m.positions.length / 3;
+      for (let i = 0; i < m.positions.length; i += 3) {
+        x += m.positions[i];
+        z += m.positions[i + 2];
+      }
+      const key = `${Math.floor(x / n / TRACK_CELL)},${Math.floor(z / n / TRACK_CELL)}`;
+      const list = cells.get(key);
+      if (list) list.push(m);
+      else cells.set(key, [m]);
+    }
+    for (const list of cells.values()) {
+      const mesh = new THREE.Mesh(mergeGeometry(list, null), material);
+      mesh.name = material.name;
+      if (mode.blend) mesh.renderOrder = 1;
+      group.add(mesh);
+    }
   }
   const update = (_camera: THREE.Camera, dt: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);

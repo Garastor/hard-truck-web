@@ -104,7 +104,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   let tpg: Tpg | null = null;
   /** Спільні текстури машин (ключ — ім'я файлу малими літерами, як у `.tpg`). */
   let shared: Map<string, Fsh> | null = null;
-  const state = { scene, camera, controls, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null, onTrack: null as { car: CarScene; light: TrackCarLight | null } | null };
+  const state = { scene, camera, controls, renderer, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null, onTrack: null as { car: CarScene; light: TrackCarLight | null } | null };
   (window as unknown as { nfs5: unknown }).nfs5 = state;
 
   const setObject = (o: THREE.Object3D) => {
@@ -236,7 +236,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         camera.near = 0.5;
         camera.far = atmosphere && new URLSearchParams(location.search).get('cam') !== 'high' ? atmosphere.viewDistance : 20000;
         camera.updateProjectionMatrix();
-        info.dataset.base = `${name}: трикутників ${t.triangles}, матеріалів ${t.group.children.length}`;
+        info.dataset.base = `${name}: трикутників ${t.triangles}, сіток ${t.group.children.length}`;
         lookRoad(Number(new URLSearchParams(location.search).get('at') ?? 0));
       } else {
         const made = await makeCar(name, styleIndex);
