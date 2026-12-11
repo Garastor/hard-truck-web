@@ -16,6 +16,8 @@ import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
 import { clampSkill, parseIdList, parseTuning, type DriveWear } from './driveUrl';
+import { loadReplay, packReplay, ReplayRecorder, saveReplay, type ReplayFrame } from './race/replay';
+import { parseReplayCameras, ReplayCameraDirector } from './race/replayCameras';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
 import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
@@ -129,9 +131,9 @@ export interface DriveOptions {
 
 /** Результат для меню (`nfs5.result.v1`): RaceResult + поля випробування Factory Driver. */
 
-type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit';
+type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
-const CAMERA_NAMES: Record<CameraMode, string> = { chase: 'ззаду', far: 'ззаду далеко', hood: 'з капота', cockpit: 'з кабіни' };
+const CAMERA_NAMES: Record<CameraMode, string> = { chase: 'ззаду', far: 'ззаду далеко', hood: 'з капота', cockpit: 'з кабіни', tv: 'телекамери' };
 
 const HUD_CSS = `
 .nfs5-dhud { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom));
@@ -736,6 +738,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   }
 
   let camMode: CameraMode = CAMERAS[fe.camera ?? 0] ?? 'chase';
+  /** Телекамери повтору (є лише в повторі). */
+  let tvCams: ReplayCameraDirector | null = null;
   let paused = false;
   const camPos = new THREE.Vector3();
   const camLook = new THREE.Vector3();
@@ -775,7 +779,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   input.onCommand = (c: DriveCommand) => {
     if (c === 'camera') {
-      camMode = CAMERAS[(CAMERAS.indexOf(camMode) + 1) % CAMERAS.length];
+      // У повторі — ще телекамери траси (першими, як режим 20 оригіналу).
+      const list: CameraMode[] = tvCams ? ['tv', ...CAMERAS] : CAMERAS;
+      camMode = list[(list.indexOf(camMode) + 1) % list.length];
       camInit = false;
     } else if (c === 'reset') resetCar();
     else if (c === 'exit') exit();
@@ -908,9 +914,85 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
     resultWritten = true;
   };
+  // Повтори (race/replay.ts): запис стану машин заїзду щокроку (гравець — 0, далі суперники); `&replay=<id>` —
+  // програвання тієї самої адреси без фізики й керування.
+  const replayId = params.get('replay');
+  const replay = replayId ? await loadReplay(replayId).catch((e) => (console.warn('Повтор не завантажено', e), null)) : null;
+  const replayCars = () => [car, ...opponents.map((o) => o.car)];
+  // Телекамери повтору (race/replayCameras.ts) — `Track/<траса>_cameras.scn`; у повторі — типова камера.
+  const camText = replay ? await tryText(`Track/${t}_cameras.scn`) : null;
+  tvCams = camText ? new ReplayCameraDirector(parseReplayCameras(camText)) : null;
+  if (tvCams && !tvCams.set.cameras.length) tvCams = null;
+  if (tvCams) camMode = 'tv';
+  const recorder = race && !replay && !missionRun ? new ReplayRecorder(1 + opponents.length) : null;
+  let replayTick = 0;
+  /** Кроків запису після фінішу гравця (−1 — ще не фінішував). */
+  let replayTail = -1;
+  let replaySaved: string | null = null;
+  const carFrame = (c: Car): ReplayFrame => ({
+    x: c.pos[0], y: c.pos[1], z: c.pos[2], qx: c.q[0], qy: c.q[1], qz: c.q[2], qw: c.q[3],
+    vx: c.vel[0], vy: c.vel[1], vz: c.vel[2], yaw: c.yaw, steer: c.steerAngle, throttle: c.controls.throttle,
+    spinF: c.wheels[0].spin, spinR: c.wheels[2].spin, rpm: c.rpm, gear: c.gear,
+    flags: (c.controls.brake > 0.1 ? 1 : 0) | (c.controls.handbrake ? 2 : 0),
+  });
+  const applyFrame = (c: Car, f: ReplayFrame) => {
+    c.prevPos.splice(0, 3, ...c.pos);
+    c.prevQ = c.q;
+    c.pos.splice(0, 3, f.x, f.y, f.z);
+    const n = Math.hypot(f.qx, f.qy, f.qz, f.qw) || 1;
+    c.q = [f.qx / n, f.qy / n, f.qz / n, f.qw / n];
+    c.vel.splice(0, 3, f.vx, f.vy, f.vz);
+    c.yaw = f.yaw;
+    c.steerAngle = f.steer;
+    c.wheels.forEach((w, i) => (w.spin = i < 2 ? f.spinF : f.spinR));
+    c.rpm = f.rpm;
+    c.gear = f.gear;
+    c.controls.throttle = f.throttle;
+    c.controls.brake = f.flags & 1 ? 1 : 0;
+    c.controls.handbrake = !!(f.flags & 2);
+  };
+  const saveRecorded = () => {
+    if (!recorder || replaySaved !== null || recorder.ticks < 32) return;
+    replaySaved = '';
+    const me = race?.racers.find((r) => r.player);
+    const header = {
+      version: 1 as const,
+      params: Object.fromEntries([...params].filter(([k]) => !['replay', 'auto', 'debug', 'touch'].includes(k))),
+      cars: recorder.cars,
+      ticks: recorder.ticks,
+      finish: me?.finish ?? null,
+    };
+    void packReplay(header, recorder.encode())
+      .then((b) =>
+        saveReplay(
+          {
+            date: Date.now(), track: t, car: record?.name.replace(/^'/, '') ?? opts.car, reverse: !!opts.reverse,
+            duration: recorder.ticks * STEP, finish: header.finish, params: header.params,
+            player: currentPlayerName() || undefined, place: me && race ? race.standings().indexOf(me) + 1 : undefined,
+          },
+          b,
+        ),
+      )
+      .then((m) => (replaySaved = m.id))
+      .catch((e) => console.warn('Повтор не збережено', e));
+  };
+  /** Крок програвання: стан машин з кадру; кінець запису — з початку. */
+  const playReplay = () => {
+    const cs = replayCars();
+    for (let i = 0; i < Math.min(cs.length, replay!.header.cars); i++) applyFrame(cs[i], replay!.frame(i, replayTick));
+    simTime += STEP;
+    // Табло: час гонки з кроку запису (запис починається зі старту), відлік — пропущено.
+    if (race) race.time = COUNTDOWN + replayTick * STEP;
+    replayTick = (replayTick + 1) % replay!.ticks;
+    if (replayTick === 0) tvCams?.reset();
+  };
   let recorded = false;
   let usedAutopilot = params.has('auto');
   const tick = () => {
+    if (replay) {
+      playReplay();
+      return;
+    }
     input.update(STEP, car.speed);
     traffic?.step(STEP, car, opponents.map((o) => o.car));
     const c = car.controls;
@@ -924,7 +1006,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (autopilot) usedAutopilot = true;
       race.step(ground, walls, autopilot);
       simTime += STEP;
+      if (recorder && race.started) recorder.push(replayCars().map(carFrame));
       const me = race.racers.find((r) => r.player)!;
+      // Запис — ще 4 с після фінішу гравця (проїзд за лінію), потім у сховище; задовгий — одразу.
+      if (me.finish !== null && replayTail < 0) replayTail = 32 * 4;
+      if (replayTail > 0 && --replayTail === 0) saveRecorded();
+      if (recorder?.full) saveRecorded();
       if (me.finish !== null && !recorded) {
         recorded = true;
         // Рекорд траси (fe/records.ts) — лише якщо гравець їхав сам, без автопілота.
@@ -1078,7 +1165,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   const updateCamera = (dt: number) => {
     const fwd = tmp.set(0, 0, 1).applyQuaternion(q);
-    if (camMode === 'chase' || camMode === 'far') {
+    const tv = camMode === 'tv' ? tvCams?.update(carRoot.position.x, carRoot.position.y, carRoot.position.z) : null;
+    if (tv) {
+      // Телекамера траси: стоїть у своїй точці й дивиться на машину.
+      camera.position.set(tv.pos[0], tv.pos[1], tv.pos[2]);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(carRoot.position.x, carRoot.position.y + 0.8, carRoot.position.z);
+      camera.fov = tv.fov;
+      camInit = false;
+    } else if (camMode === 'chase' || camMode === 'far' || camMode === 'tv') {
       const dist = camMode === 'far' ? 9 : 5.6;
       const height = camMode === 'far' ? 3 : 1.9;
       // Камера йде за напрямком руху (на малій швидкості — за кузовом).
@@ -1445,6 +1540,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Налагодження.
   const api = {
     ready: true,
+    /** Повтори: запис (кроків), id збереженого, програвання. */
+    replay: { get ticks() { return recorder?.ticks ?? 0; }, get saved() { return replaySaved; }, save: saveRecorded, playing: !!replay, get tick() { return replayTick; } },
     car,
     ground,
     walls,
