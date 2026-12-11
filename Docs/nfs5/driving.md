@@ -35,8 +35,8 @@
 (false — без мапи), `hudLayout` (`phone`/`original`, `auto` — як було), `hudDamage` (false — без схеми пошкоджень).
 Дальність огляду — `Track/<траса>_forward|backwards.key` (`formats/viewKey.ts`): щокадру
 `trackScene.update(camera, dt, viewDistanceAt(key, зріз_камери, рівень))`; зріз камери шукається біля попереднього
-(±24), повністю — зрідка; рівень — `nfs5.fe.v1.viewDistance` (меню: 1…4, рішення координації; → рівні 0…3
-`ADJUSTABLEVIEWDISTANCE`; немає — повна).
+(±24), повністю — зрідка; рівень — `nfs5.fe.v1.viewDistance` (0…3, як `ADJUSTABLEVIEWDISTANCE` оригіналу й меню;
+немає — 3, повна).
 `nfs5drive.viewDistance()` — поточна дальність.
 
 **Деталі машини** (`physics/parts.ts`, `0x49cb50`): `DriveOptions.parts` (адреса `&parts=13,27,…`) — `id` усіх

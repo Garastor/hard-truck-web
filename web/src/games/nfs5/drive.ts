@@ -162,7 +162,7 @@ function readFeOptions(): InputOptions & {
   hudMap?: boolean;
   hudLayout?: 'auto' | 'phone' | 'original';
   hudDamage?: boolean;
-  /** Дальність огляду, 1…4 (множники 0,5 / 0,67 / 0,83 / 1,0); немає — повна. */
+  /** Дальність огляду, рівні 0…3 (множники 0,5 / 0,67 / 0,83 / 1,0); немає — 3. */
   viewDistance?: number;
 } {
   try {
@@ -1389,8 +1389,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // рівень — опція `nfs5.fe.v1.viewDistance` (0…3, типово 3). Зріз камери — пошук біля попереднього, повний — зрідка.
   const keyFile = VIEW_KEY_FILES.find((f) => f.toLowerCase() === `track/${t}_${opts.reverse ? 'backwards' : 'forward'}.key`.toLowerCase());
   const viewKey: ViewKey | null = keyFile ? await source.read(keyFile).then(parseViewKey).catch(() => null) : null;
-  // Меню пише 1…4 (`Graphics.ViewDistance`; рішення координації) → рівні 0…3 оригіналу; немає — 3 (повна).
-  const viewLevel = Number.isInteger(fe.viewDistance) ? Math.max(0, Math.min(3, fe.viewDistance! - 1)) : 3;
+  // Рівень 0…3 (`ADJUSTABLEVIEWDISTANCE` оригіналу; меню пише так само, `fe/index.ts`); немає — 3 (повна).
+  const viewLevel = Number.isInteger(fe.viewDistance) ? Math.max(0, Math.min(3, fe.viewDistance!)) : 3;
   let camSlice = -1;
   const cameraSlice = () => {
     if (!slices.length) return 0;
