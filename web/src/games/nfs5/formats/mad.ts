@@ -8,7 +8,7 @@
  *
  * Кадр — YUV 4:2:0, макроблоки 16×16 рядками: 4 блоки яскравості 8×8 і по одному Cb, Cr. Блок — або внутрішній
  * (DC: 8 біт зі знаком + 128; AC — коди довжини серії/рівня таблиці B.14 MPEG-1 у зигзагу, вихід — `10`, втеча
- * `000001` + 6 біт серії + 10 біт рівня зі знаком; деквантування — матриця MPEG-1 × крок), або копія блоку
+ * `000001` + 10 біт рівня зі знаком + 6 біт серії; деквантування — матриця MPEG-1 × крок), або копія блоку
  * попереднього кадру зі зсувом руху й додатком яскравості.
  */
 
@@ -199,9 +199,6 @@ export class MadDecoder {
   private readonly tmp = new Float32Array(64);
   private readonly quant = new Float32Array(64);
   private q = -1;
-  /** Налагодження: кадр, що декодується, і останній блок. */
-  work: YuvFrame | null = null;
-  at: number[] = [];
 
   constructor(private readonly data: Uint8Array, readonly mad: MadFile) {
     this.cur = newFrame(align(mad.width), align(mad.height));
@@ -232,7 +229,6 @@ export class MadDecoder {
     // Кадр з рухом пишемо в новий буфер: опорний лишається незмінним, поки кадр не готовий.
     const out = this.ref && this.ref === this.cur ? newFrame(this.cur.width, this.cur.height) : this.cur;
     const bits = new Bits(d, h + 16, f.offset + f.length);
-    this.work = out;
     const mbw = out.width >> 4;
     const mbh = out.height >> 4;
     for (let my = 0; my < mbh; my++)
@@ -249,7 +245,6 @@ export class MadDecoder {
           }
         }
         for (let j = 0; j < 6; j++) {
-          this.at = [mx, my, j, map, mvx, mvy];
           if (map & (1 << j)) {
             const add = 2 * motion(bits);
             if (this.ref) this.copy(out, this.ref, mx, my, j, mvx, mvy, add);
@@ -269,10 +264,9 @@ export class MadDecoder {
     const c = this.coef;
     c.fill(0);
     c[0] = (128 + b.signed(8)) * 8;
-    if (madDebug.log) madDebug.log.push(`| DC${c[0] / 8 - 128}`);
     let i = 0;
     for (;;) {
-      const e = madDebug.first && i === 0 && b.peek(1) ? (1 << 16) | 1 : LOOKUP[b.peek(16)];
+      const e = LOOKUP[b.peek(16)];
       const len = e >>> 16;
       if (!len) throw new Error('MAD: невідомий код коефіцієнта');
       b.skip(len);
@@ -281,15 +275,13 @@ export class MadDecoder {
       let value: number;
       if (level === 255) break;
       if (level === 0) {
-        if (madDebug.log) madDebug.log.push(`esc[${b.peek(16).toString(2).padStart(16, '0')} ${b.peek(32).toString(2).padStart(32, '0').slice(16)}]`);
+        value = b.signed(10);
         run = b.get(6);
-        value = escapeLevel(b);
       } else {
         run = (e >> 8) & 255;
         value = b.get(1) ? -level : level;
       }
       i += run + 1;
-      if (madDebug.log) madDebug.log.push(`${run}/${value}${level === 0 ? 'e' : ''}`);
       if (i > 63) throw new Error('MAD: вихід за межі блоку');
       const j = ZIGZAG[i];
       const mag = Math.trunc(Math.abs(value) * this.quant[j]);
@@ -402,14 +394,3 @@ export function yuvToRgba(f: YuvFrame, w: number, h: number, out: Uint8ClampedAr
 }
 
 
-/** Рівень після втечі (налагодження варіантів). */
-export const madDebug: { escape: number; log: string[] | null; first: boolean } = { escape: 10, log: null, first: false };
-function escapeLevel(b: Bits): number {
-  const e = madDebug.escape;
-  if (e > 0) return b.signed(e);
-  // MPEG-1: 8 біт; −128 → ще 8 (від'ємні), 0 → ще 8 (додатні).
-  const v = b.signed(8);
-  if (v === -128) return b.get(8) - 256;
-  if (v === 0) return b.get(8);
-  return v;
-}

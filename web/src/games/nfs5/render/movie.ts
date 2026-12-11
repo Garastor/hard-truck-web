@@ -1,0 +1,165 @@
+/**
+ * Програвач роликів EA MAD (formats/mad.ts) для меню: кадри — у canvas (YUV → RGB у JS), звук — EA-XA R1
+ * (formats/asf.ts) через Web Audio. Під'єднується до меню одним викликом: `setMoviePlayer(moviePlayer(source))`
+ * (fe/movies.ts).
+ *
+ * Годинник — звук, коли AudioContext працює; інакше (без звуку, `muted`, контекст ще заблоковано браузером до
+ * першого дотику) — час сторінки. Кадри декодуються ліниво у `frame()`: до кадру, що відповідає годиннику, не більше
+ * MAX_CATCHUP за виклик (кадри з рухом залежать від попереднього, пропускати декодування не можна).
+ */
+import type { FileSource } from '@shared/source';
+import { decodeAsf } from '../formats/asf';
+import { MadDecoder, madAudio, parseMad, yuvToRgba } from '../formats/mad';
+
+export interface MovieHandle {
+  frame(): CanvasImageSource | null;
+  readonly ended: boolean;
+  stop(): void;
+}
+
+export interface MovieOptions {
+  loop?: boolean;
+  muted?: boolean;
+}
+
+/** Скільки кадрів декодувати за один виклик `frame()`, якщо відстали (решту — наступними викликами). */
+const MAX_CATCHUP = 4;
+
+let audioCtx: AudioContext | null = null;
+function audio(): AudioContext | null {
+  if (!audioCtx) {
+    try {
+      audioCtx = new AudioContext();
+    } catch {
+      return null;
+    }
+    const resume = () => {
+      if (audioCtx?.state === 'suspended') void audioCtx.resume();
+    };
+    for (const t of ['pointerdown', 'keydown', 'touchend']) window.addEventListener(t, resume, { capture: true });
+  }
+  return audioCtx;
+}
+
+/** Кеш розібраних файлів (ролик ери в овалі перезапускається часто). */
+const files = new Map<string, Promise<Uint8Array>>();
+
+/** Програвач для `setMoviePlayer` (fe/movies.ts). */
+export function moviePlayer(source: FileSource): (path: string, opts: MovieOptions) => MovieHandle {
+  return (path, opts) => playMovie(source, path, opts);
+}
+
+/** Почати ролик `path` (відносно кореня гри). Поки файл вантажиться, `frame()` — null. */
+export function playMovie(source: FileSource, path: string, opts: MovieOptions = {}): MovieHandle {
+  let stopped = false;
+  let ended = false;
+  let canvas: HTMLCanvasElement | null = null;
+  let draw: CanvasRenderingContext2D | null = null;
+  let image: ImageData | null = null;
+  let dec: MadDecoder | null = null;
+  let shown = -1;
+  let wallStart = 0;
+  let sound: { buffer: AudioBuffer; node: AudioBufferSourceNode | null; at: number } | null = null;
+
+  let pending = files.get(path);
+  if (!pending) {
+    pending = source.read(path);
+    files.set(path, pending);
+    pending.catch(() => files.delete(path));
+  }
+  pending
+    .then((data) => {
+      if (stopped) return;
+      const mad = parseMad(data);
+      dec = new MadDecoder(data, mad);
+      canvas = document.createElement('canvas');
+      canvas.width = mad.width;
+      canvas.height = mad.height;
+      draw = canvas.getContext('2d');
+      image = draw ? draw.createImageData(mad.width, mad.height) : null;
+      wallStart = performance.now();
+      const ctx = opts.muted ? null : audio();
+      const stream = ctx ? madAudio(data, mad) : null;
+      if (ctx && stream) {
+        const { info, data: pcm } = decodeAsf(stream);
+        const buffer = ctx.createBuffer(info.channels, Math.max(1, pcm[0].length), info.rate);
+        pcm.forEach((ch, i) => buffer.getChannelData(i).set(ch));
+        sound = { buffer, node: null, at: 0 };
+      }
+    })
+    .catch((e) => {
+      console.warn(`NFS5: ролик ${path} не відтворено`, e);
+      ended = true;
+    });
+
+  /** Час ролика, с. Звук запускається, щойно контекст працює, — з поточного місця. */
+  const clock = (): number => {
+    const wall = (performance.now() - wallStart) / 1000;
+    if (!sound || !audioCtx) return wall;
+    if (!sound.node) {
+      if (audioCtx.state !== 'running') return wall;
+      const offset = wall;
+      if (offset < sound.buffer.duration) {
+        const node = audioCtx.createBufferSource();
+        node.buffer = sound.buffer;
+        node.connect(audioCtx.destination);
+        node.start(0, offset);
+        sound.node = node;
+        sound.at = audioCtx.currentTime - offset;
+      } else return wall;
+    }
+    return audioCtx.currentTime - sound.at;
+  };
+
+  const restart = () => {
+    dec?.rewind();
+    shown = -1;
+    wallStart = performance.now();
+    if (sound) {
+      try {
+        sound.node?.stop();
+      } catch {
+        /* уже зупинено */
+      }
+      sound.node = null;
+    }
+  };
+
+  return {
+    frame() {
+      if (stopped || !dec || !canvas || !draw || !image) return canvas;
+      const mad = dec.mad;
+      let want = Math.floor(clock() / mad.frameTime);
+      if (want >= mad.frames.length) {
+        if (opts.loop) {
+          restart();
+          want = 0;
+        } else {
+          ended = true;
+          return canvas;
+        }
+      }
+      let f = null;
+      for (let k = 0; k < MAX_CATCHUP && dec.frame <= want; k++) f = dec.next();
+      if (f && dec.frame - 1 !== shown) {
+        shown = dec.frame - 1;
+        yuvToRgba(f, mad.width, mad.height, image.data);
+        draw.putImageData(image, 0, 0);
+      }
+      return shown >= 0 ? canvas : null;
+    },
+    get ended() {
+      return ended;
+    },
+    stop() {
+      stopped = true;
+      ended = true;
+      try {
+        sound?.node?.stop();
+      } catch {
+        /* уже зупинено */
+      }
+      if (sound) sound.node = null;
+    },
+  };
+}
