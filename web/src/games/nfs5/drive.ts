@@ -749,6 +749,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       results.hidden = false;
     }
   };
+  /** Пошкодження гравця в результат (для зносу й ремонту в меню). */
+  const withDamage = (res: RaceResult): RaceResult => {
+    const d = car.damage;
+    if (!d) return res;
+    const r = (v: number) => Math.round(v * 10) / 10;
+    res.damageZones = Array.from(d.zones, r);
+    res.damageNodes = { engine: r(d.engine), transmission: r(d.gearbox), brakes: r(d.brakes), suspension: r(d.suspension), tires: r(d.tires) };
+    return res;
+  };
   const writeResult = (finished: boolean) => {
     if (missionRun) {
       // Випробування без суперників: час зі штрафами, кількість збитих конусів, провал.
@@ -758,7 +767,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       };
       if (finished) endMusic(!res.failed);
       try {
-        localStorage.setItem(RESULT_KEY, JSON.stringify(res));
+        localStorage.setItem(RESULT_KEY, JSON.stringify(withDamage(res)));
       } catch {
         /* приватний режим */
       }
@@ -784,7 +793,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
     if (finished) endMusic(mission ? !res.failed : res.place === 1);
     try {
-      localStorage.setItem(RESULT_KEY, JSON.stringify(res));
+      localStorage.setItem(RESULT_KEY, JSON.stringify(withDamage(res)));
     } catch {
       /* приватний режим */
     }
