@@ -8,6 +8,8 @@ import { carLightSection, fourCc, parseCarLightMap } from '@nfs5/formats/carLigh
 import { parseFsh } from '@nfs5/formats/fsh';
 import { parseIni } from '@nfs5/formats/ini';
 import { NFS5_TRACKS } from '@nfs5/files';
+import { parseCrp } from '@nfs5/formats/crp';
+import { trackSliceAxes, trackSlices } from '@nfs5/formats/slices';
 import { NFS5_DIR } from '../gameDirs';
 
 const TRACK = join(NFS5_DIR, 'GameData/Track');
@@ -39,5 +41,18 @@ describe.skipIf(!has)('NFS5: світло машини', () => {
     expect(map.interiorDiffuse).toEqual([1, 1, 1]);
     expect(carLightSection(map, 414)?.open[0]).toBe('BT1');
     expect(carLightSection(map, 415)).toBeNull();
+  });
+
+  it('осі слайсів (для env-відблисків): одиничні вектори вперед і вбік, майже перпендикулярні', () => {
+    const crp = parseCrp(new Uint8Array(readFileSync(join(TRACK, 'autobahn.crp'))));
+    const ax = trackSliceAxes(crp);
+    expect(ax.length / 6).toBe(trackSlices(crp).length / 3);
+    for (let k = 0; k < ax.length; k += 6 * 97) {
+      const f = [ax[k], ax[k + 1], ax[k + 2]];
+      const s = [ax[k + 3], ax[k + 4], ax[k + 5]];
+      expect(Math.hypot(...f)).toBeCloseTo(1, 2);
+      expect(Math.hypot(...s)).toBeCloseTo(1, 2);
+      expect(Math.abs(f[0] * s[0] + f[1] * s[1] + f[2] * s[2])).toBeLessThan(0.1);
+    }
   });
 });

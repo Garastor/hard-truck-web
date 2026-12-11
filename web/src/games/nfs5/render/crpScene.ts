@@ -395,7 +395,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         depthWrite: !glass,
         side: THREE.FrontSide,
       });
-      litCarMaterial(basic, light, def?.name === 'CarInt');
+      litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv');
       m = basic;
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       materials.set(mi, m);

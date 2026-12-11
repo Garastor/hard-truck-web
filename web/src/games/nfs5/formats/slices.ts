@@ -39,3 +39,23 @@ export function nearestSlice(slices: Float32Array, x: number, _y: number, z: num
   }
   return best;
 }
+
+/**
+ * Вектори слайсів у системі гри, по 6 на слайс: уперед (+0x1C) і вбік (+0x28). За ними гра зсуває env-відблиски
+ * машини: a = (P − центр)·вбік / 6, b = (P − центр)·уперед / 6 (re/notes/nfs5/look.md §6).
+ */
+export function trackSliceAxes(crp: Crp): Float32Array {
+  const si = crp.misc.filter((m) => m.tag === 'Si' && m.length % RECORD === 0 && m.count * RECORD === m.length);
+  const rec = si.sort((a, b) => b.count - a.count)[0];
+  if (!rec) return new Float32Array(0);
+  const v = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
+  const out = new Float32Array(rec.count * 6);
+  for (let k = 0; k < rec.count; k++) {
+    const o = rec.offset + k * RECORD;
+    for (let i = 0; i < 3; i++) {
+      out[k * 6 + i] = v.getFloat32(o + 0x1c + i * 4, true);
+      out[k * 6 + 3 + i] = v.getFloat32(o + 0x28 + i * 4, true);
+    }
+  }
+  return out;
+}

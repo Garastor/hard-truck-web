@@ -18,7 +18,7 @@ import { sunDirection, trackCarLight, type TrackCarLight } from '../render/carLi
 import { useScreenColors } from '../render/screenColors';
 import { parseSkyTxt } from '../formats/skyTxt';
 import { parseSkyBin, type SkyBin } from '../formats/skyBin';
-import { trackSlices } from '../formats/slices';
+import { trackSliceAxes, trackSlices } from '../formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
 
 const STYLE = `
@@ -204,9 +204,22 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         const withCar = new URLSearchParams(location.search).get('withcar');
         if (withCar && (NFS5_CARS as readonly string[]).includes(withCar)) {
           const { c } = await makeCar(withCar, 0);
-          const mapRaw = await source.read(`Track/${name}.map`).catch(() => null);
+          const [mapRaw, envRaw] = await Promise.all([
+            source.read(`Track/${name}.map`).catch(() => null),
+            source.read(`Track/${name}.env`).catch(() => null),
+          ]);
+          const slices = trackSlices(crp);
+          (state as unknown as { slices: Float32Array }).slices = slices;
           // Сітка кольорів траси будується до того, як машина стане дитиною групи траси.
-          const light = mapRaw ? trackCarLight(parseCarLightMap(mapRaw), t.group, trackSlices(crp), sunDirection(skyBin?.dome.sun ?? null)) : null;
+          const light = mapRaw
+            ? trackCarLight(
+                parseCarLightMap(mapRaw),
+                t.group,
+                slices,
+                sunDirection(skyBin?.dome.sun ?? null),
+                envRaw ? { env: parseFsh(envRaw), axes: trackSliceAxes(crp) } : null,
+              )
+            : null;
           t.group.add(c.group);
           onTrack = state.onTrack = { car: c, light };
         }

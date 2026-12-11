@@ -10,11 +10,22 @@
  * 3D-гаражі зі своїм освітленням, ще не відтворено).
  * Гіпотези: напрям сонця (з позиції сонця на куполі `Sky/*.bin`, див. `sunDirection`); «covered» (біти 0xC000
  * поверхні під машиною) не визначається — завжди відкрита дорога; наліпки (lightdecal) не виділено з кузова; блиск
- * (степінь 5/10) не відтворено.
+ * (степінь 8 від відбитого світла, 0x446e80) не відтворено.
+ *
+ * **Env-відблиски** (`CarExtEnv`, 0x445b10): текстура секції `.map` з `<траса>.env` (лише на слайсах біля ліхтарів,
+ * сонця), UV — проєкція згори в осях машини: q = p + 3,33·n; u = q.x/S + 0,1·a + 0,5; v = q.z·aspect/S + b + 0,5
+ * (S — texturesize; a, b — зсув машини від центру слайса вздовж його осей / 6), тож відблиск «біжить» кузовом під час
+ * руху. ГІПОТЕЗИ: з трьох текстур секції гра обирає одну за невідомим значенням (0,05/0,95) — беремо texture2;
+ * змішування задає опис матеріалу (не з'ясовано) — додаємо колір текстури × її альфу.
  */
 import * as THREE from 'three';
 import { carLightSection, type CarLightMap, type CarLightSection } from '../formats/carLightMap';
 import { nearestSlice } from '../formats/slices';
+import type { Fsh } from '../formats/fsh';
+import { fshTexture } from './crpScene';
+
+/** Яку з трьох текстур секції брати для env (гра обирає за невідомим значенням; ГІПОТЕЗА — середню). */
+const ENV_LEVEL = 1;
 
 /** Спільні uniform-змінні всіх матеріалів однієї машини: змінювати значення на місці. */
 export interface CarLight {
@@ -24,7 +35,14 @@ export interface CarLight {
   interiorDiffuse: { value: THREE.Color };
   /** Напрям НА джерело світла (світові координати, нормований). */
   toLight: { value: THREE.Vector3 };
+  /** Env-відблиск: текстура (null — немає), (1/S, aspect/S, зсув u, зсув v). */
+  envMap: { value: THREE.Texture | null };
+  envOn: { value: number };
+  envParams: { value: THREE.Vector4 };
 }
+
+/** Зсув вершини вздовж нормалі для env-проєкції (конструктор машини 0x440780). */
+const ENV_NORMAL_PUSH = 3.33;
 
 export const NEUTRAL_LIGHT = { ambient: 0.55, diffuse: 0.85, toLight: new THREE.Vector3(3, 5, 4).normalize() };
 
@@ -37,6 +55,9 @@ export function createCarLight(): CarLight {
     interiorAmbient: { value: a.clone() },
     interiorDiffuse: { value: d.clone() },
     toLight: { value: NEUTRAL_LIGHT.toLight.clone() },
+    envMap: { value: null },
+    envOn: { value: 0 },
+    envParams: { value: new THREE.Vector4(1 / 6, 1 / 6, 0.5, 0.5) },
   };
 }
 
@@ -44,30 +65,40 @@ export function createCarLight(): CarLight {
  * Освітлити `MeshBasicMaterial` машини світлом `light` (interior — салон). Нормаль — у просторі камери, як і
  * напрям світла (через viewMatrix у фрагментному шейдері).
  */
-export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean): void {
+export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false): void {
   m.onBeforeCompile = (shader) => {
     shader.uniforms.carAmbient = interior ? light.interiorAmbient : light.ambient;
     shader.uniforms.carDiffuse = interior ? light.interiorDiffuse : light.diffuse;
     shader.uniforms.carToLight = light.toLight;
+    shader.uniforms.carEnvMap = light.envMap;
+    shader.uniforms.carEnvOn = light.envOn;
+    shader.uniforms.carEnvParams = light.envParams;
+    const envVert = env
+      ? `\nvec3 envQ = position + ${ENV_NORMAL_PUSH.toFixed(2)} * normal;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
+      : '';
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', 'varying vec3 vCarNormal;\nvoid main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCarNormal = normalize( normalMatrix * normal );');
+      .replace('void main() {', `varying vec3 vCarNormal;\n${env ? 'uniform vec4 carEnvParams;\nvarying vec2 vCarEnvUv;\n' : ''}void main() {`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvCarNormal = normalize( normalMatrix * normal );${envVert}`);
     shader.fragmentShader = shader.fragmentShader
       .replace(
         'void main() {',
-        'varying vec3 vCarNormal;\nuniform vec3 carAmbient;\nuniform vec3 carDiffuse;\nuniform vec3 carToLight;\nvoid main() {',
+        `varying vec3 vCarNormal;\nuniform vec3 carAmbient;\nuniform vec3 carDiffuse;\nuniform vec3 carToLight;\n${
+          env ? 'uniform sampler2D carEnvMap;\nuniform float carEnvOn;\nvarying vec2 vCarEnvUv;\n' : ''
+        }void main() {`,
       )
       .replace(
         '#include <opaque_fragment>',
         `{
           vec3 n = normalize( vCarNormal ) * ( gl_FrontFacing ? 1.0 : -1.0 );
           vec3 l = normalize( ( viewMatrix * vec4( carToLight, 0.0 ) ).xyz );
-          outgoingLight *= carAmbient + carDiffuse * max( dot( n, l ), 0.0 );
+          outgoingLight *= carAmbient + carDiffuse * max( dot( n, l ), 0.0 );${
+            env ? '\n          if ( carEnvOn > 0.5 ) { vec4 e = texture2D( carEnvMap, vCarEnvUv ); outgoingLight += e.rgb * e.a; }' : ''
+          }
         }
         #include <opaque_fragment>`,
       );
   };
-  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : 'nfs5-car');
+  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : env ? 'nfs5-car-env' : 'nfs5-car');
 }
 
 /**
@@ -173,8 +204,26 @@ export interface TrackCarLight {
  * Світло машини на трасі: `map` — розібраний `<траса>.map`, `track` — група траси (`buildTrack(...).group`),
  * `slices` — `trackSlices(crp)`, `toLight` — напрям на сонце (`sunDirection`).
  */
-export function trackCarLight(map: CarLightMap, track: THREE.Object3D, slices: Float32Array, toLight: THREE.Vector3): TrackCarLight {
+export function trackCarLight(
+  map: CarLightMap,
+  track: THREE.Object3D,
+  slices: Float32Array,
+  toLight: THREE.Vector3,
+  /** Env-відблиски: `<траса>.env` і осі слайсів (`trackSliceAxes`); без них — без відблисків. */
+  envOpts: { env: Fsh; axes: Float32Array } | null = null,
+): TrackCarLight {
   const grid = new ColorGrid(track);
+  const envTextures = new Map<string, THREE.Texture | null>();
+  const envTexture = (name: string) => {
+    if (!envOpts || name === '1' || !name) return null;
+    if (!envTextures.has(name)) {
+      const im = envOpts.env.images.find((i) => i.name.trim() === name);
+      const t = im ? fshTexture(im) : null;
+      if (t) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      envTextures.set(name, t);
+    }
+    return envTextures.get(name)!;
+  };
   const under = new THREE.Color(1, 1, 1);
   const state = { slice: 0, section: null as CarLightSection | null, under };
   const tmp = new THREE.Color();
@@ -192,6 +241,21 @@ export function trackCarLight(map: CarLightMap, track: THREE.Object3D, slices: F
       mul(light.interiorAmbient.value, under, map.ambient, map.interior);
       mul(light.interiorDiffuse.value, under, map.interiorDiffuse);
       light.toLight.value.copy(toLight);
+      // Env: текстура секції (texture2 — гіпотеза), зсуви за положенням машини відносно слайса.
+      const sec = state.section;
+      const tex = sec ? envTexture(sec.open[ENV_LEVEL]) : null;
+      light.envMap.value = tex;
+      light.envOn.value = tex ? 1 : 0;
+      if (tex && sec && envOpts) {
+        const k = state.slice;
+        const ax = envOpts.axes;
+        const dx = pos.x - slices[k * 3];
+        const dy = pos.y - slices[k * 3 + 1];
+        const dz = -pos.z - slices[k * 3 + 2];
+        const along = (dx * ax[k * 6] + dy * ax[k * 6 + 1] + dz * ax[k * 6 + 2]) / 6;
+        const across = (dx * ax[k * 6 + 3] + dy * ax[k * 6 + 4] + dz * ax[k * 6 + 5]) / 6;
+        light.envParams.value.set(1 / sec.textureSize, sec.aspect / sec.textureSize, 0.1 * across + 0.5, along + 0.5);
+      }
     },
   };
 }
