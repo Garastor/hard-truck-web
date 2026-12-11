@@ -181,9 +181,10 @@ class Shots:
             return
         self.next = time.perf_counter() + self.every
         h = self._hwnd()
-        if not h:
-            return
         u = ctypes.windll.user32
+        # знімок бере пікселі екрана: якщо поверх гри інше вікно (Claude, провідник), вийде воно — пропускаємо
+        if not h or u.GetForegroundWindow() != h:
+            return
         r = ctypes.wintypes.RECT()
         u.GetClientRect(h, ctypes.byref(r))
         pt = ctypes.wintypes.POINT(0, 0)
