@@ -2,8 +2,12 @@
  * Налаштування машини в гаражі (екран `carsetup.lay` + панель передач `gearratio.lay`). Поля — accessor'и оригіналу:
  * повзунки RideHeight, ShockRate, Suspension, SteeringToe, BrakeBias; кнопки ± FDownForce/RDownForce,
  * FTirePressure/RTirePressure; передачі Gear0…Gear7. Значення — як на повзунках оригіналу: межі й крок — з екрана
- * Porsche.exe (`0x4f29a0`), заводські — `0x4ef500` (реверс «Їзди», `physics/parts.ts` TUNING_RANGE / GEAR_RANGE).
+ * Porsche.exe (`0x4f29a0`), заводські — `0x4ef500`; беруться з фізики (`physics/parts.ts` TUNING_RANGE / GEAR_RANGE),
+ * тож меню й їзда мають ті самі межі.
  */
+import { GEAR_RANGE, TUNING_RANGE } from '../physics/parts';
+
+export { GEAR_RANGE };
 export const TUNING_KEYS = [
   'rideHeight', 'shockRate', 'suspension', 'steeringToe', 'brakeBias', 'downforceF', 'downforceR', 'tireF', 'tireR',
 ] as const;
@@ -14,22 +18,12 @@ export interface Tuning extends Partial<Record<TuningKey, number>> {
   gears?: number[];
 }
 
-/** Межі, крок і заводське значення кожного поля. */
-export const RANGE: Record<TuningKey, { min: number; max: number; step: number; stock: number; digits: number }> = {
-  downforceF: { min: 0, max: 100, step: 1, stock: 50, digits: 0 },
-  downforceR: { min: 0, max: 100, step: 1, stock: 50, digits: 0 },
-  brakeBias: { min: 30, max: 70, step: 1, stock: 50, digits: 0 },
-  rideHeight: { min: -20, max: 20, step: 1, stock: 0, digits: 0 },
-  suspension: { min: -30, max: 30, step: 1, stock: 0, digits: 0 },
-  steeringToe: { min: -5, max: 5, step: 0.1, stock: 0, digits: 1 },
-  shockRate: { min: 0.7, max: 1.5, step: 0.01, stock: 1, digits: 2 },
-  tireF: { min: 25, max: 45, step: 1, stock: 30, digits: 0 },
-  tireR: { min: 25, max: 45, step: 1, stock: 30, digits: 0 },
-};
-/** Передачі: межі додатка за `GearN` (n = 0…7), крок 0,05. Gear3 — −0,4…+0,405, як в оригіналі. */
-export const GEAR_RANGE: [number, number][] = [
-  [-0.5, 0.5], [-0.5, 0.5], [-0.45, 0.45], [-0.4, 0.405], [-0.35, 0.35], [-0.3, 0.3], [-0.25, 0.25], [-0.5, 0.5],
-];
+/** Межі, крок і заводське значення кожного поля; `digits` — знаків після коми за кроком. */
+export const RANGE = Object.fromEntries(
+  Object.entries(TUNING_RANGE).map(([k, [min, max, step, stock]]) => [
+    k, { min, max, step, stock, digits: Math.max(0, Math.round(-Math.log10(step))) },
+  ]),
+) as Record<TuningKey, { min: number; max: number; step: number; stock: number; digits: number }>;
 export const GEAR_STEP = 0.05;
 export const GEAR_ROWS = 8;
 
