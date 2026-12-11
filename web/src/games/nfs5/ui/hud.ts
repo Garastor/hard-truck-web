@@ -24,6 +24,11 @@ export interface HudOptions {
   slices?: Float32Array | null;
   /** Макет: 'phone' — шкали внизу по центру; 'original' — як `Config 1`; без значення — за екраном. */
   layout?: 'phone' | 'original';
+  /**
+   * Оберти відсічки машини (`.sim` f21, carSpecs+0x94): тахометр показує 0…R як 750…R (k = (R − 750)/R, 0x42f3a0).
+   * Без них — поділка = оберти / 10.
+   */
+  redline?: number;
 }
 
 export interface HudCar {
@@ -50,6 +55,8 @@ export interface HudInput {
   /** Машина гравця й суперники — для мінікарти (світові координати порту). */
   player?: HudCar;
   others?: HudCar[];
+  /** 10 зон пошкоджень 0…100 (`Damage.zones`) — схема машини (HGraphicDamage); без них схеми немає. */
+  damage?: ArrayLike<number>;
 }
 
 export interface Hud {
@@ -61,6 +68,26 @@ export interface Hud {
 const AMBER = 'rgba(250,180,0,0.8)';
 const PANEL = 'rgba(0,0,128,0.5)';
 const LABEL = 'rgb(180,180,180)';
+
+/** Колір шматка схеми за рівнем floor(зона/10) 0…10 (0x422470): зелений → жовтий → червоний, ARGB. */
+const DAMAGE_COLORS = [
+  0x55058228, 0xaa058228, 0xaa02912d, 0xaa009b32, 0xaaffe100, 0xaaffcd05, 0xaaffb405, 0xaaffa005, 0xaadc6e05,
+  0xaadc4605, 0xaadc1905,
+];
+const argb = (c: number) => `rgba(${(c >>> 16) & 255},${(c >>> 8) & 255},${c & 255},${((c >>> 24) / 255).toFixed(3)})`;
+
+/**
+ * Шматки схеми (`car.fsh`, позиції зашиті в коді 0x420940…0x420b40): номер зображення, x, y, зона верхнього
+ * примірника, зона нижнього (дзеркального відносно середини силуету 120×54) чи −1.
+ */
+const DAMAGE_PIECES: [number, number, number, number, number][] = [
+  [3, 2, 2, 2, 0],
+  [0, 1, 5, 1, -1],
+  [4, 54, 1, 3, 7],
+  [5, 95, 4, 4, 6],
+  [2, 110, 17, 5, -1],
+  [1, 64, 9, 8, -1],
+];
 
 function imageCanvas(im: FshImage): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -85,7 +112,7 @@ interface Dial {
 export async function createHud(source: FileSource, opts: HudOptions): Promise<Hud> {
   const read = async (f: string) => parseFsh(await source.read(`DashHud/${f}`));
   const units = opts.units ?? 'kmh';
-  const [tach, speed, needleT, needleS, circle, big, small] = await Promise.all([
+  const [tach, speed, needleT, needleS, circle, big, small, carFsh] = await Promise.all([
     read('tach.fsh'),
     read(units === 'kmh' ? 'speedK.fsh' : 'speedM.fsh'),
     read('needle.fsh'),
@@ -93,7 +120,29 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     read('circletach.fsh'),
     source.read('DashHud/UniversC12b.ffn').then((d) => new FeFont(parseFfn(d))),
     source.read('DashHud/unviers9b.ffn').then((d) => new FeFont(parseFfn(d))),
+    read('car.fsh').catch(() => null),
   ]);
+  const carParts = carFsh ? carFsh.images.map(imageCanvas) : [];
+  const tinted = new Map<string, HTMLCanvasElement>();
+  /** Біле зображення з альфою, пофарбоване кольором (кешується). */
+  const tint = (i: number, color: string) => {
+    const key = `${i} ${color}`;
+    let c = tinted.get(key);
+    if (!c) {
+      const src = carParts[i];
+      c = document.createElement('canvas');
+      c.width = src.width;
+      c.height = src.height;
+      const g = c.getContext('2d')!;
+      g.drawImage(src, 0, 0);
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = color;
+      g.fillRect(0, 0, c.width, c.height);
+      tinted.set(key, c);
+    }
+    return c;
+  };
+  const rpmK = opts.redline && opts.redline > 750 ? (opts.redline - 750) / opts.redline : 0;
   const under = pick(circle, 0);
   const sSpec = units === 'kmh' ? opts.gauges.kmh : opts.gauges.mph;
   const dials: { tach: Dial; speed: Dial } = {
@@ -170,6 +219,32 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   };
 
   // Розмір полотна звіряється щокадру (подія resize в емуляції вʼюпорта й при повороті телефона буває запізнілою).
+  /**
+   * Схема пошкоджень 120×54 (HGraphicDamage): силует CarN двічі (низ — дзеркально, ГІПОТЕЗА), шматки кольору рівня
+   * зони. Підпис «100%/0%» оригіналу не відтворено.
+   */
+  const drawDamage = (x: number, y: number, zones: ArrayLike<number>) => {
+    if (carParts.length < 7) return;
+    const body = tint(6, 'rgba(0,0,0,0.8)');
+    ctx.drawImage(body, x, y);
+    ctx.save();
+    ctx.translate(x, y + 54);
+    ctx.scale(1, -1);
+    ctx.drawImage(body, 0, 0);
+    ctx.restore();
+    const color = (z: number) => argb(DAMAGE_COLORS[Math.max(0, Math.min(10, Math.trunc((zones[z] ?? 0) * 0.1)))]);
+    for (const [i, px, py, top, bottom] of DAMAGE_PIECES) {
+      const im = carParts[i];
+      ctx.drawImage(tint(i, color(top)), x + px, y + py);
+      if (bottom < 0) continue;
+      ctx.save();
+      ctx.translate(x + px, y + 54 - py);
+      ctx.scale(1, -1);
+      ctx.drawImage(tint(i, color(bottom)), 0, 0, im.width, im.height);
+      ctx.restore();
+    }
+  };
+
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.round(window.innerWidth * dpr);
@@ -201,14 +276,15 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       const kmh = units === 'kmh' ? s.speed * 3.6 : s.speed * 2.2374;
       const gear = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : String(s.gear);
       const spd = String(Math.max(0, Math.round(kmh))).padStart(3, '0');
-      // Тахометр: поділка = оберти / 10 (0x42f660; поправку k на «червону зону» не відтворено).
-      const rpmUnit = s.rpm / 10;
+      // Тахометр (0x42f660): поділка = (оберти·k + 750)/10, k = (R − 750)/R; без R — оберти / 10.
+      const rpmUnit = rpmK ? (Math.max(0, s.rpm) * rpmK + 750) / 10 : s.rpm / 10;
       if (phone) {
         const y = h - 128 - 4;
         drawDial(dials.speed, w / 2 - 128 - 2, y, kmh);
         drawDial(dials.tach, w / 2 + 2, y, rpmUnit);
         box(w / 2 - 42, y - 37, 84, 35, 'передача', gear);
         drawMap(4, 4 + 44, 96, s);
+        if (s.damage) drawDamage(4, 48 + (map ? 100 : 0), s.damage);
       } else {
         // Config 1, перенесений на екран W×H за правилом 0x41e480 (праві — на W − 640, нижні — на H − 480).
         const R = w - 640;
@@ -218,6 +294,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
         box(555 + R, 444 + B, 85, 35, 'передача', gear);
         box(460 + R, 444 + B, 73, 35, units === 'kmh' ? 'км/год' : 'миль/год', spd);
         drawMap(0, 358 + B, 120, s);
+        if (s.damage) drawDamage(4, 4, s.damage);
       }
       // Час, коло, місце — угорі праворуч (в оригіналі — час (427, 33), місце (502, 1)).
       let ty = phone ? 52 : 4;

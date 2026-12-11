@@ -11,7 +11,7 @@ import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
 import { parseClr } from '../formats/clr';
-import { buildCar, buildTrack, sceneObjects, type CarScene, type TrackObject } from '../render/crpScene';
+import { buildCar, buildTrack, sceneObjects, scratchVariant, type CarScene, type TrackObject } from '../render/crpScene';
 import { parseScn } from '../formats/trackData';
 import { parseCarLightMap } from '../formats/carLightMap';
 import { sunDirection, trackCarLight, type TrackCarLight } from '../render/carLight';
@@ -166,8 +166,12 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
       await Promise.all(NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await source.read(`CarModel/${f}`))] as const)),
     );
     const carCrp = parseCrp(crpRaw);
+    const paint = colors[colorIndex] ? { section: colors[colorIndex] } : null;
+    const v = scratchVariant(paint);
+    const scratchRaw = await source.read(`CarModel/${name}${v}.fsh`).catch(() => source.read(`CarModel/${name}${v.toLowerCase()}.fsh`)).catch(() => null);
     const c = buildCar(carCrp, carTpg, carTpg.styles[styleIndex] ?? null, shared, {
-      paint: colors[colorIndex] ? { section: colors[colorIndex] } : null,
+      paint,
+      scratches: scratchRaw ? parseFsh(scratchRaw) : null,
     });
     // `&damage=z0,z1,…` (10 зон 0…100) чи `&damage=N` — усі зони; перевірка вигляду пошкоджень.
     const dmg = new URLSearchParams(location.search).get('damage');
@@ -370,13 +374,13 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     const raw = await source.read('FEData/Data/nfs5.car');
     const db = parseCarDb(raw);
     const i = Math.max(0, db.findIndex((c) => c.crp.toLowerCase() === hudCar.toLowerCase()));
-    const hud = await createHud(source, { gauges: parseCarGauges(raw)[i], units: params.get('mph') ? 'mph' : 'kmh' });
+    const hud = await createHud(source, { gauges: parseCarGauges(raw)[i], units: params.get('mph') ? 'mph' : 'kmh', redline: Number(params.get('redline') ?? 0) || undefined });
     document.body.append(hud.element);
     const t0 = performance.now();
     const tick = () => {
       const t = (performance.now() - t0) / 1000;
       const k = 0.5 - 0.5 * Math.cos(t * 0.6);
-      hud.update({ speed: k * 80, rpm: 800 + k * 6500, gear: 1 + Math.floor(k * 5.99), place: 2, cars: 6, lap: 1, laps: 3, time: t });
+      hud.update({ speed: k * 80, rpm: 800 + k * 6500, gear: 1 + Math.floor(k * 5.99), place: 2, cars: 6, lap: 1, laps: 3, time: t, damage: [0, 15, 35, 55, 75, 95, 100, 25, 45, 0] });
       requestAnimationFrame(tick);
     };
     tick();

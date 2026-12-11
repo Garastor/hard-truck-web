@@ -18,6 +18,11 @@ export interface FshImage {
   /** Позиція шматка на сторінці текстур (машини складають сторінку з кількох зображень). */
   x: number;
   y: number;
+  /**
+   * Поля заголовка +8 і +10 (i16). Подряпини машин (`<car>D.fsh`/`L.fsh`): +8 — сторінка текстур з 0, +10 — поріг
+   * зони (0 — накладати з альфою за пошкодженням; > 0 — непрозоро, коли пошкодження більше за поріг).
+   */
+  extra: [number, number];
   /** Пікселі RGBA, рядки згори вниз. */
   rgba: Uint8Array;
 }
@@ -61,6 +66,7 @@ function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshIm
   const height = v.getUint16(off + 6, true);
   const x = v.getUint16(off + 12, true) & 0x3ff;
   const y = v.getUint16(off + 14, true) & 0x3ff;
+  const extra: [number, number] = [v.getInt16(off + 8, true), v.getInt16(off + 10, true)];
   const bpp = BPP[type];
   if (!bpp) throw new Error(`FSH: невідомий формат 0x${type.toString(16)} (${name})`);
   const n = width * height;
@@ -138,7 +144,7 @@ function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshIm
       break;
     }
   }
-  return { name, type, width, height, x, y, rgba };
+  return { name, type, width, height, x, y, extra, rgba };
 }
 
 const x5 = (c: number) => ((c & 31) * 255) / 31;

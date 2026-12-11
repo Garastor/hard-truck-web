@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { articleMeshes, parseCrp, vertexZones } from '@nfs5/formats/crp';
+import { parseFsh } from '@nfs5/formats/fsh';
+import { scratchVariant } from '@nfs5/render/crpScene';
 import { NFS5_DIR } from '../gameDirs';
 
 const F = `${NFS5_DIR}/GameData/CarModel/993.crp`;
@@ -27,5 +29,20 @@ describe.skipIf(!existsSync(F))('NFS5 пошкодження моделі (dz, v
       expect(m.zones?.length).toBe(m.positions.length / 3);
       expect(Math.max(...m.damaged!.map(Math.abs))).toBeLessThan(0.5);
     }
+  });
+
+  it('подряпини 993D: імена PPVZ, сторінки 0/1, розбите скло — сторінка 4 з порогом 30', () => {
+    const fsh = parseFsh(new Uint8Array(readFileSync(`${NFS5_DIR}/GameData/CarModel/993D.fsh`)));
+    expect(fsh.images.length).toBe(37);
+    for (const im of fsh.images) expect(im.name).toMatch(/^\d{4}$/);
+    expect(fsh.images.slice(0, -1).every((im) => (im.extra[0] === 0 || im.extra[0] === 1) && im.extra[1] === 0)).toBe(true);
+    expect(fsh.images.at(-1)!.extra).toEqual([4, 30]);
+  });
+
+  it('вибір D/L за яскравістю фарби (V > 80 — світлий)', () => {
+    const paint = (r: number, g: number, b: number) => ({ section: { stripePackage: 0, colors: [{ h: 0, s: 0, v: 0, r, g, b }] } });
+    expect(scratchVariant(paint(20, 30, 80))).toBe('D');
+    expect(scratchVariant(paint(200, 10, 10))).toBe('L');
+    expect(scratchVariant(null)).toBe('L');
   });
 });
