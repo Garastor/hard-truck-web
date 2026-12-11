@@ -169,6 +169,13 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     const c = buildCar(carCrp, carTpg, carTpg.styles[styleIndex] ?? null, shared, {
       paint: colors[colorIndex] ? { section: colors[colorIndex] } : null,
     });
+    // `&damage=z0,z1,…` (10 зон 0…100) чи `&damage=N` — усі зони; перевірка вигляду пошкоджень.
+    const dmg = new URLSearchParams(location.search).get('damage');
+    if (dmg) {
+      const v = dmg.split(',').map(Number);
+      c.damage.update(Array.from({ length: 10 }, (_, i) => (v.length === 1 ? v[0] : v[i] ?? 0)));
+    }
+    (state as Record<string, unknown>).car = c;
     return { c, crp: carCrp, tpg: carTpg, colors, colorIndex };
   };
 

@@ -71,6 +71,10 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
   const col = withColors ? new Uint8Array(n * 4) : null;
   const p = new THREE.Vector3();
   const nm = matrix ? new THREE.Matrix3().getNormalMatrix(matrix) : null;
+  const lin = matrix ? new THREE.Matrix3().setFromMatrix4(matrix) : null;
+  const dent = meshes.some((m) => m.damaged && m.zones)
+    ? { base: new Float32Array(n * 3), delta: new Float32Array(n * 3), zone: new Uint8Array(n).fill(255) }
+    : null;
   let k = 0;
   for (const m of meshes) {
     const c = m.positions.length / 3;
@@ -79,6 +83,13 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
       p.set(m.positions[src * 3], m.positions[src * 3 + 1], m.positions[src * 3 + 2]);
       if (matrix) p.applyMatrix4(matrix);
       pos.set([p.x, p.y, -p.z], k * 3);
+      if (dent && m.damaged && m.zones) {
+        // Різниця — вектор: лише лінійна частина матриці.
+        p.set(m.damaged[src * 3], m.damaged[src * 3 + 1], m.damaged[src * 3 + 2]);
+        if (lin) p.applyMatrix3(lin);
+        dent.delta.set([p.x, p.y, -p.z], k * 3);
+        dent.zone[k] = m.zones[src];
+      }
       uv.set([m.uvs[src * 2], m.uvs[src * 2 + 1]], k * 2);
       if (nor && m.normals) {
         p.set(m.normals[src * 3], m.normals[src * 3 + 1], m.normals[src * 3 + 2]);
@@ -96,7 +107,70 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
   else g.computeVertexNormals();
   if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
   g.computeBoundingSphere();
+  if (dent) {
+    dent.base.set(pos);
+    g.userData.dent = dent;
+  }
   return g;
+}
+
+/** Зім'ята сітка машини: базові позиції, повна різниця вм'ятини й зона на вершину. */
+interface Dent {
+  base: Float32Array;
+  delta: Float32Array;
+  zone: Uint8Array;
+}
+
+/**
+ * Пошкодження моделі (0x43e390): вершина зони z = база + min(1, z·0,02)·різниця (`vt` | 0x8000); z — 0…100 з
+ * `Damage.zones` (physics/damage.ts). Перераховує лише сітки, у яких змінилася хоч одна зона.
+ */
+export interface CarDamage {
+  update(zones: ArrayLike<number>): void;
+  /** Кількість сіток, що мнуться (0 — модель без даних пошкоджень). */
+  readonly meshes: number;
+}
+
+function carDamage(group: THREE.Object3D): CarDamage {
+  const list: { geometry: THREE.BufferGeometry; dent: Dent }[] = [];
+  group.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g?.userData.dent) list.push({ geometry: g, dent: g.userData.dent as Dent });
+  });
+  const last = new Float32Array(10);
+  return {
+    meshes: list.length,
+    update(zones) {
+      const k = new Float32Array(10);
+      let changed = false;
+      for (let i = 0; i < 10; i++) {
+        k[i] = Math.min(1, Math.max(0, (zones[i] ?? 0) * 0.02));
+        if (k[i] !== last[i]) changed = true;
+      }
+      if (!changed) return;
+      for (const { geometry, dent } of list) {
+        let touched = false;
+        for (let v = 0; v < dent.zone.length; v++) {
+          const z = dent.zone[v];
+          if (z < 10 && k[z] !== last[z]) {
+            touched = true;
+            break;
+          }
+        }
+        if (!touched) continue;
+        const attr = geometry.getAttribute('position') as THREE.BufferAttribute;
+        const pos = attr.array as Float32Array;
+        for (let v = 0; v < dent.zone.length; v++) {
+          const z = dent.zone[v];
+          const f = z < 10 ? k[z] : 0;
+          for (let c = 0; c < 3; c++) pos[v * 3 + c] = dent.base[v * 3 + c] + f * dent.delta[v * 3 + c];
+        }
+        attr.needsUpdate = true;
+        geometry.computeBoundingSphere();
+      }
+      last.set(k);
+    },
+  };
 }
 
 export interface TrackScene {
@@ -413,6 +487,8 @@ export interface CarScene {
    * водія не видно (гіпотеза щодо механізму: камера 0/1 не малює статей водія).
    */
   driver: THREE.Object3D[];
+  /** Пошкодження моделі: `damage.update(zones)` — 10 зон 0…100 (`Damage.zones`). */
+  damage: CarDamage;
 }
 
 export interface CarJoint {
@@ -509,5 +585,5 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     shown.push(a.name);
   }
   const driver = group.children.filter((o) => DRIVER.test(o.name.trim()));
-  return { group, light, triangles, shown, joints, driver };
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group) };
 }
