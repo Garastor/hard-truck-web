@@ -217,12 +217,7 @@ export async function runFrontEnd(
       },
     }),
   );
-  /**
-   * Поле кар'єри, яке «Їзда» додає до DriveOptions (погоджено координацією): `opponentSkill` — сила суперників заїзду
-   * події (`TrnRace.skill`, 0,5…1,0). Поки «Їзда» його не читає — ігнорується.
-   */
-  type CareerExtras = { opponentSkill?: number };
-  const start = (opts: Omit<DriveOptions, 'onExit'> & CareerExtras) => {
+  const start = (opts: Omit<DriveOptions, 'onExit'>) => {
     stopMusic();
     stopOvalMovie();
     startDrive(opts);
@@ -911,7 +906,7 @@ export async function runFrontEnd(
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       // Складність — події, не гравця: в оригіналі кар'єра не має вибору складності (лише Tournament(DIFFICULTY) події).
-      difficulty: Math.min(2, skillLevel(race.skill)), opponentSkill: race.skill,
+      difficulty: Math.min(2, skillLevel(race.skill)), opponentSkill: Math.round(race.skill * 1000) / 1000,
       damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
       ...(oppCars.length ? { opponentCars: oppCars } : {}),
       ...(oppCars.length ? { opponentDrivers: e.rivals.slice(0, e.opponents).map((r) => r.driver) } : {}),
