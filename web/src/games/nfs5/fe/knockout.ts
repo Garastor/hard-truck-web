@@ -26,13 +26,42 @@ export interface KnockoutState {
   outcome: 'won' | 'out' | null;
   pending: { ts: number } | null;
   news: string[];
+  /**
+   * Суперники серії (оригінал 0x4ddf30: вибрані на старті й ті самі до кінця): особистості `nfs5.per` (id), машини
+   * `nfs5.car` (id) і секції `.clr` (з 0) — i-й елемент кожного списку — i-й живий суперник. Вибулого прибирає
+   * `applyKnockout` за `order` результату. Немає — їзда вибирає сама (старі збереження).
+   */
+  drivers?: number[];
+  cars?: number[];
+  colors?: number[];
+  /** Місце гравця на старті наступного заїзду 1…N+1: перший заїзд — останнє, далі — місце в попередньому (гіпотеза 0x247). */
+  grid?: number;
 }
 
-export function newKnockout(quick: boolean, opponents: number, track: string, allTracks: string[], reverse: boolean): KnockoutState {
+/** Суперники серії: особистості, машини, кольори (по одному на суперника). */
+export interface KnockoutField {
+  drivers: number[];
+  cars: number[];
+  colors: number[];
+}
+
+export function newKnockout(
+  quick: boolean, opponents: number, track: string, allTracks: string[], reverse: boolean, field?: KnockoutField,
+): KnockoutState {
   const n = Math.max(1, Math.min(7, opponents));
   const k = Math.max(0, allTracks.indexOf(track));
   const tracks = Array.from({ length: n }, (_, i) => (quick ? track : allTracks[(k + i) % allTracks.length]));
-  return { version: 1, quick, tracks, reverse, round: 0, remaining: n, outcome: null, pending: null, news: [] };
+  const f = field ? { drivers: field.drivers.slice(0, n), cars: field.cars.slice(0, n), colors: field.colors.slice(0, n) } : {};
+  return { version: 1, quick, tracks, reverse, round: 0, remaining: n, outcome: null, pending: null, news: [], ...f, grid: n + 1 };
+}
+
+/**
+ * Номер вибулого суперника (з 0, у порядку списків серії): останній серед суперників у `order` (0 — гравець,
+ * 1…N — суперники); без `order` — останній у списку.
+ */
+export function eliminatedRival(r: RaceResult, remaining: number): number {
+  const rivals = (r.order ?? []).filter((x) => x >= 1 && x <= remaining);
+  return rivals.length === remaining ? rivals[rivals.length - 1] - 1 : remaining - 1;
 }
 
 export function loadKnockout(): KnockoutState | null {
@@ -62,6 +91,9 @@ export function applyKnockout(s: KnockoutState, r: RaceResult, trackName: (file:
     s.news.push(`${where}: ${r.finished ? `${r.place}-е місце з ${field}` : 'не фінішував'} — ти вибув`);
     return;
   }
+  const out = eliminatedRival(r, s.remaining);
+  for (const list of [s.drivers, s.cars, s.colors]) if (list && out < list.length) list.splice(out, 1);
+  s.grid = Math.max(1, Math.min(s.remaining, r.place));
   s.remaining--;
   s.round++;
   s.news.push(`${where}: ${r.place}-е місце з ${field} — вибуває останній`);

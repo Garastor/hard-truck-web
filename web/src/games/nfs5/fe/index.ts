@@ -51,7 +51,8 @@ import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMi
 import {
   NAME_MAX, createPlayer, currentProfile, loadPlayers, nameProblem, removePlayer, savePlayers, updateProfile, type Profile,
 } from './profiles';
-import { loadKnockout, newKnockout, saveKnockout, settleKnockout, type KnockoutState } from './knockout';
+import { loadKnockout, newKnockout, saveKnockout, settleKnockout, type KnockoutField, type KnockoutState } from './knockout';
+import { parsePer, pickPersonalities } from '../formats/per';
 
 const KEY = 'nfs5.fe.v1';
 
@@ -1299,14 +1300,33 @@ export async function runFrontEnd(
   };
 
   /** Заїзд нокауту: нова серія або наступний заїзд поточної. */
-  const playKnockout = () => {
+  /**
+   * Суперники нової серії нокауту (оригінал 0x4ddf30): N особистостей групи складності (`pickPersonalities`, як
+   * 0x4e3160), машина — вибрана в меню чи як у гравця, кольори — різні секції `.clr` машини, без кольору гравця.
+   */
+  const knockoutField = async (n: number): Promise<KnockoutField> => {
+    const per = await source.read('FEData/Data/nfs5.per').then(parsePer).catch(() => []);
+    const drivers = pickPersonalities(per, Math.max(0, Math.min(2, s.difficulty)), n).map((p) => p.id);
+    const c = s.opponentCar > 0 ? cars[s.opponentCar - 1] : car();
+    const sections = (await carPaints(c.crp)).length;
+    const free = Array.from({ length: sections }, (_, i) => i).filter((i) => c.id !== car().id || i !== s.color);
+    for (let i = free.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [free[i], free[j]] = [free[j], free[i]];
+    }
+    const colors = Array.from({ length: n }, (_, i) => free[i % Math.max(1, free.length)] ?? 0);
+    return { drivers: drivers.length === n ? drivers : [], cars: Array(n).fill(c.id), colors };
+  };
+  const playKnockout = async () => {
     const quick = current === 'koinfo' ? !!ko?.quick : current === 'qknockout';
     if (!ko || ko.outcome || ko.quick !== quick)
-      ko = newKnockout(quick, s.koOpponents, s.track, tracks.map((t) => t.file), s.reverse);
+      ko = newKnockout(quick, s.koOpponents, s.track, tracks.map((t) => t.file), s.reverse, await knockoutField(Math.max(1, Math.min(7, s.koOpponents))));
     ko.pending = { ts: Date.now() };
     saveKnockout(ko);
     const c = car();
     const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
+    const n = ko.remaining;
+    const fieldOk = (l?: number[]) => !!l && l.length === n;
     save(s);
     view.destroy();
     car3d.destroy();
@@ -1316,7 +1336,12 @@ export async function runFrontEnd(
       track: ko.tracks[ko.round], car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: ko.reverse,
       opponents: ko.remaining, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
-    });
+      // Ті самі суперники від заїзду до заїзду (поля «Їзди»: opponentDrivers/opponentCars/opponentColors, grid).
+      ...(fieldOk(ko.cars) ? { opponentCars: ko.cars } : {}),
+      ...(fieldOk(ko.drivers) && ko.drivers!.length ? { opponentDrivers: ko.drivers } : {}),
+      ...(fieldOk(ko.colors) ? { opponentColors: ko.colors } : {}),
+      ...(ko.grid ? { grid: ko.grid } : {}),
+    } as Omit<DriveOptions, 'onExit'>);
   };
 
   /** Режим, що потребує гравця: без вибраного — спершу екран гравців, після «далі» — сюди. */
@@ -1419,7 +1444,7 @@ export async function runFrontEnd(
     }
     if (cb === 'OPTIONS') return void (current !== 'options' && current !== 'display' && show('options'));
     if (cb === 'PLAYGAME')
-      return careerScreen() ? playCareer() : FACTORY_SCREENS.includes(current) ? playMission() : KO_SCREENS.includes(current) ? playKnockout() : play();
+      return careerScreen() ? playCareer() : FACTORY_SCREENS.includes(current) ? playMission() : KO_SCREENS.includes(current) ? void playKnockout() : play();
     if (cb === 'SETTYPECAREERMODE') return needPlayer(openCareer);
     if (cb === 'SETTYPEFACTORYDRIVER') return needPlayer(openFactory);
     if (cb === 'SETTYPEKNOCKOUT') return void show('knockout');

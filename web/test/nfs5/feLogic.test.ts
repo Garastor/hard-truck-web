@@ -4,10 +4,27 @@ import { applyMission, newFactory, passed } from '@nfs5/fe/factory';
 import { NFS5_FILES, NFS5_EXTRAS } from '@nfs5/files';
 import type { FacMission } from '@nfs5/formats/fac';
 import type { RaceResult } from '@nfs5/fe/career';
+import { applyKnockout, newKnockout } from '@nfs5/fe/knockout';
 
 const cones = { timeLimit: 30, rivals: [], level: 1, prizeCar: 0 } as unknown as FacMission;
 const race = { timeLimit: 0, rivals: [{ driver: 1, car: 158 }], level: 2, prizeCar: 0 } as unknown as FacMission;
 const res = (o: Partial<RaceResult>): RaceResult => ({ ts: 1, track: 'skidpad', reverse: false, finished: true, place: 1, ...o });
+
+describe('NFS5 меню: нокаут', () => {
+  it('суперники серії ті самі, вибулий за order зникає з усіх списків, старт — останнім, далі — за місцем', () => {
+    const k = newKnockout(false, 3, 'alps', ['alps', 'autobahn', 'canyon'], false, { drivers: [11, 12, 13], cars: [76, 77, 78], colors: [1, 2, 3] });
+    expect(k.grid).toBe(4);
+    // Гравець 2-й; суперники: 3-й (номер 3 → індекс 2), 1-й, останній — суперник 2.
+    applyKnockout(k, res({ place: 2, order: [3, 0, 1, 2] }), (f) => f);
+    expect(k).toMatchObject({ remaining: 2, round: 1, outcome: null, drivers: [11, 13], cars: [76, 78], colors: [1, 3], grid: 2 });
+    // Без order — вибуває останній у списку.
+    applyKnockout(k, res({ place: 1 }), (f) => f);
+    expect(k).toMatchObject({ remaining: 1, drivers: [11], grid: 1 });
+    // Гравець останній — серію програно, списки не чіпаються.
+    applyKnockout(k, res({ place: 2, order: [1, 0] }), (f) => f);
+    expect(k).toMatchObject({ outcome: 'out', drivers: [11] });
+  });
+});
 
 describe('NFS5 меню: Factory Driver', () => {
   it('passed: ліміт часу (з штрафом), провал від їзди, суперники', () => {
