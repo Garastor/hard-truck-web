@@ -40,12 +40,29 @@ export interface CarRecord {
   year: number;
   group: number;
   price: number;
-  /** Вартість за роками 1950…2001 у % ціни (52 числа, 0x20C). */
+  /** Вартість за роками 1948…2000 у % ціни (53 числа, 0x20C; реверс 0x4f8e50: індекс = рік − 1948). */
   valueByYear: number[];
+  /** Вид запису (u16 @0x1F4): 0 — машина гравця, 1 — трафік (`Eden`, `EAS`), 2 — міліція (`Cop …`). */
+  kind: number;
+  /**
+   * Палітра фарбування (`paintshop.lay`; re/notes/nfs5/fe.md «Фарбування»): +0x3E6 i16 N, +0x3E8 N × 16 Б —
+   * u32 (0 чи 0xCD, не розібрано), кузов, S1, S2 (байти A R G B). S1/S2 — пара до кожного кольору кузова.
+   */
+  palette: { body: CarRgb; s1: CarRgb; s2: CarRgb }[];
+  /** Кольори салону: +0x528 i16 M, +0x52C M × 16 Б (колір @+4). */
+  interior: CarRgb[];
+}
+
+export interface CarRgb {
+  r: number;
+  g: number;
+  b: number;
 }
 
 /** Перший рік таблиці вартості. */
-export const VALUE_YEAR0 = 1950;
+export const VALUE_YEAR0 = 1948;
+/** Кількість років у таблиці вартості (1948…2000). */
+export const VALUE_YEARS = 53;
 
 const dec = new TextDecoder('windows-1252');
 
@@ -53,6 +70,11 @@ function str(d: Uint8Array, o: number, n: number): string {
   let e = o;
   while (e < o + n && d[e]) e++;
   return dec.decode(d.subarray(o, e));
+}
+
+/** Колір з чотирьох байтів A R G B. */
+function argb(d: Uint8Array, o: number): CarRgb {
+  return { r: d[o + 1], g: d[o + 2], b: d[o + 3] };
 }
 
 export function parseCarDb(d: Uint8Array): CarRecord[] {
@@ -79,7 +101,13 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
       year: v.getUint32(o + 0x1f8, true),
       group: v.getUint32(o + 0x204, true),
       price: v.getUint32(o + 0x208, true),
-      valueByYear: Array.from({ length: 52 }, (_, k) => v.getFloat32(o + 0x20c + 4 * k, true)),
+      valueByYear: Array.from({ length: VALUE_YEARS }, (_, k) => v.getFloat32(o + 0x20c + 4 * k, true)),
+      kind: v.getUint16(o + 0x1f4, true),
+      palette: Array.from({ length: Math.max(0, Math.min(20, v.getInt16(o + 0x3e6, true))) }, (_, k) => {
+        const e = o + 0x3e8 + 16 * k;
+        return { body: argb(d, e + 4), s1: argb(d, e + 8), s2: argb(d, e + 12) };
+      }),
+      interior: Array.from({ length: Math.max(0, Math.min(16, v.getInt16(o + 0x528, true))) }, (_, k) => argb(d, o + 0x52c + 16 * k + 4)),
     });
   }
   return cars;

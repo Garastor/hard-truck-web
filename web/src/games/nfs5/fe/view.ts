@@ -6,6 +6,7 @@
 import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
 import { H, W, type DrawState, type Hit } from './screen';
+import { playSfx, SFX } from './sfx';
 
 export interface Painter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
@@ -118,7 +119,10 @@ export class FeView {
       background: 'rgba(0,0,0,0.75)', color: '#fff', padding: '0 4px', margin: '0', outline: 'none',
       font: '600 14px sans-serif', pointerEvents: 'auto',
     } as Partial<CSSStyleDeclaration>);
-    el.addEventListener('input', () => onInput(el.value));
+    el.addEventListener('input', () => {
+      playSfx(SFX.type);
+      onInput(el.value);
+    });
     el.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') {
@@ -250,7 +254,11 @@ export class FeView {
       this.list.scroll = this.clampScroll(this.listDrag.scroll - dy / rowHeight());
       return;
     }
-    if (e.pointerType === 'mouse' && !this.list) this.hover = this.hitAt(x, y, false)?.hit.item ?? null;
+    if (e.pointerType === 'mouse' && !this.list) {
+      const hv = this.hitAt(x, y, false)?.hit.item ?? null;
+      if (hv && hv !== this.hover) playSfx(SFX.hover);
+      this.hover = hv;
+    }
   };
 
   private onUp = (e: PointerEvent): void => {
@@ -266,7 +274,10 @@ export class FeView {
     this.down = null;
     if (!d) return;
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
-    if (h && h.hit.item === d.hit.item) h.hit.run(d.part);
+    if (h && h.hit.item === d.hit.item) {
+      playSfx(pressSound(h.hit.item, d.part));
+      h.hit.run(d.part);
+    }
   };
 
   private onWheel = (e: WheelEvent): void => {
@@ -278,8 +289,10 @@ export class FeView {
   private onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape' && e.key !== 'Backspace') return;
     if (e.target instanceof HTMLInputElement) return;
-    if (this.list) this.list = null;
-    else this.onBack?.();
+    if (this.list) {
+      this.list = null;
+      playSfx(SFX.listClose);
+    } else this.onBack?.();
   };
 
   private visibleRows(): number {
@@ -295,11 +308,13 @@ export class FeView {
     const l = this.list!;
     if (x < LIST.x || x > LIST.x + LIST.w || y < LIST.y || y > LIST.y + LIST.h) {
       this.list = null;
+      playSfx(SFX.listClose);
       return;
     }
     const row = Math.floor((y - LIST.y - 22) / rowHeight() + l.scroll);
     if (y > LIST.y + 22 && row >= 0 && row < l.labels.length) {
       this.list = null;
+      playSfx(SFX.press);
       l.pick(row);
     }
   }
@@ -350,4 +365,15 @@ export class FeView {
       g.fillRect(LIST.x + LIST.w - 5, ty, 3, th);
     }
   }
+}
+
+/**
+ * Звук натиску (реверс 0x4c6c38/0x4c6c99/0x4d0900): списки (ComboBox, ColorBox) — крок ◂▸ — натиск, середина —
+ * розкрити список; повзунки налаштувань ◂▸ — свій звук; решта — натиск.
+ */
+function pressSound(it: LayItem, part: number): number {
+  const id = it.id;
+  if (id === 'NFS5.ComboBoxSlider' || id === 'NFS5.ColorBox' || id === 'NFS5.ComboBox') return part === 0 ? SFX.listOpen : SFX.press;
+  if (id === 'NFS5.CarSettingSlider' || id === 'NFS5.Slider') return SFX.slider;
+  return SFX.press;
 }

@@ -41,14 +41,21 @@ describe.skipIf(!has)('NFS5 вживані машини', () => {
 
   it('вартість: коефіцієнт року з nfs5.car, пробіг, знос, перемоги, не менше 5 %', () => {
     const c = cars.find((x) => x.id === 76)!; // '50 356 1100 Cabriolet, $11 000
-    expect(c.valueByYear.length).toBe(52);
-    expect(c.valueByYear[0]).toBe(100);
-    expect(usedValue(c, undefined, 1950)).toBe(11000);
-    expect(usedValue(c, undefined, 1956)).toBe(Math.round(11000 * c.valueByYear[6] / 100));
-    // Пробіг 12 тис. (−15 %), знос двигуна 45 (загальний 5 → −1 %), 4 перемоги (+4 %).
-    const base = (11000 * c.valueByYear[6]) / 100;
-    expect(usedValue(c, { ENGINE: 45 }, 1956, 12000, 4)).toBe(Math.round(base * (1 - 0.01 - 0.15 + 0.04)));
-    expect(usedValue(c, { ENGINE: 100, TIRES: 100, BODYWORK: 100 }, 1956, 99999, 0)).toBeGreaterThanOrEqual(Math.round(base * 0.05));
+    // Таблиця з 1948 (53 роки): відхід від 100 % — з 1951 (рік після моделі); класика дорожчає (1970 — 430 %).
+    expect(c.valueByYear.length).toBe(53);
+    expect(c.valueByYear[2]).toBe(100);
+    expect(c.valueByYear[1970 - 1948]).toBe(430);
+    // Ціла машина — теж −1 % (0x5b7c48).
+    expect(usedValue(c, undefined, 1950)).toBe(11000 - 110);
+    const base = Math.trunc((11000 * c.valueByYear[1956 - 1948]) / 100);
+    // Пробіг 12 тис. (−15 %), знос двигуна 45 (загальний 5 → −1 %), 4 перемоги (+4 %) — кожен доданок цілим.
+    const t = (p: number) => Math.trunc((base * p) / 100);
+    expect(usedValue(c, { ENGINE: 45 }, 1956, 12000, 4)).toBe(base + t(-15) + t(-1) + t(4));
+    expect(usedValue(c, { ENGINE: 100, TIRES: 100, BODYWORK: 100 }, 1956, 99999, 0)).toBeGreaterThanOrEqual(Math.trunc(base * 0.05));
+    // Міліція й трафік на ринок не потрапляють.
+    expect(cars.filter((x) => x.name.startsWith('Cop')).every((x) => x.kind === 2)).toBe(true);
+    const m = updateMarket([], cars, 2000, lcg(5));
+    expect(m.every((u) => cars.find((x) => x.id === u.carId)?.kind === 0)).toBe(true);
   });
 
   it('купівля: гроші, гараж і знос', () => {

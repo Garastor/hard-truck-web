@@ -15,6 +15,8 @@ import { carSpecs } from '@nfs5/formats/carSpecs';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseFac } from '@nfs5/formats/fac';
 import { parsePrt } from '@nfs5/formats/prt';
+import { parseBnk } from '@nfs5/formats/bnk';
+import { decodeChannels, SFX } from '@nfs5/fe/sfx';
 import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
 import { chronItems, chronRows } from '@nfs5/fe/chronicle';
 import { FACTORY_UK } from '@nfs5/fe/factoryStrings';
@@ -32,6 +34,20 @@ function files(dir: string, ext: RegExp): string[] {
 }
 
 describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
+  it('звуки меню fesfx.bnk: кожен слот подій (fe/sfx.ts) є й декодується', () => {
+    const raw = read('GameData/Sounds/fesfx.bnk');
+    const bnk = parseBnk(raw);
+    const slots = [SFX.screen, SFX.back, SFX.listOpen, SFX.listClose, SFX.backRoot, SFX.press, SFX.hover, SFX.slider, SFX.type, SFX.sell, SFX.buy, 20, 21, 22, 23, 24];
+    for (const k of slots) {
+      const snd = bnk.sounds[k];
+      expect(snd, `слот ${k}`).toBeTruthy();
+      const chans = decodeChannels(raw, snd!);
+      expect(chans.length).toBe(snd!.channels);
+      for (const pcm of chans) expect(pcm.some((v) => Math.abs(v) > 0.01), `слот ${k} не тиша`).toBe(true);
+    }
+    expect(bnk.sounds[7]).toBeNull();
+  });
+
   it('FSH: усі картинки меню (стиснені 0xF8/0xFB/0xED, палітра 0x29) читаються', () => {
     const list = files('FEData', /\.fsh$/i);
     expect(list.length).toBeGreaterThan(200);
@@ -108,6 +124,12 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     for (const c of players) expect(models.has(c.crp.toLowerCase()), c.crp).toBe(true);
     // Стиль — номер секції [styleN] у .tpg мінус 1 (356 A 1600 Super Coupé → style10 «16SuperCoupe»).
     expect(cars.find((c) => c.name === "'56 356 A 1600 Super Coupé")?.style).toBe(9);
+    // Палітра фарбування: 19 пар «кузов, S1, S2» і 5 кольорів салону (збігаються з секцією 1 `356_1.clr`).
+    expect(cars[0].palette.length).toBe(19);
+    expect(cars[0].palette[0]).toEqual({ body: { r: 243, g: 255, b: 204 }, s1: { r: 255, g: 0, b: 0 }, s2: { r: 0, g: 0, b: 0 } });
+    expect(cars[0].interior.length).toBe(5);
+    expect(cars[0].interior[0]).toEqual({ r: 98, g: 99, b: 100 });
+    for (const c of players) expect(c.palette.length, c.name).toBeGreaterThan(0);
   });
 
   it('nfs5.trk: 15 трас, файли й картинки на місці', () => {
