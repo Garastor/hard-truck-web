@@ -15,7 +15,7 @@ import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
-import type { DriveWear } from './driveUrl';
+import { clampSkill, type DriveWear } from './driveUrl';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -95,6 +95,11 @@ export interface DriveOptions {
    * `swaybars`, `tires`, `cosmetic`); адреса — `&wear=` JSON (driveUrl.ts). Діє лише з пошкодженнями.
    */
   wear?: DriveWear;
+  /**
+   * Сила суперників події кар'єри (`TrnRace.skill`, 0,5…1,0; адреса `&opponentSkill=`): множить чотири SKILL
+   * особистості, як `0x4ebda0` (діапазони — ні). Без поля — 1.
+   */
+  opponentSkill?: number;
   /** Особистості суперників — `id` записів `nfs5.per` для i-го суперника (у парі з `opponentCars[i]`); без поля — випадково. */
   opponentDrivers?: number[];
   /**
@@ -351,6 +356,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const d = await readKnown(`CarModel/${name}${v}.fsh`);
     return d ? parseFsh(d) : null;
   };
+  /** Стрілки приладів `Needle1`/`Needle2` (суглоби 11, 12): у суперників і трафіку не видно, у гравця — лише з салону. */
+  const showNeedles = (sc: CarScene, on: boolean) => {
+    for (const j of sc.joints) if (j.joint === 11 || j.joint === 12) j.node.visible = on;
+  };
   const carScene = buildCar(carCrp, tpg, carStyle, shared, { paint: paint ? { section: paint } : null, scratches: await loadScratches(opts.car, paint) });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
   const sim = parseSim(simRaw);
@@ -472,6 +481,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       oppAi.push(opp.ai);
       const color = opp.colors.length ? opp.colors[(opp.firstColor + opp.used++) % opp.colors.length] : null;
       const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, { paint: color ? { section: color } : null, scratches: await loadScratches(opp.name, color) });
+      showNeedles(sc, false);
       const g = carGeometry(sc.group);
       for (const n of g.views.driver) n.visible = n.userData.shown !== false;
       const root = new THREE.Group();
@@ -536,6 +546,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const k = trafficViews.length;
         const color = m.colors.length ? m.colors[k % m.colors.length] : null;
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null });
+        showNeedles(sc, false);
         for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
         sc.group.position.set(-cx, -minY, -cz);
         const root = new THREE.Group();
@@ -587,6 +598,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const perChosen = personalities.filter(Boolean);
   // Задані особистості — ділене за ними самими (група може бути будь-яка).
   const perNormUsed = opts.opponentDrivers?.length && perChosen.length ? perChosen.reduce((s, p) => s + p.skill[3], 0) / perChosen.length : perNorm;
+  const oppSkill = clampSkill(opts.opponentSkill) ?? 1;
   if (race) {
     // Решітка: суперники попереду, гравець — останній (ГІПОТЕЗА: порядок старту оригіналу не розібрано).
     const spots = race.grid(route.start ?? 0, opponents.length + 1);
@@ -594,7 +606,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const sp = spots[i];
       o.car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
       const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0],
-        personality: personalities[i] && { skill: personalities[i].skill, range: personalities[i].range, norm: perNormUsed } };
+        // Сила події множить SKILL (не ділене): слабша подія — повільніші суперники.
+        personality: personalities[i] && { skill: personalities[i].skill.map((v) => v * oppSkill), range: personalities[i].range, norm: perNormUsed } };
       race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(path, style));
     });
     const sp = spots[opponents.length];
@@ -1037,6 +1050,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camInit = false;
     }
     for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
+    // Стрілки приладів (суглоби 11, 12) видно лише з салону: інакше — 2 зайві виклики малювання.
+    showNeedles(carScene, camMode === 'cockpit');
     camera.near = camMode === 'cockpit' ? 0.02 : 0.2;
     // Кермо й стрілки салону (суглоби 5, 11, 12). Кермо — від положення керма гри (±127 од.): повний поворот —
     // ±135° (ГІПОТЕЗА; додатний — ліворуч, як і steerUnits).

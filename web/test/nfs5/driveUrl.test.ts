@@ -23,3 +23,14 @@ describe('NFS5: поля їзди в адресі (driveUrl.ts)', () => {
     expect(parseIdList(null)).toBeUndefined();
   });
 });
+
+describe('NFS5: сила суперників події (opponentSkill)', () => {
+  it('0,5…1,0, поза межами — до меж', async () => {
+    const { clampSkill } = await import('@nfs5/driveUrl');
+    expect(clampSkill(0.75)).toBe(0.75);
+    expect(clampSkill(0.2)).toBe(0.5);
+    expect(clampSkill(1.4)).toBe(1);
+    expect(clampSkill(undefined)).toBeUndefined();
+    expect(clampSkill(NaN)).toBeUndefined();
+  });
+});

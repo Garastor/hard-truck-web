@@ -38,6 +38,11 @@ export function parseWear(s: string | null): DriveWear | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+/** Сила суперників події (`TrnRace.skill`): 0,5…1,0; поза межами — до меж, не число — undefined. */
+export function clampSkill(v: number | undefined): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0.5, v)) : undefined;
+}
+
 /** Список номерів через кому (`opponentCars`, `opponentDrivers`); порожній — undefined. */
 export function parseIdList(s: string | null): number[] | undefined {
   if (!s) return undefined;
