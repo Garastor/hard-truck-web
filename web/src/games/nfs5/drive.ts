@@ -1013,12 +1013,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         said.place = place;
         said.since = r.raceTime;
       } else if (r.started && me.finish === null && place !== said.told && r.raceTime - said.since > 3) {
-        commentator.place(place);
+        commentator.place(place, st.length);
         said.told = place;
       }
       if (me.finish !== null && !said.finished) {
         said.finished = true;
-        commentator.finish(place);
+        commentator.finish(place, st.length);
       }
     }
     // Невірний шлях: рух проти маршруту понад 1,5 с (власна умова, ГІПОТЕЗА).
