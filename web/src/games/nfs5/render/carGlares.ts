@@ -12,8 +12,9 @@ import { fshTexture } from './crpScene';
  * Лампи (0…13): 0/1 фари (лівa/права), 2/3 стопи, 4/5 передні поворотники, 6/7 задні, 8 задній хід, 9 «блиск
  * хрому» (колеса, дзеркала, вихлоп — лише в меню; не відтворено), 10/11 задні «стоп + поворотник», 12/13 — завжди 1.
  *
- * ГІПОТЕЗИ: лампа оригінального запису = лампа дзеркальної копії − 1 (оригінал бере її з дескриптора статті);
- * змішування — звичайне альфа (у коді шару не задано); квад не обертається за екранним кутом V (в оригіналі — так).
+ * Мигалка міліції (`GlareSiren1/2` моделей `cop*`, лампи 12/13 — завжди 1): відблиски на даху (матриця `tr` статті),
+ * нормаль крутиться навколо вертикалі 1 оберт/с (суглоб 22, 0x438440), усі чотири — в один бік.
+ * ГІПОТЕЗИ: напрям обертання (у порту z дзеркалено); змішування — звичайне альфа (у коді шару не задано); квад не обертається за екранним кутом V (в оригіналі — так).
  */
 export interface GlareRecord {
   name: string;
@@ -32,6 +33,8 @@ export interface GlareRecord {
   cone: boolean;
   /** Ширина (|V|) — для конуса. */
   width: number;
+  /** Суглоб 22 (`ef`+0x55, `Base`+0x4B; мигалка міліції): нормаль обертається навколо вертикалі, 1 оберт/с (0x438440). */
+  spin: boolean;
 }
 
 const EF_LENGTH = 88;
@@ -55,6 +58,16 @@ export function carGlareRecords(crp: Crp, chrome = false): GlareRecord[] {
     const p = new THREE.Vector3(f(0x08), f(0x0c), f(0x10));
     const u = new THREE.Vector3(f(0x18), f(0x1c), f(0x20));
     const w = new THREE.Vector3(f(0x28), f(0x2c), f(0x30));
+    // Статті з власною матрицею `tr` (мигалка міліції `GlareSiren*` — на даху): запис у системі статті. Матриця —
+    // рядками, перенесення в четвертому рядку (Direct3D): fromArray дає ту саму дію на вектор-стовпець.
+    const tr = a.parts.find((q) => q.tag === 'tr' && q.length === 64);
+    if (tr) {
+      const m = new THREE.Matrix4().fromArray(Array.from({ length: 16 }, (_, i) => v.getFloat32(tr.offset + i * 4, true)));
+      p.applyMatrix4(m);
+      // Дзеркальна копія — від дзеркаленого перенесення (−tx, ty, tz): x → −x нижче дає саме це.
+      u.transformDirection(m).multiplyScalar(new THREE.Vector3(f(0x18), f(0x1c), f(0x20)).length());
+      w.transformDirection(m).multiplyScalar(new THREE.Vector3(f(0x28), f(0x2c), f(0x30)).length());
+    }
     const argb = (k: number) => {
       const c = v.getUint32(o + k, true);
       return new THREE.Color(((c >>> 16) & 0xff) / 255, ((c >>> 8) & 0xff) / 255, (c & 0xff) / 255);
@@ -74,9 +87,12 @@ export function carGlareRecords(crp: Crp, chrome = false): GlareRecord[] {
         kind,
         lamp,
         cone,
+        spin: crp.data[o + 0x55] !== 0,
       });
     };
-    push(p, u, w, Math.max(0, mirrorLamp - 1));
+    // Лампа оригінального запису — з дескриптора статті (`Base`+0x50, 0x43d800), копії — `ef`+0x56.
+    const base = a.parts.find((q) => q.tag === 'Base' && q.length > 0x50);
+    push(p, u, w, base ? crp.data[base.offset + 0x50] : Math.max(0, mirrorLamp - 1));
     if (v.getUint32(o + 0x50, true) & 8) {
       push(new THREE.Vector3(-p.x, p.y, p.z), u.clone().negate(), new THREE.Vector3(-w.x, w.y, w.z), mirrorLamp);
     }
@@ -122,8 +138,12 @@ export interface CarGlares {
   object: THREE.Object3D;
   records: GlareRecord[];
   /** Щокадру після руху машини й камери. */
-  update(camera: THREE.Camera, lamps: ArrayLike<number>): void;
+  update(camera: THREE.Camera, lamps: ArrayLike<number>, time?: number): void;
 }
+
+/** Обертання мигалки: 1 оберт за секунду (тік 128 Гц × 1/128 оберту, 0x438440). */
+const SPIN = 2 * Math.PI;
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 /** Мінімальна сила відблиску (0x43cdd0). */
 const MIN_STRENGTH = 0.1;
@@ -158,14 +178,18 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false): CarGlares
   const n = new THREE.Vector3();
   const look = new THREE.Vector3();
   const q = new THREE.Quaternion();
+  const spinQ = new THREE.Quaternion();
   return {
     object,
     records,
-    update(camera, lamps) {
+    update(camera, lamps, time = performance.now() / 1000) {
       camera.getWorldDirection(look);
       object.getWorldQuaternion(q);
+      spinQ.setFromAxisAngle(Y_AXIS, SPIN * time);
       records.forEach((r, i) => {
-        n.copy(r.normal).applyQuaternion(q);
+        n.copy(r.normal);
+        if (r.spin) n.applyQuaternion(spinQ);
+        n.applyQuaternion(q);
         const f = Math.min(1, -n.dot(look)) * (lamps[r.lamp] ?? 0);
         const on = f > MIN_STRENGTH;
         for (const s of sprites[i]) {
