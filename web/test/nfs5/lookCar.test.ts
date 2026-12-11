@@ -11,7 +11,8 @@ import { parseFsh } from '@nfs5/formats/fsh';
 import { parseTpg } from '@nfs5/formats/tpg';
 import { NFS5_LOOK_FILES } from '@nfs5/files';
 import { imageShown } from '@nfs5/render/crpScene';
-import { STRIPE_ZONES } from '@nfs5/render/carPaint';
+import { bandColors, bandOf, paintPixels, parsePackages } from '@nfs5/render/carPaint';
+import { parseIni } from '@nfs5/formats/ini';
 import { NFS5_DIR } from '../gameDirs';
 
 const DATA = join(NFS5_DIR, 'GameData');
@@ -44,16 +45,36 @@ describe.skipIf(!has)('NFS5: вигляд машин', () => {
     expect(parseClr(read('CarModel/postship.clr'))[0].colors[0]).toMatchObject({ h: 43, s: 255, v: 255 });
   });
 
-  it('альфа текстур кузова 356 — лише рівні зон фарби, 255 і 0 (± згладжування)', () => {
+  it('альфа текстур кузова 356 — смуги оригіналу (0x444130): 204 — 3, 230 — 1, 153 — 7, 179 — 5, 77 — 12, 166 — 6', () => {
+    expect([204, 230, 153, 179, 77, 166, 50, 51].map(bandOf)).toEqual([3, 1, 7, 5, 12, 6, 15, 14]);
+    expect([0, 11, 128, 139, 255].map(bandOf)).toEqual([null, null, null, null, null]);
     const crp = parseCrp(read('CarModel/356_1.crp'));
     const ext = parseFsh(crp.fsh.get(0)!);
     const levels = new Map<number, number>();
     for (const im of ext.images) for (let i = 3; i < im.rgba.length; i += 4) levels.set(im.rgba[i], (levels.get(im.rgba[i]) ?? 0) + 1);
     const total = [...levels.values()].reduce((a, b) => a + b, 0);
-    const known = [0, 255, ...Object.keys(STRIPE_ZONES).map(Number)];
+    const known = [0, 255, 204, 230, 153, 179, 77, 166];
     const near = [...levels].filter(([a]) => known.some((k) => Math.abs(k - a) <= 4)).reduce((s, [, n]) => s + n, 0);
     expect(near / total).toBeGreaterThan(0.99);
     expect(levels.get(204)).toBeGreaterThan(40000);
+  });
+
+  it('packages.ini: пакети смуг (3 — смуга 1 = S1, смуга 7 = S2), без пакета — салон 14/15; піксель = колір × R / 256', () => {
+    const packs = parsePackages(parseIni(read('CarModel/packages.ini')));
+    expect(packs.length).toBe(8);
+    expect([...packs[0]]).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0]);
+    expect([packs[2][1], packs[2][7], packs[2][3]]).toEqual([1, 2, 0]);
+    expect([packs[7][1], packs[7][6], packs[7][7], packs[7][12]]).toEqual([1, 1, 1, 2]);
+    const red = { r: 255, g: 0, b: 0 };
+    const kit = { packages: packs, license: null, raceDecal: null };
+    const colors = [{ r: 200, g: 100, b: 50 }, red, { r: 0, g: 0, b: 0 }, { r: 98, g: 99, b: 100 }];
+    const bands = bandColors({ colors, package: 2, kit });
+    expect([...bands.subarray(3, 6)]).toEqual([255, 0, 0]); // смуга 1 — S1
+    expect([...bands.subarray(9, 12)]).toEqual([200, 100, 50]); // смуга 3 — кузов
+    expect([...bands.subarray(42, 45)]).toEqual([98, 99, 100]); // смуга 14 — салон
+    const px = new Uint8ClampedArray([128, 90, 90, 204, 128, 90, 90, 255, 128, 90, 90, 230]);
+    paintPixels(px, bands);
+    expect([...px]).toEqual([100, 50, 25, 255, 128, 90, 90, 255, 127, 0, 0, 255]);
   });
 
   it('.tpg 356: дах купе (top) і кабріолета (top1) — за стилем; диски — варіант слота 13; номер — лише в перегонах', () => {

@@ -77,6 +77,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
   // Дальність огляду за зрізами (formats/viewKey.ts).
   ...VIEW_KEY_FILES,
+  // Фарба (render/carPaint.ts): пакети смуг, шрифти номерного знака й гоночного номера.
+  'CarModel/packages.ini', 'CarModel/license.ffn', 'CarModel/RaceDecal.ffn',
   // 3D-кімнати меню й картинки щита зали трас (render/feRoom.ts).
   ...FE_ROOM_FILES,
 ];
