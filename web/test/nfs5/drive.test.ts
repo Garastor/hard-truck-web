@@ -8,11 +8,15 @@ import { join } from 'node:path';
 import { parseCrp } from '@nfs5/formats/crp';
 import { parseEdges, parseScn, parseSlices, parseStart } from '@nfs5/formats/trackData';
 import { parseSim, SIM_SIZE } from '@nfs5/formats/sim';
-import { parseCarList } from '@nfs5/formats/carList';
-import { CAR_SPECS } from '@nfs5/physics/carSpecs';
+import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
+import { NFS5_SIMS, pickCar, simPath } from '@nfs5/physics/carSpecs';
 import { NFS5_DRIVE_FILES, NFS5_TRACKS } from '@nfs5/files';
 import { Ground, Walls } from '@nfs5/physics/ground';
 import { Car, STEP } from '@nfs5/physics/car';
+import { Race } from '@nfs5/race/race';
+import { routePath, withRunUp } from '@nfs5/race/route';
+import { parseAis } from '@nfs5/formats/ais';
+import { NFS5_AIS, aisPath } from '@nfs5/physics/carSpecs';
 import { carSpec, type CarGeometry } from '@nfs5/physics/params';
 import type { Ground as GroundT } from '@nfs5/physics/ground';
 import { Path, SliceDriver } from '@nfs5/race/driver';
@@ -124,23 +128,26 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     expect(s.redline).toBe(5500);
   });
 
-  it('nfs5.car: таблиця моделей → фізика й звук збігається з файлом', () => {
+  it('nfs5.car → .sim: у кожної машини гравця є свій файл фізики, список .sim — як у теці', () => {
+    const sims = readdirSync(join(GAME, 'Simulation/CarData')).filter((f) => /\.sim$/i.test(f)).map((f) => f.slice(0, -4));
+    expect([...NFS5_SIMS].sort()).toEqual(sims.sort());
     const car = join(NFS5_DIR, 'FEData/Data/nfs5.car');
     if (!existsSync(car)) return;
-    const list = parseCarList(new Uint8Array(readFileSync(car)));
-    expect(list.length).toBe(109);
-    expect(list[1]).toMatchObject({ model: '356_1', sim: '356coupe11', sound: 'sd1b' });
-    for (const [model, [sim, sound]] of Object.entries(CAR_SPECS)) {
-      const recs = list.filter((r) => r.model.toLowerCase() === model);
-      expect(recs.length, model).toBeGreaterThan(0);
-      expect(recs.some((r) => r.sim === sim && r.sound === sound), model).toBe(true);
-      expect(existsSync(join(GAME, `Simulation/CarData/${sim}.sim`)), sim).toBe(true);
+    const db = parseCarDb(new Uint8Array(readFileSync(car)));
+    // Файлу немає — гра бере `default.sim` (так у даних оригіналу).
+    const missing: string[] = [];
+    for (const c of playerCars(db)) {
+      if (simPath(c.sim) === 'Simulation/CarData/default.sim') missing.push(c.sim);
+      expect(pickCar(db, c.crp, c.style, c.id)).toBe(c);
     }
+    expect(missing.length, missing.join(' ')).toBeLessThan(4);
+    expect(pickCar(db, '356_1', 0)?.sim).toBe('356coupe11');
+    expect(pickCar(db, '959', 99)?.crp.toLowerCase()).toBe('959');
   });
 
   it('список файлів їзди: усе є в грі', () => {
     for (const f of NFS5_DRIVE_FILES) {
-      const p = f.startsWith('CarData/') ? `Simulation/${f}` : f;
+      const p = /^(AI)?CarData\//.test(f) ? `Simulation/${f}` : f;
       expect(existsSync(join(GAME, p)), f).toBe(true);
     }
   });
@@ -248,6 +255,47 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     // Кермо вліво — курс росте (уліво), машина пройшла понад пів кола.
     expect(yaws).toBeGreaterThan(Math.PI);
   });
+
+  it('.ais: усі файли — 304 Б, швидкості AI спадають за кривиною', () => {
+    const files = readdirSync(join(GAME, 'Simulation/AICarData')).filter((f) => /\.ais$/i.test(f)).map((f) => f.slice(0, -4));
+    expect([...NFS5_AIS].sort()).toEqual(files.sort());
+    for (const f of files) {
+      const a = parseAis(read(`Simulation/AICarData/${f}.ais`));
+      expect(a.speed[0], f).toBeGreaterThan(40);
+      expect(a.speed[0], f).toBeGreaterThanOrEqual(a.speed[20]);
+    }
+    expect(aisPath('930', '930Tcoupe33')).toBe('Simulation/AICarData/930t.ais');
+    expect(aisPath('356_1', '356coupe11')).toBe('Simulation/AICarData/356.ais');
+    expect(aisPath('356a', '356Acoupe13')).toBe('Simulation/AICarData/356A.ais');
+    expect(aisPath('gt1', 'GT1race')).toBe('Simulation/AICarData/Gt1.ais');
+  });
+
+  it('гонка: коло Monaco 1 з трьома суперниками — усі фінішують, місця за часом', () => {
+    const crp = parseCrp(read('Track/monaco1.crp'));
+    const ground = new Ground(crp);
+    const walls = new Walls(parseEdges(read('Track/monaco1.edg')));
+    const { slices, branches } = parseSlices(crp);
+    const route = withRunUp(buildRoute(slices, branches, slices[0].pos, slices[0].forward, null), slices, branches);
+    const path = routePath(slices, route.slices, route.loop);
+    const race = new Race(path, { laps: 1, start: route.start });
+    const sim = parseSim(read('Simulation/CarData/996coupe34.sim'));
+    const ai = parseAis(read('Simulation/AICarData/996.ais'));
+    const spots = race.grid(0, 4);
+    for (let i = 0; i < 4; i++) {
+      const c = new Car(carSpec(sim, GEO_996, false));
+      c.random = () => 0.5;
+      c.human = false;
+      c.place(ground, spots[i].x, spots[i].y, spots[i].z, spots[i].dx, spots[i].dz);
+      race.add(c, `${i}`, i === 3, new SliceDriver(path, { lane: i % 2 ? 0.35 : -0.35, latAcc: 9, pace: 1, vmax: ai.speed[0] }));
+    }
+    for (let i = 0; i < 260 / STEP && !race.done; i++) race.step(ground, walls, true);
+    expect(race.done).toBe(true);
+    const st = race.standings();
+    for (let i = 1; i < st.length; i++) expect(st[i].finish!).toBeGreaterThanOrEqual(st[i - 1].finish!);
+    // Коло Монако 1 — ≈3,75 км: 1,5–4 хв.
+    expect(st[0].finish!).toBeGreaterThan(90);
+    expect(st[3].finish!).toBeLessThan(240);
+  }, 60_000);
 });
 
 /** Колеса як у моделі 996 (≈): база 2,35 м, колія 1,46 м, радіус 0,32 м. */

@@ -83,6 +83,8 @@ export interface DriverStyle {
   latAcc: number;
   /** Множник найбільшої швидкості (0…1). */
   pace: number;
+  /** Найбільша швидкість на прямій, м/с (суперники — перше число таблиці `.ais`); типово 90. */
+  vmax?: number;
 }
 
 export class SliceDriver {
@@ -114,7 +116,7 @@ export class SliceDriver {
     const ang = Math.atan2(fx * dz - fz * dx, fx * dx + fz * dz);
     out.steer = Math.max(-1, Math.min(1, (ang * 1.8) / car.steerMax));
     // Швидкість: найменша з дозволених на відрізку попереду (кривина з напрямків).
-    let vmax = 90 * this.style.pace;
+    let vmax = (this.style.vmax ?? 90) * this.style.pace;
     const span = Math.round((20 + v * 3) / step);
     for (let k = 1; k <= span; k += 2) {
       const a = path.pts[path.ahead(this.at, k)];

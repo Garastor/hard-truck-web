@@ -111,6 +111,9 @@ export class Car {
   steerUnits = 0;
   steerAngle = 0;
   automatic = true;
+  /** ABS (`cfg+0x24`) і антибукс (`cfg+0x20`) — з налаштувань заїзду. */
+  abs = true;
+  traction = true;
   /** Сила удару в стіну за останній крок (для звуку), м/с. */
   impact = 0;
   airTime = 0;
@@ -469,8 +472,11 @@ export class Car {
       r *= mu;
       const driven = isFront ? p.frontDrive > 0 : p.frontDrive < 1;
       let locked = c.handbrake && !isFront && v > 0.5;
-      // ABS (ГІПОТЕЗА: увімкнено — на клавіатурі й телефоні повне гальмо інакше завжди юзом): запит до межі.
-      if (Math.abs(r) > L) r = Math.sign(r) * L;
+      // Гальмо понад межу: без ABS при педалі > 235/255 на ходу — юз; з ABS — запит до межі.
+      if (Math.abs(r) > L) {
+        if (!this.abs && r * qw < 0 && brake > 235 / 255 && v >= 5) locked = true;
+        r = Math.sign(r) * L;
+      }
       // Кут ковзання α = atan2(p, −0,5·q) в 1/256 оберту.
       const alpha = Math.atan2(2 * Math.abs(pw), Math.abs(qw)) / UNIT;
       let Fy: number;
@@ -493,7 +499,8 @@ export class Car {
         const a = Math.abs(0.9 * Fx), b = Math.abs(Fy);
         const m = Math.max(a, b) + 0.25 * Math.min(a, b);
         if (m > L) {
-          const f = (L - Math.min((m - L) / k, L / k)) / m;
+          // Антибукс при малому ковзанні — просто обрізка до межі, без штрафу.
+          const f = this.traction && Math.abs(slip) < 0.15 ? L / m : (L - Math.min((m - L) / k, L / k)) / m;
           Fx *= f;
           if (this.gear >= 1) Fy *= f;
           w.slip = Math.min(1, (3 * w.slip + (m - L) * (isFront ? 0.5 : 1 / 12)) / 4);
