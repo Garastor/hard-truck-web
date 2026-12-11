@@ -410,14 +410,15 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
   const light = createCarLight();
-  const materialFor = (mi: number) => {
-    let m = materials.get(mi);
+  const materialFor = (mi: number, shade = false) => {
+    let m = materials.get(shade ? -1 - mi : mi);
     if (!m) {
       const def = crp.materials[mi];
       const tex = def ? pages[def.page] ?? null : null;
       // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
-      // напівпрозоре змішування.
-      const glass = def?.name === 'CarWindow';
+      // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
+      // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
+      const glass = def?.name === 'CarWindow' || shade;
       const basic = new THREE.MeshBasicMaterial({
         map: tex,
         color: tex ? 0xffffff : 0x888888,
@@ -429,7 +430,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv');
       m = basic;
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
-      materials.set(mi, m);
+      if (shade) m.name += ' shadow';
+      materials.set(shade ? -1 - mi : mi, m);
     }
     return m;
   };
@@ -450,7 +452,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     const node = new THREE.Group();
     node.name = a.name;
     for (const [mi, list] of byMat) {
-      const mesh = new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi));
+      const mesh = new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name)));
       node.add(mesh);
       triangles += list.reduce((s, m) => s + m.positions.length / 9, 0);
     }
