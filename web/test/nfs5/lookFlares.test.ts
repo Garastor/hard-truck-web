@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as THREE from 'three';
-import { articleTransform, parseCrp } from '@nfs5/formats/crp';
+import { articleMeshes, articleTransform, parseCrp } from '@nfs5/formats/crp';
 import { FLARE_RECORD, parseFlareDat } from '@nfs5/formats/flareDat';
-import { isTemplate } from '@nfs5/render/crpScene';
+import { isTemplate, uvInUnit } from '@nfs5/render/crpScene';
 import { occluded, trackFlarePoints, trackOccluders } from '@nfs5/render/trackFlares';
 import { NFS5_DIR } from '../gameDirs';
 
@@ -60,5 +60,15 @@ describe.skipIf(!existsSync(DAT))('NFS5 ліхтарі траси (flare.dat, ef
     expect(occluded(occ.subarray(0, 4), mx - nx, mz - nz, mx + nx, mz + nz)).toBe(true);
     const ox = bx + (bx - ax), oz = bz + (bz - az);
     expect(occluded(occ.subarray(0, 4), ox - nx, oz - nz, ox + nx, oz + nz)).toBe(false);
+  });
+
+  it.skipIf(!existsSync(AUTOBAHN))('Autobahn: ялинки (`fhpt`) без повтору UV — обрізання на краю, без «хрестиків» над верхівками', () => {
+    const crp = parseCrp(new Uint8Array(readFileSync(AUTOBAHN)));
+    const meshes = crp.articles.flatMap((a) => articleMeshes(crp, a, 0)).filter((m) => crp.materials[m.material]?.texture === 'fhpt');
+    expect(meshes.length).toBeGreaterThan(50);
+    expect(uvInUnit(meshes)).toBe(true);
+    // Дорога повторює текстуру — їй лишається повтор.
+    const road = crp.articles.flatMap((a) => articleMeshes(crp, a, 0)).filter((m) => m.uvs.some((v) => v > 1.5));
+    expect(uvInUnit(road)).toBe(false);
   });
 });

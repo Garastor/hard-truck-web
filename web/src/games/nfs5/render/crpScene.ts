@@ -59,7 +59,18 @@ export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: bo
   const opaque = name === 'Opaque' || !alpha;
   const blend = !opaque && (name === 'FakeSort' || alpha!.blend);
   const cut = !opaque && !blend && alpha!.cut;
-  return { fullAmbient, uvAnim, blend, cut };
+  return { fullAmbient, uvAnim, blend, cut, opaque };
+}
+
+/**
+ * Чи всі UV сіток у межах [0, 1] (з допуском) — текстура не повторюється, і її краї не треба зшивати повтором.
+ * Таким матеріалам — обрізання на краю (ClampToEdge): з повтором mip-рівні й білінійна вибірка змішують верхній
+ * прозорий ряд з нижнім непрозорим, і над верхівками хрестових дерев (`fhpt`, FakeSort) виникали темні «хрестики» —
+ * верхні краї двох площин (скарга 2026-12-11). В оригіналі mip немає (нотатки §6т), тож слід там не ширший за піксель.
+ */
+export function uvInUnit(meshes: CrpMesh[]): boolean {
+  for (const m of meshes) for (const v of m.uvs) if (v < -0.01 || v > 1.01) return false;
+  return true;
 }
 
 /** Швидкість руху текстури матеріалів UVAnimate, повторів за секунду (гіпотеза: параметр шукати в `RM` CRP). */
@@ -309,7 +320,7 @@ function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
  * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
  */
 function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group): void {
-  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
+  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; clamp: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
   const buckets = new Map<string, Bucket>();
   const alpha = new Map<string, { cut: boolean; blend: boolean }>();
   for (const [mi, meshes] of byMaterial) {
@@ -321,9 +332,10 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     const mode = trackMaterialMode(mat.name, a);
     if (mode.uvAnim) continue;
     const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
-    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''} ${im.width}x${im.height}`;
+    const clamp = mode.opaque ? false : uvInUnit(meshes);
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clamp ? 'k' : ''} ${im.width}x${im.height}`;
     let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { key, mode, colors, w: im.width, h: im.height, images: [], meshes: [] }));
+    if (!b) buckets.set(key, (b = { key, mode, colors, clamp, w: im.width, h: im.height, images: [], meshes: [] }));
     let layer = b.images.indexOf(im);
     if (layer < 0) layer = b.images.push(im) - 1;
     for (const m of meshes) b.meshes.push({ m, layer });
@@ -337,7 +349,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     b.images.forEach((im, i) => data.set(im.rgba, i * b.w * b.h * 4));
     const tex = new THREE.DataArrayTexture(data, b.w, b.h, b.images.length);
     tex.format = THREE.RGBAFormat;
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.wrapS = tex.wrapT = b.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.generateMipmaps = true;
@@ -463,6 +475,16 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     if (map && mode.uvAnim) {
       map = map.clone();
       scrolling.push(map);
+    } else if (map && !mode.opaque && uvInUnit(meshes)) {
+      const key = `${mat!.texture}|clamp`;
+      let c = textures.get(key);
+      if (!c) {
+        c = { tex: map.clone(), alpha: t!.alpha };
+        c.tex.wrapS = c.tex.wrapT = THREE.ClampToEdgeWrapping;
+        c.tex.needsUpdate = true;
+        textures.set(key, c);
+      }
+      map = c.tex;
     }
     const material = new THREE.MeshBasicMaterial({
       map,
