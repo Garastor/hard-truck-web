@@ -34,7 +34,10 @@ import {
   ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
-import { carParts, driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
+import { installedParts, install, partLabel, shopParts, slotOf } from './upgrades';
+import { inflatedPrice } from './repair';
+import type { PartRecord } from '../formats/prt';
+import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
 import { parseFac, type FacMission } from '../formats/fac';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
@@ -377,8 +380,18 @@ export async function runFrontEnd(
   const stock = stockParts(events);
   const ownedParts = () => {
     const c = ownedRec();
-    return c ? carParts(c, assets.parts, stock) : [];
+    return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
   };
+  // Покращення (parts.lay, fe/upgrades.ts): вибрана деталь крамниці, кошик і вибраний рядок кошика.
+  let partSel = -1;
+  let cart: PartRecord[] = [];
+  let cartSel = -1;
+  const partShop = () => {
+    const c = ownedRec();
+    return c ? shopParts(c, assets.parts, repairYear()) : [];
+  };
+  const partPrice = (p: PartRecord) => inflatedPrice(p, repairYear());
+  const cartTotal = () => cart.reduce((t, p) => t + partPrice(p), 0);
   const repairYear = () => (cs ? careerYear(cs, events, assets.cars) : 1950);
   /** `OwnedCars.Car(<ГРУПА>DAMAGE[COST])`: стан 0…100 чи ціна ремонту. */
   const damageWatch = (acc: string): { cond: number; cost: number } | null => {
@@ -747,6 +760,7 @@ export async function runFrontEnd(
   const watch = (acc: string): string => {
     const fd = /^Factory\.Data\((\w+)\)$/.exec(acc);
     if (fd) return factoryWatch(fd[1]);
+    if (acc === 'Parts.ShoppingList(TOTAL)') return money(cartTotal());
     if (acc === 'Account.Cash') return cs && careerScreen() ? money(cs.cash) : ''; // рік — у вкладці ери (як в оригіналі)
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
@@ -849,11 +863,11 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display';
-  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair'];
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts';
+  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -869,8 +883,9 @@ export async function runFrontEnd(
   const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
   const soon = () => say(OWN.soon, 1400);
 
-  const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER']);
-  const SOON_DEST = new Set(['loadreplay', 'protocol', 'usedcars', 'advancedrepair', 'carsetup', 'parts',
+  // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
+  const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK']);
+  const SOON_DEST = new Set(['loadreplay', 'protocol', 'usedcars', 'advancedrepair', 'carsetup', 'partsdesc.lay',
     'paintshop', 'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -1265,6 +1280,44 @@ export async function runFrontEnd(
       quickfix.clear();
       return void show('repair');
     }
+    if (dest === 'parts') {
+      if (!ownedCar()) return void say(OWN.careerEmptyGarage);
+      partSel = -1;
+      cart = [];
+      cartSel = -1;
+      return void show('parts');
+    }
+    if (cb === 'BUYPARTCALLBACK') {
+      const p = partShop()[partSel];
+      if (!p) return void say(OWN.partsPick);
+      if (ownedParts().some((q) => q.id === p.id)) return void say(OWN.partsInstalled);
+      // У кошику одна деталь на слот: нова заміняє попередню того ж слоту.
+      cart = [...cart.filter((q) => slotOf(q) !== slotOf(p)), p];
+      cartSel = cart.length - 1;
+      return;
+    }
+    if (cb === 'REMOVEITEMCALLBACK') {
+      if (cartSel >= 0) cart.splice(cartSel, 1);
+      cartSel = Math.min(cartSel, cart.length - 1);
+      return;
+    }
+    if (cb === 'CLEARLISTCALLBACK') {
+      cart = [];
+      cartSel = -1;
+      return;
+    }
+    if (cb === 'PURCHASECALLBACK' && cs) {
+      const o = ownedCar();
+      if (!o || !cart.length) return;
+      const total = cartTotal();
+      if (cs.cash < total) return void say(OWN.careerNoCash, 2400);
+      cs.cash -= total;
+      o.parts = install(ownedParts(), cart);
+      cart = [];
+      cartSel = -1;
+      saveCareer(cs);
+      return void say(`${OWN.partsBought}: ${money(total)}`);
+    }
     if (cb === 'QUICKFIX' && cs) {
       const o = ownedCar();
       if (!o || !quickfix.size) return;
@@ -1651,6 +1704,50 @@ export async function runFrontEnd(
   };
 
   /** Віджети, яких ScreenPainter не знає: портрети, ліцензія, карта завдання, список гравців, поле імені. */
+  /**
+   * Списки екрана покращень: крамниця (`Parts.AllParts`) і кошик (`Parts.ShoppingList`). Рядок — назва деталі,
+   * якість (%), ціна праворуч; темним по світлій панелі, як список гравців; встановлені — сірим. Вікно рядків іде за вибраним (дотик до крайнього — прокрутка).
+   */
+  const listTop = new Map<string, number>();
+  const drawPartList = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], shop: boolean) => {
+    const rows = shop ? partShop() : cart;
+    const sel = shop ? partSel : cartSel;
+    const bw = layNum(it, 'width', 438);
+    const row = 13;
+    const vis = Math.max(1, Math.floor(layNum(it, 'selectionboxmaxheight', 100) / row));
+    const key = shop ? 'shop' : 'cart';
+    let top = listTop.get(key) ?? 0;
+    if (sel >= 0 && (sel < top + 1 || sel > top + vis - 2)) top = sel - Math.floor(vis / 2);
+    top = Math.max(0, Math.min(top, rows.length - vis));
+    listTop.set(key, top);
+    const own = new Set(ownedParts().map((p) => p.id));
+    rows.slice(top, top + vis).forEach((p, k) => {
+      const i = top + k;
+      const ry = y + 1 + k * row;
+      const on = i === sel;
+      if (on) {
+        g.fillStyle = 'rgba(255,187,0,0.45)';
+        g.fillRect(x, ry - 1, bw, row);
+      }
+      const installed = own.has(p.id);
+      const inCart = shop && cart.some((q) => q.id === p.id);
+      const color = installed ? '#7a7a7a' : on ? '#a00000' : '#101010';
+      const tag = installed ? `  (${OWN.partsInstalled})` : inCart ? `  (${OWN.partsInCart})` : '';
+      smallFont.draw(g, `${partLabel(p)}${tag}`, x + 6, ry + 1, color);
+      const q = `${p.quality}%`;
+      smallFont.draw(g, q, Math.round(x + bw * 0.72 - smallFont.measure(q)), ry + 1, color);
+      const pr = money(partPrice(p));
+      smallFont.draw(g, pr, Math.round(x + bw - 8 - smallFont.measure(pr)), ry + 1, color);
+      hits.push({
+        x, y: ry - 1, w: bw, h: row, item: it, help: '',
+        run: () => {
+          if (shop) partSel = i;
+          else cartSel = i;
+        },
+      });
+    });
+  };
+
   const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[]) => {
     const [w, h] = layPair(it, 'size') ?? [0, 0];
     const prof = profile();
@@ -1691,7 +1788,12 @@ export async function runFrontEnd(
       case 'NFS5.MINIPLAYERPICTURE':
         break; // портрет уже у міні-ліцензії
       case 'NFS5.ListBox': {
-        if (it.props.get('accessor') !== 'UserList.UserList') break;
+        const acc = it.props.get('accessor') ?? '';
+        if (acc === 'Parts.AllParts' || acc === 'Parts.ShoppingList') {
+          drawPartList(g, it, x, y, hits, acc === 'Parts.AllParts');
+          break;
+        }
+        if (acc !== 'UserList.UserList') break;
         const pl = loadPlayers();
         const bw = layNum(it, 'width', 152);
         const row = 14;

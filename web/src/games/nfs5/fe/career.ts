@@ -19,7 +19,8 @@ import { currentProfile, updateProfile } from './profiles';
 import type { CarRecord } from '../formats/carDb';
 import type { TrnEvent, TrnRace } from '../formats/trn';
 import type { PartRecord } from '../formats/prt';
-import { addRaceWear, carParts, stockParts, valueFactor, type Wear } from './repair';
+import { addRaceWear, stockParts, valueFactor, type Wear } from './repair';
+import { installedParts } from './upgrades';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -41,6 +42,8 @@ export interface OwnedCar {
   paid: number;
   /** Пошкодження груп вузлів 0…100 (fe/repair.ts); немає — машина ціла. */
   wear?: Wear;
+  /** Встановлені деталі (номери `nfs5.prt`, fe/upgrades.ts); немає — заводський набір. */
+  parts?: number[];
 }
 
 /** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, очки 8 учасників (0 — гравець). */
@@ -267,7 +270,7 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   const own = s.garage[a.car];
   const rec = own && cars.find((c) => c.id === own.carId);
   if (own && rec && parts && (r.damageZones || r.damageNodes)) {
-    own.wear = addRaceWear(own.wear, carParts(rec, parts, stockParts(all)), r.damageZones, r.damageNodes);
+    own.wear = addRaceWear(own.wear, installedParts(rec, own.parts, parts, stockParts(all)), r.damageZones, r.damageNodes);
   }
   const n = a.points.length;
   if (!r.finished) {

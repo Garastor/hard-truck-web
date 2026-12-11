@@ -42,6 +42,9 @@ const FAMILY_MODEL: Record<string, string> = {
   '996': '911 (996)', '996T': '911 (996)', boxster: 'Boxster',
 };
 
+/** Модель деталей `nfs5.prt` для машини (сімейство `nfs5.car` → назва моделі). */
+export const modelOf = (car: CarRecord) => FAMILY_MODEL[car.family] ?? car.family;
+
 /** Заводські набори деталей машин із суперників подій `nfs5.trn`: номер машини → номери деталей. */
 export function stockParts(events: TrnEvent[]): Map<number, number[]> {
   const m = new Map<number, number[]>();
@@ -60,7 +63,7 @@ export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number
     const own = ids.map((i) => byId.get(i)).filter((p): p is PartRecord => !!p);
     if (own.length) return own;
   }
-  const model = FAMILY_MODEL[car.family] ?? car.family;
+  const model = modelOf(car);
   let own = parts.filter((p) => p.model === model);
   // Немає деталей своєї моделі (GT2, GT3, 928, 959) — деталі будь-якої моделі свого року.
   if (!own.length) own = parts;

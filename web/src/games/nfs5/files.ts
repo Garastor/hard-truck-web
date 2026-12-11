@@ -153,13 +153,13 @@ export const NFS5_MENU_FILES: string[] = [
     'Univers24b.ffn', 'Univers45b.FFN', 'Univers7b.ffn', 'Univers8b.ffn', 'UniversC11b.ffn', 'UniversC11m.ffn',
     'UniversC12b.ffn', 'curve4backgrd.fsh', 'optwht2.fsh', 'Extras.fsh', 'Chwhtblkbg.fsh', 'logoAn.fsh',
     'timeline.fsh', 'weeicons.fsh', 'ALLdrivr.fsh', 'FactoryPeople.fsh', 'License.fsh', 'License2.fsh', 'License3.fsh',
-    'License4.fsh', 'LicenseShadow.fsh', 'leader.fsh', 'FDmaps.fsh', 'PopUp.fsh'].map((f) => `FEData/Art/${f}`),
+    'License4.fsh', 'LicenseShadow.fsh', 'leader.fsh', 'FDmaps.fsh', 'PopUp.fsh', 'careertabs.fsh'].map((f) => `FEData/Art/${f}`),
   ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
     'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare', 'trackrecords',
     'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',
     'factorydriver', 'missionbrief', 'missionmap', 'teamprofile', 'factwelcome', 'factfirst', 'firstlicense',
     'levelvictory', 'levelbadge', 'FactoryVictory', 'factdone', 'selectname', 'createplayer', 'knockout',
-    'quickknockout', 'credits', 'repair',
+    'quickknockout', 'credits', 'repair', 'parts',
   ].map((f) => `FEData/Layouts/${f}.lay`),
   // Карти завдань Factory Driver (назви — як `nfs5.fac`, великими: `1M01`).
   ...['0M01', ...[1, 2, 3].flatMap((l) => Array.from({ length: l === 2 ? 10 : 12 }, (_, i) => `${l}M${String(i + 1).padStart(2, '0')}`))]
