@@ -51,6 +51,8 @@ export class FeView {
     style: 'position:fixed;inset:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) ' +
       'env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)',
   });
+  /** 3D під меню на весь екран (кімната меню): поля поза сценою 4:3 — прозорі, а не чорні. */
+  fullBleed: () => boolean = () => false;
   /** Після малювання кадру (3D-машина). */
   onFrame: ((time: number) => void) | null = null;
   /** Escape / системне «назад». */
@@ -194,8 +196,9 @@ export class FeView {
     g.fillStyle = '#000';
     g.fillRect(0, 0, this.canvas.width, this.canvas.height);
     const { x, y, s } = this.rect;
-    // Підкладка 3D (машина) прозора в кадрі: чорне поле лише поза сценою.
-    g.clearRect(Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
+    // Підкладка 3D (машина) прозора в кадрі: чорне поле лише поза сценою (кімната меню — на весь екран).
+    if (this.fullBleed()) g.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    else g.clearRect(Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
     g.imageSmoothingEnabled = s * dpr < 1.5 || Math.abs(s * dpr - Math.round(s * dpr)) > 0.01;
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.frame, Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
