@@ -61,6 +61,9 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...(o.opponentCars?.length ? { opponentCars: o.opponentCars.join(',') } : {}),
         // Особистості суперників (`id` записів nfs5.per) — через кому, у парі з opponentCars.
         ...(o.opponentDrivers?.length ? { opponentDrivers: o.opponentDrivers.join(',') } : {}),
+        // Нокаут: ті самі кольори суперників і місце гравця на старті (drive.ts читає з адреси)
+        ...(o.opponentColors?.length ? { opponentColors: o.opponentColors.join(',') } : {}),
+        ...(o.grid !== undefined ? { grid: String(o.grid) } : {}),
         // Деталі nfs5.prt гравця — через кому; суперників — набори через «|» (порожній набір — чистий .sim).
         ...(o.parts?.length ? { parts: o.parts.join(',') } : {}),
         ...(o.opponentParts?.length ? { opponentParts: o.opponentParts.map((p) => p.join(',')).join('|') } : {}),
