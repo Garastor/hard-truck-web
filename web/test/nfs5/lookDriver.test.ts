@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { articleMeshes, parseCrp, type CrpMesh } from '@nfs5/formats/crp';
+import { articleMeshes, articleTransform, parseCrp, type CrpMesh } from '@nfs5/formats/crp';
 import { buildCarDriver, driverTypes } from '@nfs5/render/carDriver';
 import { NFS5_DIR } from '../gameDirs';
 
@@ -70,5 +70,20 @@ describe('NFS5: водій', () => {
     rig.shift(0.5);
     rig.update({ steer: 0 }, 0.5, 'cockpit');
     expect(rig.channels().right).toBe(15);
+  });
+
+  it.skipIf(!has)('кермо салону — на кут, на який кисті повертаються по ободу (≈ 58°), не 135°', () => {
+    for (const [car, deg] of [['993', 57.8], ['356a', 59]] as const) {
+      const crp = parseCrp(new Uint8Array(readFileSync(join(CARS, `${car}.crp`))));
+      const types = driverTypes(8);
+      const list = crp.articles.filter((a) => !a.base || ![9, 43, 56].includes(a.base.geometry) || a.base.type === types.get(a.base.geometry));
+      const rig = buildCarDriver(crp, list, merge, () => new THREE.MeshBasicMaterial());
+      const steer = crp.articles.find((a) => a.name.trim() === 'Steer')!;
+      const tr = articleTransform(crp, steer, 0) ?? articleTransform(crp, steer, 1)!;
+      const m = new THREE.Matrix4().fromArray(tr);
+      const turn = rig.wheelTurn(new THREE.Vector3().setFromMatrixPosition(m), new THREE.Vector3(0, 0, 1).transformDirection(m))!;
+      // Без дзеркалення z знак протилежний; величина — та сама.
+      expect(Math.abs((turn * 180) / Math.PI)).toBeCloseTo(deg, 0);
+    }
   });
 });

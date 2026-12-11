@@ -843,7 +843,15 @@ export interface CarScene {
    * (у `driver`), кисті — окремий вузол, видно лише з кабіни. null — у кімнаті меню.
    */
   driverRig: CarDriver | null;
+  /**
+   * Кут керма салону при повному повороті (кермо гри ±1), радіани — з кадрів кистей водія (`CarDriver.wheelTurn`):
+   * кермо повертається разом із кистями, які тримають обід. null — кистей чи керма немає (тоді `STEER_TURN`).
+   */
+  steerTurn: number | null;
 }
+
+/** Кут керма салону при повному повороті без кистей водія (ГІПОТЕЗА; з кистями — `CarScene.steerTurn`). */
+export const STEER_TURN = 2.36;
 
 export interface CarJoint {
   /** Номер суглоба з `Base` (+0x4B): 5 — кермо, 11/12 — стрілки. */
@@ -860,10 +868,14 @@ const DRIVER = /^(DriverBody|LODDriver|LeftArm|RightArm|Legs|LeftHand|RightHand)
 const FLIP_Z = new THREE.Matrix4().makeScale(1, 1, -1);
 const jointRot = new THREE.Matrix4();
 
-/** Повернути суглоби салону: кермо й стрілки (за номером суглоба), кути — радіани. */
-export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Partial<Record<11 | 12, number>> }): void {
+/**
+ * Повернути суглоби салону: кермо й стрілки (за номером суглоба), кути — радіани. `steerInput` (−1…1, як
+ * `steerUnits / 127`) — кермо разом із кистями водія (`car.steerTurn`); `steer` — кут напряму.
+ */
+export function setCockpit(car: CarScene, angles: { steer?: number; steerInput?: number; needles?: Partial<Record<11 | 12, number>> }): void {
+  const steer = angles.steerInput !== undefined ? angles.steerInput * (car.steerTurn ?? STEER_TURN) : angles.steer;
   for (const j of car.joints) {
-    const a = j.joint === 5 ? angles.steer : angles.needles?.[j.joint as 11 | 12];
+    const a = j.joint === 5 ? steer : angles.needles?.[j.joint as 11 | 12];
     if (a === undefined) continue;
     // Поворот навколо локальної осі z гри; дзеркалення z порту міняє знак кута.
     j.node.matrix.multiplyMatrices(j.base, jointRot.makeRotationZ(-a));
@@ -1427,5 +1439,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     const update = rig.update;
     rig.update = (pose, dt, view) => update(pose, dt, view === 'outside' && !driverLod() ? 'none' : view);
   }
-  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig };
+  const wheel = joints.find((j) => j.joint === 5);
+  const steerTurn = rig && wheel ? rig.wheelTurn(new THREE.Vector3().setFromMatrixPosition(wheel.base), new THREE.Vector3(0, 0, 1).transformDirection(wheel.base)) : null;
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig, steerTurn };
 }

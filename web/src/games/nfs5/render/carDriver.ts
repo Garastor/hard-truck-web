@@ -37,6 +37,12 @@ export interface CarDriver {
   update(pose: DriverPose, dt: number, view: DriverView): void;
   /** Поточні значення каналів (для перевірки): кермо, права рука, тіло. */
   channels(): { steer: number; right: number; body: number };
+  /**
+   * Кут, на який кисті «повертають» кермо при повному повороті (кермо = +1, кадр 0), радіани навколо осі `axis`
+   * через `origin` (система групи машини) — середній зсув кистей по ободу від середнього кадру (4,5). Додатний —
+   * у бік, у який `setCockpit` крутить кермо додатним кутом. null — кистей немає.
+   */
+  wheelTurn(origin: THREE.Vector3, axis: THREE.Vector3): number | null;
 }
 
 /** Типи статей водія за індексом k 0…8 (0x43ae50, таблиця тіл 0x5cd5c4): геометрія → тип. */
@@ -57,6 +63,7 @@ const TICK_HZ = 64;
 
 interface Morph {
   attr: THREE.BufferAttribute;
+  hand: boolean;
   frames: Float32Array[];
   channel: number;
 }
@@ -145,7 +152,7 @@ export function buildCarDriver(
       const attr = geo.getAttribute('position') as THREE.BufferAttribute;
       attr.setUsage(THREE.DynamicDrawUsage);
       const list = frames.map((fr) => merge(idx.map((i) => fr[i]), matrix).getAttribute('position').array as Float32Array);
-      morphs.push({ attr, frames: list, channel });
+      morphs.push({ attr, hand: HAND.test(name), frames: list, channel });
       // Межі — з усіх кадрів (інакше рука на важелі «зникає» за відсіканням).
       const box = new THREE.Box3();
       for (const arr of list) box.union(new THREE.Box3().setFromArray(arr));
@@ -225,6 +232,31 @@ export function buildCarDriver(
       else if (lon < -0.1) keys.set(6, [Math.floor(Math.max(0, Math.min(maxBody, c6))), 5, Math.min(1, 0.1 * -lon)]);
       else keys.set(6, split(c6, maxBody));
       apply();
+    },
+    wheelTurn(origin, axis) {
+      const n = axis.clone().normalize();
+      const ref = new THREE.Vector3(0, 1, 0).projectOnPlane(n);
+      if (ref.lengthSq() < 1e-6) ref.set(1, 0, 0).projectOnPlane(n);
+      ref.normalize();
+      const side = new THREE.Vector3().crossVectors(n, ref);
+      const centroid = (arr: Float32Array) => {
+        const c = new THREE.Vector3();
+        for (let i = 0; i < arr.length; i += 3) c.x += arr[i], c.y += arr[i + 1], c.z += arr[i + 2];
+        return c.divideScalar(arr.length / 3).sub(origin);
+      };
+      const angle = (v: THREE.Vector3) => Math.atan2(v.dot(side), v.dot(ref));
+      let sum = 0;
+      let count = 0;
+      for (const m of morphs) {
+        if (!m.hand || m.frames.length < 10) continue;
+        const mid = centroid(m.frames[4]).add(centroid(m.frames[5])).multiplyScalar(0.5);
+        let d = angle(centroid(m.frames[0])) - angle(mid);
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        sum += d;
+        count++;
+      }
+      // Обертання вузла керма кутом a — поворот на −a навколо осі (setCockpit: makeRotationZ(−a)).
+      return count ? -sum / count : null;
     },
     channels: () => ({ steer: steerC, right: (keys.get(4) ?? [0, 0, 0])[0] + (keys.get(4) ?? [0, 0, 0])[2], body: (keys.get(6) ?? [0, 0, 0])[0] }),
   };
