@@ -4,7 +4,11 @@
  * (fe/movies.ts).
  *
  * Годинник — звук, коли AudioContext працює; інакше (без звуку, `muted`, контекст ще заблоковано браузером до
- * першого дотику) — час сторінки. Кадри декодуються ліниво у `frame()`: до кадру, що відповідає годиннику, не більше
+ * першого дотику) — час сторінки. Відлік — від першого виклику `frame()` після завантаження, а не від самого
+ * завантаження: ролик, прочитаний заздалегідь (вступ меню), починається з першого кадру, коли його справді показують.
+ *
+ * Пам'ять: файли до CACHE_LIMIT (логотип, ролики ер в овалі) кешуються між запусками; більші (вступ 25 МБ,
+ * хроніка 9–20 МБ) тримає лише сам ролик, і `stop()` усе звільняє (файл, декодер, кадр, звук). Кадри декодуються ліниво у `frame()`: до кадру, що відповідає годиннику, не більше
  * MAX_CATCHUP за виклик (кадри з рухом залежать від попереднього, пропускати декодування не можна).
  */
 import type { FileSource } from '@shared/source';
@@ -41,8 +45,9 @@ function audio(): AudioContext | null {
   return audioCtx;
 }
 
-/** Кеш розібраних файлів (ролик ери в овалі перезапускається часто). */
+/** Кеш прочитаних файлів (ролик ери в овалі перезапускається часто); великі файли не кешуються. */
 const files = new Map<string, Promise<Uint8Array>>();
+const CACHE_LIMIT = 5 << 20;
 
 /** Програвач для `setMoviePlayer` (fe/movies.ts). */
 export function moviePlayer(source: FileSource): (path: string, opts: MovieOptions) => MovieHandle {
@@ -69,6 +74,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
   }
   pending
     .then((data) => {
+      if (data.length > CACHE_LIMIT) files.delete(path);
       if (stopped) return;
       const mad = parseMad(data);
       dec = new MadDecoder(data, mad);
@@ -77,7 +83,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
       canvas.height = mad.height;
       draw = canvas.getContext('2d');
       image = draw ? draw.createImageData(mad.width, mad.height) : null;
-      wallStart = performance.now();
+      wallStart = 0;
       const ctx = opts.muted ? null : audio();
       const stream = ctx ? madAudio(data, mad) : null;
       if (ctx && stream) {
@@ -128,6 +134,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
   return {
     frame() {
       if (stopped || !dec || !canvas || !draw || !image) return canvas;
+      if (!wallStart) wallStart = performance.now();
       const mad = dec.mad;
       let want = Math.floor(clock() / mad.frameTime);
       if (want >= mad.frames.length) {
@@ -159,7 +166,13 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
       } catch {
         /* уже зупинено */
       }
-      if (sound) sound.node = null;
+      // Звільнити все: файл (його тримає декодер), кадр, звук.
+      sound = null;
+      dec = null;
+      image = null;
+      draw = null;
+      if (canvas) canvas.width = canvas.height = 0;
+      canvas = null;
     },
   };
 }
