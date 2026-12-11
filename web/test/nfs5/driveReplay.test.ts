@@ -29,3 +29,28 @@ describe('NFS5: повтори', () => {
     }
   });
 });
+
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { NFS5_DIR } from '../gameDirs';
+import { parseReplayCameras, ReplayCameraDirector } from '@nfs5/race/replayCameras';
+
+describe.skipIf(!existsSync(join(NFS5_DIR, 'GameData')))('NFS5: камери повтору', () => {
+  it('усі 15 *_cameras.scn: камери й тригери з посиланням на камеру; перетин тригера перемикає', () => {
+    for (const t of ['alps', 'autobahn', 'canyon', 'castle', 'coastal', 'farmland', 'foothills', 'forest', 'industrial', 'monaco1', 'monaco2', 'monaco3', 'monaco4', 'monaco5', 'skidpad']) {
+      const set = parseReplayCameras(readFileSync(join(NFS5_DIR, `GameData/Track/${t}_cameras.scn`), 'latin1'));
+      expect(set.cameras.length, t).toBeGreaterThan(0);
+      if (t !== 'skidpad') expect(set.triggers.length, t).toBeGreaterThan(0);
+    }
+    const set = parseReplayCameras(readFileSync(join(NFS5_DIR, 'GameData/Track/alps_cameras.scn'), 'latin1'));
+    expect(set.cameras.length).toBe(56);
+    const tr = set.triggers[1];
+    const d = new ReplayCameraDirector(set);
+    const mx = (tr.a[0] + tr.b[0]) / 2, mz = (tr.a[1] + tr.b[1]) / 2;
+    const nx = -(tr.b[1] - tr.a[1]), nz = tr.b[0] - tr.a[0], n = Math.hypot(nx, nz);
+    const cam = set.cameras[tr.camera].pos;
+    d.update(mx - (nx / n) * 2, cam[1], mz - (nz / n) * 2);
+    d.update(mx + (nx / n) * 2, cam[1], mz + (nz / n) * 2);
+    expect(d.current).toBe(tr.camera);
+  });
+});

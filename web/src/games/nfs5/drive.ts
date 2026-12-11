@@ -17,6 +17,7 @@ import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
 import { clampSkill, parseIdList, parseTuning, type DriveWear } from './driveUrl';
 import { loadReplay, packReplay, ReplayRecorder, saveReplay, type ReplayFrame } from './race/replay';
+import { parseReplayCameras, ReplayCameraDirector } from './race/replayCameras';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
 import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
@@ -130,9 +131,9 @@ export interface DriveOptions {
 
 /** Результат для меню (`nfs5.result.v1`): RaceResult + поля випробування Factory Driver. */
 
-type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit';
+type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
-const CAMERA_NAMES: Record<CameraMode, string> = { chase: 'ззаду', far: 'ззаду далеко', hood: 'з капота', cockpit: 'з кабіни' };
+const CAMERA_NAMES: Record<CameraMode, string> = { chase: 'ззаду', far: 'ззаду далеко', hood: 'з капота', cockpit: 'з кабіни', tv: 'телекамери' };
 
 const HUD_CSS = `
 .nfs5-dhud { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom));
@@ -737,6 +738,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   }
 
   let camMode: CameraMode = CAMERAS[fe.camera ?? 0] ?? 'chase';
+  /** Телекамери повтору (є лише в повторі). */
+  let tvCams: ReplayCameraDirector | null = null;
   let paused = false;
   const camPos = new THREE.Vector3();
   const camLook = new THREE.Vector3();
@@ -776,7 +779,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   input.onCommand = (c: DriveCommand) => {
     if (c === 'camera') {
-      camMode = CAMERAS[(CAMERAS.indexOf(camMode) + 1) % CAMERAS.length];
+      // У повторі — ще телекамери траси (першими, як режим 20 оригіналу).
+      const list: CameraMode[] = tvCams ? ['tv', ...CAMERAS] : CAMERAS;
+      camMode = list[(list.indexOf(camMode) + 1) % list.length];
       camInit = false;
     } else if (c === 'reset') resetCar();
     else if (c === 'exit') exit();
@@ -914,6 +919,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const replayId = params.get('replay');
   const replay = replayId ? await loadReplay(replayId).catch((e) => (console.warn('Повтор не завантажено', e), null)) : null;
   const replayCars = () => [car, ...opponents.map((o) => o.car)];
+  // Телекамери повтору (race/replayCameras.ts) — `Track/<траса>_cameras.scn`; у повторі — типова камера.
+  const camText = replay ? await tryText(`Track/${t}_cameras.scn`) : null;
+  tvCams = camText ? new ReplayCameraDirector(parseReplayCameras(camText)) : null;
+  if (tvCams && !tvCams.set.cameras.length) tvCams = null;
+  if (tvCams) camMode = 'tv';
   const recorder = race && !replay && !missionRun ? new ReplayRecorder(1 + opponents.length) : null;
   let replayTick = 0;
   /** Кроків запису після фінішу гравця (−1 — ще не фінішував). */
@@ -965,6 +975,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // Табло: час гонки з кроку запису (запис починається зі старту), відлік — пропущено.
     if (race) race.time = COUNTDOWN + replayTick * STEP;
     replayTick = (replayTick + 1) % replay!.ticks;
+    if (replayTick === 0) tvCams?.reset();
   };
   let recorded = false;
   let usedAutopilot = params.has('auto');
@@ -1145,7 +1156,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   const updateCamera = (dt: number) => {
     const fwd = tmp.set(0, 0, 1).applyQuaternion(q);
-    if (camMode === 'chase' || camMode === 'far') {
+    const tv = camMode === 'tv' ? tvCams?.update(carRoot.position.x, carRoot.position.y, carRoot.position.z) : null;
+    if (tv) {
+      // Телекамера траси: стоїть у своїй точці й дивиться на машину.
+      camera.position.set(tv.pos[0], tv.pos[1], tv.pos[2]);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(carRoot.position.x, carRoot.position.y + 0.8, carRoot.position.z);
+      camera.fov = tv.fov;
+      camInit = false;
+    } else if (camMode === 'chase' || camMode === 'far' || camMode === 'tv') {
       const dist = camMode === 'far' ? 9 : 5.6;
       const height = camMode === 'far' ? 3 : 1.9;
       // Камера йде за напрямком руху (на малій швидкості — за кузовом).
