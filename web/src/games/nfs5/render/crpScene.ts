@@ -13,6 +13,7 @@ import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, ty
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
 import { paintPixels, type CarPaint } from './carPaint';
+import { carLodIndex, carScreenSize } from './carLod';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
@@ -544,6 +545,11 @@ export interface CarLook {
    * підлога салону) — змішування без запису глибини.
    */
   room?: { joints: ReadonlySet<number>; blendPages: ReadonlySet<number> };
+  /**
+   * Рівні деталізації за розміром на екрані, як в оригіналі (render/carLod.ts): true — CarDetail 2, число — CarDetail
+   * 0…2. Лише для злитої моделі в грі (не меню). Для перевірки — `&carLod=2` в адресі.
+   */
+  lod?: boolean | 0 | 1 | 2;
 }
 
 /**
@@ -755,6 +761,177 @@ export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Pa
     j.node.matrix.multiplyMatrices(j.base, jointRot.makeRotationZ(-a));
     j.node.matrixWorldNeedsUpdate = true;
   }
+}
+
+/**
+ * Рухомі деталі машини — одна сітка на матеріал (оптимізація для телефона, не механізм оригіналу): вершини всіх
+ * деталей в одному буфері, «кістка» кожної — її вузол (`SkinnedMesh`, вага 1). Вузли й їхні сітки лишаються в групі
+ * (сітки сховані): «Їзда» крутить і ховає вузли як і раніше (колеса, кермо, стрілки, водій), шукає габарити за ними
+ * й навіть зсуває геометрію коліс у центр (`carGeometry` у drive.ts) — зсув видно з першої вершини, кістка його
+ * повторює. Схований вузол (чи його предок у групі) — кістка нульова. Вм'ятини (кермо) переходять у спільну сітку.
+ */
+function skinMovingParts(group: THREE.Object3D, nodes: THREE.Object3D[], gate: (node: THREE.Object3D) => boolean = () => true): void {
+  const v = new THREE.Vector3();
+  interface Part { node: THREE.Object3D; mesh: THREE.Mesh; v0: THREE.Vector3 | null }
+  const buckets = new Map<THREE.Material, Part[]>();
+  for (const node of new Set(nodes)) {
+    if (node.parent !== group) continue;
+    for (const m of node.children) {
+      if (!(m instanceof THREE.Mesh) || !m.visible || !m.matrix.equals(IDENTITY)) continue;
+      const g = m.geometry as THREE.BufferGeometry;
+      if (g.getAttribute('position').count < 3 || Array.isArray(m.material)) continue;
+      const list = buckets.get(m.material) ?? [];
+      // Перша вершина — щоб помітити зсув геометрії «Їздою»; у деталей із вм'ятинами вершини рухає пошкодження.
+      const v0 = g.userData.dent ? null : new THREE.Vector3().fromBufferAttribute(g.getAttribute('position') as THREE.BufferAttribute, 0);
+      list.push({ node, mesh: m, v0 });
+      buckets.set(m.material, list);
+    }
+  }
+  const off = new THREE.Matrix4();
+  for (const [mat, parts] of buckets) {
+    if (parts.length < 2) continue;
+    // Вершини — у просторі групи (матриця вузла на момент злиття), кістка повертає їх від тієї пози до поточної.
+    // Вм'ятини (кермо) переходять у спільну сітку (повернуті матрицею вузла), сховані сітки їх втрачають.
+    const geos = parts.map((p) => {
+      const src = p.mesh.geometry as THREE.BufferGeometry;
+      const dent = src.userData.dent as Dent | undefined;
+      delete src.userData.dent;
+      const g = src.clone().applyMatrix4(p.node.matrix);
+      if (dent) {
+        const delta = dent.delta.slice();
+        const m3 = new THREE.Matrix3().setFromMatrix4(p.node.matrix);
+        for (let i = 0; i < delta.length; i += 3) v.fromArray(delta, i).applyMatrix3(m3).toArray(delta, i);
+        g.userData.dent = { base: dent.base, delta, zone: dent.zone };
+      }
+      return g;
+    });
+    const geo = concatGeometry(geos, geos.map(() => null));
+    const n = geo.getAttribute('position').count;
+    const index = new Uint16Array(n * 4);
+    const weight = new Float32Array(n * 4);
+    let k = 0;
+    parts.forEach((_, i) => {
+      for (let c = geos[i].getAttribute('position').count; c > 0; c--, k++) {
+        index[k * 4] = i;
+        weight[k * 4] = 1;
+      }
+    });
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(index, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weight, 4));
+    const bind = parts.map((p) => p.node.matrix.clone().invert());
+    const skeleton = new THREE.Skeleton(parts.map((p) => p.node) as THREE.Bone[], bind);
+    const shown = (p: Part) => {
+      for (let o: THREE.Object3D | null = p.node; o && o !== group; o = o.parent) if (!o.visible) return false;
+      return gate(p.node);
+    };
+    skeleton.update = function (this: THREE.Skeleton) {
+      const out = this.boneMatrices!;
+      parts.forEach((p, i) => {
+        if (!shown(p)) {
+          out.fill(0, i * 16, i * 16 + 16);
+          return;
+        }
+        // Зсув геометрії після злиття (колеса «Їзда» переносить у центр): T(перша вершина зараз − тоді).
+        if (p.v0) {
+          v.fromBufferAttribute((p.mesh.geometry as THREE.BufferGeometry).getAttribute('position') as THREE.BufferAttribute, 0).sub(p.v0);
+          off.makeTranslation(v.x, v.y, v.z);
+        } else off.identity();
+        off.premultiply(p.node.matrix).multiply(bind[i]);
+        off.toArray(out, i * 16);
+      });
+      if (this.boneTexture) this.boneTexture.needsUpdate = true;
+    };
+    const mesh = new THREE.SkinnedMesh(geo, mat);
+    mesh.name = '#moving';
+    mesh.bindMode = THREE.DetachedBindMode;
+    mesh.bind(skeleton, new THREE.Matrix4());
+    geo.computeBoundingSphere();
+    mesh.boundingSphere = geo.boundingSphere!.clone();
+    mesh.boundingSphere.radius += 0.5;
+    mesh.raycast = () => {};
+    // Усі деталі сховані (стрілки суперників, водій у виді з кабіни) — сітка не малюється зовсім.
+    Object.defineProperty(mesh, 'visible', { get: () => parts.some(shown), set: () => {} });
+    group.add(mesh);
+    for (const p of parts) p.mesh.visible = false;
+  }
+}
+
+function lodOption(v: CarLook['lod']): 0 | 1 | 2 | null {
+  if (v === true) return 2;
+  if (v === 0 || v === 1 || v === 2) return v;
+  if (v === false) return null;
+  const m = /[?&]carLod=([012])/.exec(globalThis.location?.search ?? '');
+  return m ? (Number(m[1]) as 0 | 1 | 2) : null;
+}
+
+/**
+ * Рівні деталізації машини (render/carLod.ts, як в оригіналі): ближній рівень — уже зібрана модель (рівень 1, вид з
+ * кабіни й меню), далі — кузов рівня lod + 1 (одна сітка на матеріал атласа). Водій — з ближньої моделі при lod < 4
+ * (в оригіналі рівень 1/2), колеса — з ближньої (крутяться) до lod 4, на lod ≥ 5 — нерухомі з рівня кузова; трафік —
+ * водій і колеса завжди з ближньої. Відступи (ГІПОТЕЗИ порту): колеса lod 4 і водій lod 3 — рівня 1 замість 2.
+ * Рівень обирає об'єкт-перемикач на початку групи — його `update(camera)` кличе рендерер перед малюванням машини.
+ */
+function addCarLod(
+  group: THREE.Group,
+  merged: THREE.Object3D,
+  detail: 0 | 1 | 2,
+  state: { near: boolean; wheels: boolean; driver: boolean },
+  levels: number,
+  levelNodes: (level: number, take: (mask: number, name: string) => boolean) => THREE.Object3D[],
+  target: MergeTarget,
+): void {
+  // Ближні сітки поза злитою й рухомими (незлиті статті) — ховаються разом із нею.
+  const extras: THREE.Object3D[] = [];
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh && !(o instanceof THREE.SkinnedMesh) && o.visible && (o.geometry as THREE.BufferGeometry).getAttribute('position').count > 2) {
+      let x: THREE.Object3D | null = o;
+      while (x && x !== merged && x !== group) x = x.parent;
+      if (x !== merged) extras.push(o);
+    }
+  });
+  const box = new THREE.Box3().setFromObject(merged);
+  if (box.isEmpty()) return;
+  // N — номер першого порожнього меша + 1, без порожніх — 7 (звичайні машини 7, трафік із 3 рівнями — 4).
+  const n = Math.min(levels + 1, 7);
+  const traffic = n < 7;
+  const far = new Map<number, THREE.Group>();
+  for (let lod = 1; lod < levels; lod++) {
+    const staticWheels = !traffic && lod >= 5;
+    const nodes = levelNodes(lod + 1, (mask, name) => !DRIVER.test(name) && (staticWheels || !SEPARATE.test(name)) && (mask & 0x50 || !mask || /^WheelShadow/i.test(name) || (staticWheels && mask & 0x20) ? true : false));
+    if (!nodes.length) continue;
+    const g = new THREE.Group();
+    g.name = `#lod${lod}`;
+    mergeNodes(nodes, g, target);
+    g.visible = false;
+    group.add(g);
+    far.set(lod, g);
+  }
+  const inside = box.clone().expandByScalar(0.05);
+  const local = new THREE.Vector3();
+  const set = (lod: number | null) => {
+    // null — не малюється, −1 — вид з кабіни (ближня модель).
+    const near = lod !== null && (lod <= 0 || !far.has(lod));
+    state.near = near;
+    state.wheels = lod !== null && (traffic || near || lod < 5);
+    state.driver = lod !== null && (traffic || near || lod < 4);
+    merged.visible = near;
+    for (const e of extras) e.visible = near;
+    for (const [k, g] of far) g.visible = !near && k === lod;
+  };
+  class Switch extends THREE.LOD {
+    update(camera: THREE.Camera): void {
+      local.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inv.copy(this.matrixWorld).invert());
+      if (inside.containsPoint(local)) return set(-1);
+      set(carLodIndex(carScreenSize(camera, this.matrixWorld, box), detail, n));
+    }
+  }
+  const inv = new THREE.Matrix4();
+  const sw = new Switch();
+  sw.name = '#lodSwitch';
+  sw.autoUpdate = true;
+  group.add(sw);
+  // Перший серед дітей: рендерер обходить їх по черзі, перемикач має спрацювати раніше за сітки.
+  group.children.unshift(group.children.pop()!);
 }
 
 /** Статті, що рухаються чи ховаються окремо (колеса й протектор крутить «Їзда»). */
@@ -995,6 +1172,32 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const shown: string[] = [];
   const joints: CarJoint[] = [];
   const dv = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
+  /** Найвищий рівень `.crp` серед статей стилю (рівні йдуть підряд від 1). */
+  const maxLevel = () => {
+    let m = 1;
+    for (const a of crp.articles) if (inStyle(a, style)) for (const p of a.parts) if (p.tag === 'pr') m = Math.max(m, meshLod(p));
+    return m;
+  };
+  /** Статті рівня `level` (геометрія з запеченою матрицею), що проходять `take(маска Base+0x4E, ім'я)`. */
+  const levelNodes = (level: number, take: (mask: number, name: string) => boolean): THREE.Object3D[] => {
+    const out: THREE.Object3D[] = [];
+    for (const a of crp.articles) {
+      if (!inStyle(a, style) || !a.parts.some((p) => p.tag === 'pr' && meshLod(p) === level)) continue;
+      const basePart = a.parts.find((p) => p.tag === 'Base');
+      const mask = basePart && basePart.length > 0x4e ? dv.getUint8(basePart.offset + 0x4e) & 0xf0 : 0;
+      if (!take(mask, a.name.trim())) continue;
+      const meshes = articleMeshes(crp, a, level);
+      if (!meshes.length) continue;
+      const tr = articleTransform(crp, a, level);
+      const matrix = tr ? new THREE.Matrix4().fromArray(tr) : null;
+      const byMat = new Map<number, CrpMesh[]>();
+      for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
+      const node = new THREE.Group();
+      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name))));
+      out.push(node);
+    }
+    return out;
+  };
   for (const a of crp.articles) {
     if (!inStyle(a, style)) continue;
     const lods = a.parts.filter((p) => p.tag === 'pr').map(meshLod);
@@ -1066,6 +1269,15 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Рухомі суглоби з кількома сторінками (кермо) — одна сітка з атласа у своєму вузлі.
     // У кімнаті меню суглоби (планки щита трас) лишаються з окремими сторінками: картинки на гранях міняються.
     if (!look.room) for (const j of joints) if (j.node.children.filter((m) => m instanceof THREE.Mesh).length > 1) mergeNodes([j.node], j.node, target);
+    // Рухомі деталі (колеса, кермо, стрілки, водій) — одна сітка на матеріал із «кістками»-вузлами: 11 → 7 викликів.
+    const lodDetail = look.room || look.frontend ? null : lodOption(look.lod);
+    const lodState = { near: true, wheels: true, driver: true };
+    const gate = (n: THREE.Object3D) => {
+      const name = n.name.trim();
+      return SEPARATE.test(name) ? lodState.wheels : DRIVER.test(name) ? lodState.driver : lodState.near;
+    };
+    if (!look.room) skinMovingParts(group, [...group.children.filter((n) => SEPARATE.test(n.name.trim())), ...joints.map((j) => j.node), ...(body ? [body] : [])], gate);
+    if (lodDetail !== null) addCarLod(group, merged, lodDetail, lodState, maxLevel(), (level, take) => levelNodes(level, take), target);
   }
   const compose = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
   // Подряпини малюються на сторінках — атлас злитих сіток переписується з них.

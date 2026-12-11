@@ -137,6 +137,8 @@ export interface CarGlares {
   /** Додати до групи машини. */
   object: THREE.Object3D;
   records: GlareRecord[];
+  /** Сила відблиску кожного запису за останнім `update` (0 — не малюється). */
+  strength: Float32Array;
   /** Щокадру після руху машини й камери. */
   update(camera: THREE.Camera, lamps: ArrayLike<number>, time?: number): void;
 }
@@ -148,57 +150,120 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 /** Мінімальна сила відблиску (0x43cdd0). */
 const MIN_STRENGTH = 0.1;
 
+/**
+ * Атлас `CARG` | `SPIK` (поруч, з прозорою щілиною 2 пікселі від просочування фільтра): усі відблиски машини — одна
+ * сітка й один виклик малювання (раніше — по спрайту на квад, 8–50 викликів на машину).
+ */
+function glareAtlas(common: Fsh): { texture: THREE.DataTexture; rects: [number, number, number, number][] } | null {
+  const ims = ['CARG', 'SPIK'].map((n) => common.images.find((i) => i.name.trim() === n) ?? null);
+  if (!ims[0] && !ims[1]) return null;
+  const GAP = 2;
+  const W = ims.reduce((s, im) => s + (im ? im.width + GAP : 0), 0);
+  const H = Math.max(...ims.map((im) => im?.height ?? 0));
+  const rgba = new Uint8Array(W * H * 4);
+  const rects: [number, number, number, number][] = [];
+  let x0 = 0;
+  for (const im of ims) {
+    if (!im) {
+      rects.push([0, 0, 0, 0]);
+      continue;
+    }
+    for (let y = 0; y < im.height; y++) rgba.set(im.rgba.subarray(y * im.width * 4, (y + 1) * im.width * 4), (y * W + x0) * 4);
+    rects.push([x0 / W, 0, (x0 + im.width) / W, im.height / H]);
+    x0 += im.width + GAP;
+  }
+  const texture = fshTexture({ ...ims.find((i) => i)!, rgba, width: W, height: H });
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  return { texture, rects };
+}
+
 export function buildCarGlares(crp: Crp, common: Fsh, chrome = false): CarGlares {
   const records = carGlareRecords(crp, chrome);
-  const tex = (name: string) => {
-    const im = common.images.find((i) => i.name.trim() === name);
-    if (!im) return null;
-    const t = fshTexture(im);
-    t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
-    return t;
-  };
-  const spot = tex('CARG');
-  const spike = tex('SPIK');
-  const object = new THREE.Group();
-  object.name = 'glares';
-  const sprites = records.map((r) => {
-    const make = (map: THREE.Texture | null, color: THREE.Color) => {
-      const m = new THREE.SpriteMaterial({ map, color, alphaTest: 10 / 255, depthWrite: false, transparent: true, fog: false });
-      const s = new THREE.Sprite(m);
-      s.position.copy(r.pos);
-      s.visible = false;
-      s.renderOrder = 2;
-      // Промені (пошук дороги, колізії) відблисків не бачать; Sprite.raycast ще й вимагає камеру в raycaster.
-      s.raycast = () => {};
-      object.add(s);
-      return s;
-    };
-    return [make(spot, r.color1), make(spike, r.color2)];
+  const atlas = glareAtlas(common);
+  // Квади: на запис — пляма (CARG, C1) і промені (SPIK, C2); вершини лицем до камери рахуються щокадру.
+  const quads = atlas ? records.length * 2 : 0;
+  const pos = new Float32Array(quads * 4 * 3);
+  const uv = new Float32Array(quads * 4 * 2);
+  const col = new Float32Array(quads * 4 * 4);
+  const index = new Uint16Array(quads * 6);
+  for (let q = 0; q < quads; q++) {
+    const [u0, v0, u1, v1] = atlas!.rects[q & 1];
+    uv.set([u0, v0, u1, v0, u1, v1, u0, v1], q * 8);
+    index.set([0, 1, 2, 0, 2, 3].map((k) => q * 4 + k), q * 6);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 4).setUsage(THREE.DynamicDrawUsage));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  geo.setDrawRange(0, 0);
+  // Межа для відсікання: усі лампи з найбільшим квадом.
+  const box = new THREE.Box3();
+  for (const r of records) box.expandByPoint(r.pos);
+  const maxSize = records.reduce((m, r) => Math.max(m, r.size), 0);
+  geo.boundingSphere = box.isEmpty() ? new THREE.Sphere() : box.getBoundingSphere(new THREE.Sphere());
+  geo.boundingSphere.radius += 2 * maxSize;
+  const material = new THREE.MeshBasicMaterial({
+    map: atlas?.texture ?? null, vertexColors: true, alphaTest: 10 / 255, depthWrite: false, transparent: true, fog: false,
   });
+  const object = new THREE.Mesh(geo, material);
+  object.name = 'glares';
+  object.renderOrder = 2;
+  object.visible = false;
+  // Промені (пошук дороги, колізії) відблисків не бачать.
+  object.raycast = () => {};
   const n = new THREE.Vector3();
   const look = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
   const q = new THREE.Quaternion();
+  const qi = new THREE.Quaternion();
   const spinQ = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const strength = new Float32Array(records.length);
   return {
     object,
     records,
+    strength,
     update(camera, lamps, time = performance.now() / 1000) {
       camera.getWorldDirection(look);
-      object.getWorldQuaternion(q);
+      object.updateWorldMatrix(true, false);
+      object.matrixWorld.decompose(right, q, scale);
+      qi.copy(q).invert();
+      // Осі екрана камери в осях машини (як у спрайта: квад у площині екрана).
+      right.setFromMatrixColumn(camera.matrixWorld, 0).applyQuaternion(qi).divide(scale);
+      up.setFromMatrixColumn(camera.matrixWorld, 1).applyQuaternion(qi).divide(scale);
       spinQ.setFromAxisAngle(Y_AXIS, SPIN * time);
-      records.forEach((r, i) => {
-        n.copy(r.normal);
-        if (r.spin) n.applyQuaternion(spinQ);
-        n.applyQuaternion(q);
-        const f = Math.min(1, -n.dot(look)) * (lamps[r.lamp] ?? 0);
-        const on = f > MIN_STRENGTH;
-        for (const s of sprites[i]) {
-          s.visible = on;
-          if (!on) continue;
-          s.scale.setScalar(2 * r.size * f);
-          s.material.opacity = f;
-        }
-      });
+      let k = 0;
+      if (atlas) {
+        records.forEach((r, i) => {
+          n.copy(r.normal);
+          if (r.spin) n.applyQuaternion(spinQ);
+          n.applyQuaternion(q);
+          const f = Math.min(1, -n.dot(look)) * (lamps[r.lamp] ?? 0);
+          strength[i] = f > MIN_STRENGTH ? f : 0;
+          if (f <= MIN_STRENGTH) return;
+          const h = r.size * f;
+          for (const c of [r.color1, r.color2]) {
+            const p = k * 12;
+            for (let v = 0; v < 4; v++) {
+              const sx = v === 0 || v === 3 ? -h : h;
+              const sy = v < 2 ? -h : h;
+              pos[p + v * 3] = r.pos.x + right.x * sx + up.x * sy;
+              pos[p + v * 3 + 1] = r.pos.y + right.y * sx + up.y * sy;
+              pos[p + v * 3 + 2] = r.pos.z + right.z * sx + up.z * sy;
+              col.set([c.r, c.g, c.b, f], k * 16 + v * 4);
+            }
+            k++;
+          }
+        });
+      }
+      object.visible = k > 0;
+      geo.setDrawRange(0, k * 6);
+      if (k) {
+        (geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        (geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      }
     },
   };
 }

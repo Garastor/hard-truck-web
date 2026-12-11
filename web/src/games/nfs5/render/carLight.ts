@@ -74,11 +74,15 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
     shader.uniforms.carEnvOn = light.envOn;
     shader.uniforms.carEnvParams = light.envParams;
     const envVert = env
-      ? `\nvec3 envQ = position + ${ENV_NORMAL_PUSH.toFixed(2)} * normal;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
+      ? `\nvec3 envQ = transformed + ${ENV_NORMAL_PUSH.toFixed(2)} * carN;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
       : '';
     shader.vertexShader = shader.vertexShader
       .replace('void main() {', `varying vec3 vCarNormal;\n${env ? 'uniform vec4 carEnvParams;\nvarying vec2 vCarEnvUv;\n' : ''}void main() {`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvCarNormal = normalize( normalMatrix * normal );${envVert}`);
+      // Після скінінгу (рухомі деталі — SkinnedMesh): transformed і objectNormal уже повернуті кісткою.
+      .replace(
+        '#include <project_vertex>',
+        `#ifdef USE_SKINNING\nvec3 carN = objectNormal;\n#else\nvec3 carN = normal;\n#endif\nvCarNormal = normalize( normalMatrix * carN );${envVert}\n#include <project_vertex>`,
+      );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         'void main() {',

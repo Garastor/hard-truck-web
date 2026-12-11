@@ -33,7 +33,7 @@ describe('NFS5: мигалка міліції (GlareSiren)', () => {
     const lamps = lampIntensities({ headlights: false, brake: false, reverse: false, left: false, right: false, hazard: false, time: 0 });
     const lit = (t: number) => {
       g.update(cam, lamps, t);
-      return g.records.map((r, i) => (r.spin && g.object.children[i * 2].visible ? 1 : 0)).reduce((a: number, b) => a + b, 0);
+      return g.records.map((r, i) => (r.spin && g.strength[i] > 0 ? 1 : 0)).reduce((a: number, b) => a + b, 0);
     };
     // Нормаль при куті 0 — уперед (на камеру попереду): усі чотири разом; пів оберту — жодного.
     expect(lit(0)).toBe(4);
