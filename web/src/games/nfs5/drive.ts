@@ -15,7 +15,8 @@ import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
-import { clampSkill, type DriveWear } from './driveUrl';
+import { clampSkill, parseIdList, type DriveWear } from './driveUrl';
+import { applyParts, parsePartPhysics, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -102,6 +103,13 @@ export interface DriveOptions {
    * особистості, як `0x4ebda0` (діапазони — ні). Без поля — 1.
    */
   opponentSkill?: number;
+  /**
+   * Встановлені деталі машини гравця — `id` записів `FEData/Data/nfs5.prt` (заводські й покращення, до 20; адреса
+   * `&parts=13,27,…`): змінюють `.sim` як `0x49cb50` (physics/parts.ts). Без поля — чистий `.sim`.
+   */
+  parts?: number[];
+  /** Деталі суперників (у парі з `opponentCars[i]`; адреса `&opponentParts=13,27|40,41`). */
+  opponentParts?: number[][];
   /** Особистості суперників — `id` записів `nfs5.per` для i-го суперника (у парі з `opponentCars[i]`); без поля — випадково. */
   opponentDrivers?: number[];
   /**
@@ -140,7 +148,15 @@ const HUD_CSS = `
 `;
 
 /** Опції меню, що стосуються їзди (localStorage `nfs5.fe.v1`; немає — типові). */
-function readFeOptions(): InputOptions & { camera?: number; traffic?: number } {
+function readFeOptions(): InputOptions & {
+  camera?: number;
+  traffic?: number;
+  /** Табло (display.lay оригіналу): одиниці швидкості, мапа, розкладка, схема пошкоджень. */
+  speedUnits?: 'kmh' | 'mph';
+  hudMap?: boolean;
+  hudLayout?: 'auto' | 'phone' | 'original';
+  hudDamage?: boolean;
+} {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
     return v && typeof v === 'object' ? v : {};
@@ -376,7 +392,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const carScene = buildCar(carCrp, tpg, carStyle, shared, { paint: paint ? { section: paint } : null, scratches: await loadScratches(opts.car, paint) });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
   const sim = parseSim(simRaw);
-  const car = new Car(carSpec(sim, geo));
+  // Деталі (physics/parts.ts): гравцю — `parts`, суперникам — `opponentParts[i]`; ім'я AI вимикає їх для 959/928/GT2/GT3.
+  const playerPartIds = opts.parts ?? parseIdList(params.get('parts'));
+  const oppPartIds = opts.opponentParts ?? params.get('opponentParts')?.split('|').map((s) => parseIdList(s) ?? []);
+  const partDb = playerPartIds?.length || oppPartIds?.some((l) => l.length)
+    ? await source.read('FEData/Data/nfs5.prt').then(parsePartPhysics).catch(() => null)
+    : null;
+  const withParts = (s: typeof sim, ids: number[] | undefined, ai: string) =>
+    partDb && ids?.length ? applyParts(s, ids.map((i) => partDb.get(i)).filter((p): p is PartPhysics => !!p), ai) : s;
+  const aiName = (p: string) => p.replace(/^.*\//, '').replace(/\.ais$/i, '');
+  const car = new Car(carSpec(withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family))), geo));
   car.automatic = opts.transmission !== 1;
   car.abs = opts.abs !== 0;
   car.traction = opts.traction !== 0;
@@ -446,8 +471,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const playerAi = aisRaw ? parseAis(aisRaw) : null;
   const difficulty = opts.difficulty ?? 1;
   // Модель суперника: та сама, що в гравця (інші кольори), чи інший запис nfs5.car — свої .crp/.tpg/.clr/.sim/.ais.
-  interface OppModel { name: string; crp: typeof carCrp; tpg: typeof tpg; style: typeof carStyle; colors: typeof colors; sim: typeof sim; ai: typeof playerAi; firstColor: number; used: number }
-  const sameModel: OppModel = { name: opts.car, crp: carCrp, tpg, style: carStyle, colors, sim, ai: playerAi, firstColor: Math.max(0, opts.color) + 1, used: 0 };
+  interface OppModel { name: string; crp: typeof carCrp; tpg: typeof tpg; style: typeof carStyle; colors: typeof colors; sim: typeof sim; ai: typeof playerAi; aiName: string; firstColor: number; used: number }
+  const sameModel: OppModel = { name: opts.car, crp: carCrp, tpg, style: carStyle, colors, sim, ai: playerAi, aiName: aiName(aisPath(opts.car, record?.sim, record?.family)), firstColor: Math.max(0, opts.color) + 1, used: 0 };
   const models = new Map<number, Promise<OppModel>>();
   const loadModel = (id: number): Promise<OppModel> => {
     const r = db.find((c) => c.id === id);
@@ -467,7 +492,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
             const ot = parseTpg(oTpg);
             return {
               name: m, crp: parseCrp(oCrp), tpg: ot, style: ot.styles[r.style] ?? ot.styles[0] ?? null,
-              colors: oClr ? parseClr(oClr) : [], sim: parseSim(oSim), ai: oAis ? parseAis(oAis) : null, firstColor: 0, used: 0,
+              colors: oClr ? parseClr(oClr) : [], sim: parseSim(oSim), ai: oAis ? parseAis(oAis) : null, aiName: aiName(aisPath(m, r.sim, r.family)), firstColor: 0, used: 0,
             };
           })
           .catch((e) => {
@@ -502,7 +527,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       sc.group.position.set(-cm[0], -cm[1], -cm[2]);
       root.add(sc.group);
       scene.add(root);
-      const oc = new Car(carSpec(opp.sim, g.geo, false));
+      const oc = new Car(carSpec(withParts(opp.sim, oppPartIds?.[i], opp.aiName), g.geo, false));
       if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
       opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0 });
@@ -679,9 +704,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   document.body.append(style, hud, raceHud, msg, results, dbg);
   // Табло «Вигляду» (ui/hud.ts, DashHud): шкали, передача, місце, коло, час, мінікарта. Не вдалося — HTML-табло.
   let lookHud: Hud | null = null;
+  /** Схема пошкоджень на табло (`nfs5.fe.v1.hudDamage`). */
+  let hudDamage = true;
   if (gauges) {
     try {
-      lookHud = await createHud(source, { gauges, units: 'kmh', slices: trackSlices(crp), redline: sim.redline });
+      // Опції табло з меню (`nfs5.fe.v1`): одиниці, мапа, розкладка ('auto' — поле не задаємо).
+      lookHud = await createHud(source, {
+        gauges,
+        units: fe.speedUnits === 'mph' ? 'mph' : 'kmh',
+        slices: fe.hudMap === false ? null : trackSlices(crp),
+        redline: sim.redline,
+        ...(fe.hudLayout === 'phone' || fe.hudLayout === 'original' ? { layout: fe.hudLayout } : {}),
+      });
+      hudDamage = fe.hudDamage !== false;
       (ctx.overlay ?? document.body).append(lookHud.element);
       hud.hidden = true;
       raceHud.hidden = true;
@@ -1098,7 +1133,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         target: missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
           ? ((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2 }))(missionRun.course.gates[missionRun.next])
           : undefined,
-        damage: car.damage?.zones,
+        damage: hudDamage ? car.damage?.zones : undefined,
       });
     }
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);

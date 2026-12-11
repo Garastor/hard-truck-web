@@ -122,7 +122,7 @@ export function carSpec(sim: SimData, geo: CarGeometry, human = true): CarSpec {
     rollLimit: sim.rollLimit,
     vmax,
     dragS,
-    tireClass: race ? 2 : 0,
+    tireClass: (sim as { tireClass?: number }).tireClass ?? (race ? 2 : 0),
     aiLook: sim.aiLook,
     aiCurve: sim.aiCurve,
     geo,
