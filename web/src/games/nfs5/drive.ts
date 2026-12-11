@@ -26,6 +26,12 @@ import { buildCar, buildTrack, sceneObjects } from './render/crpScene';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
+import { RESULT_KEY, type RaceResult } from './fe/career';
+import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
+import { buildCarParticles, type CarParticles } from './render/carParticles';
+import { parseParticleIni } from './formats/particles';
+import { Traffic } from './race/traffic';
+import { Damage } from './physics/damage';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
 import { EngineSound } from './audio/engineSound';
@@ -65,6 +71,8 @@ export interface DriveOptions {
   laps?: number;
   /** Машина всіх суперників — номер запису `nfs5.car` (меню: «Машина суперників»); без нього — як у гравця. */
   opponentCarId?: number;
+  /** Трафік (1 — увімкнено; меню: «Трафік»). Без поля — з `nfs5.fe.v1` чи `&traffic=1`. */
+  traffic?: number;
   /** Машини суперників по черзі (номери записів `nfs5.car`; i-й суперник — i-й запис, по колу) — кар'єра. */
   opponentCars?: number[];
   damage?: number;
@@ -84,7 +92,7 @@ const HUD_CSS = `
 .nfs5-dhud .small { font-size: 13px; opacity: .85; }
 .nfs5-msg { position: fixed; left: 50%; top: 30%; transform: translateX(-50%); z-index: 15; pointer-events: none;
   color: #fff; font: 700 28px system-ui, sans-serif; text-shadow: 0 2px 4px #000; }
-.nfs5-race { position: fixed; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
+.nfs5-race { position: fixed; right: calc(10px + env(safe-area-inset-right)); top: calc(52px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
   color: #fff; font: 600 15px system-ui, sans-serif; text-align: right; text-shadow: 0 1px 3px #000; }
 .nfs5-race .big { font-size: 26px; }
 .nfs5-res { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 16; pointer-events: none;
@@ -94,7 +102,7 @@ const HUD_CSS = `
   color: #fff; font: 12px monospace; text-shadow: 0 1px 2px #000; white-space: pre; }
 `;
 
-/** Опції меню, що стосуються їзди (localStorage `nfs5.fe.v1`; немає — типові). `traffic` — поки трафіку немає. */
+/** Опції меню, що стосуються їзди (localStorage `nfs5.fe.v1`; немає — типові). */
 function readFeOptions(): InputOptions & { camera?: number; traffic?: number } {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
@@ -288,9 +296,32 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   carRoot.add(carScene.group);
   scene.add(carRoot);
 
+  // Відблиски ламп і частинки з-під коліс («Вигляд»: render/carGlares.ts, render/carParticles.ts) — для кожної машини.
+  const [commonRaw, carpartRaw, particleRaw] = await Promise.all([
+    source.read('Render/common.fsh').catch(() => null),
+    source.read('Render/carpart.ini').catch(() => null),
+    source.read('Render/particle.fsh').catch(() => null),
+  ]);
+  const commonFsh = commonRaw ? parseFsh(commonRaw) : null;
+  const partSystems = carpartRaw ? parseParticleIni(carpartRaw) : null;
+  const partFsh = particleRaw ? parseFsh(particleRaw) : null;
+  interface CarFx { glares: CarGlares | null; particles: CarParticles | null }
+  const makeFx = (crpModel: typeof carCrp, group: THREE.Object3D, detail: number): CarFx => {
+    const glares = commonFsh ? buildCarGlares(crpModel, commonFsh) : null;
+    if (glares) group.add(glares.object);
+    const particles = partSystems && partFsh ? buildCarParticles(partSystems, partFsh, detail) : null;
+    if (particles) scene.add(particles.object);
+    return { glares, particles };
+  };
+  const playerFx = makeFx(carCrp, carScene.group, 1);
+
+  // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
+  const damageOn = (opts.damage ?? (params.has('damage') ? Number(params.get('damage')) : 0)) > 0;
+  if (damageOn) car.damage = new Damage(sim.engineLayout);
+
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
-  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight }
+  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx }
   const opponents: Opponent[] = [];
   const race = opts.opponents > 0 && path.pts.length > 1 ? new Race(path, { laps: opts.laps ?? 2, start: route.start ?? 0 }) : null;
   const playerAi = aisRaw ? parseAis(aisRaw) : null;
@@ -351,8 +382,57 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       root.add(sc.group);
       scene.add(root);
       const oc = new Car(carSpec(opp.sim, g.geo, false));
+      if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5) });
+    }
+  }
+  // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
+  const trafficOn = (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
+  let traffic: Traffic | null = null;
+  const trafficViews: { root: THREE.Group; light: CarLight }[] = [];
+  if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
+    const yy = Number(/^'(\d\d)/.exec(record?.name ?? '')?.[1] ?? 99);
+    const year = yy < 30 ? 2000 + yy : 1900 + yy;
+    const names = year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
+    const models = (
+      await Promise.all(
+        names.map(async (m) => {
+          try {
+            const [mc, mt, mclr] = await Promise.all([
+              source.read(`CarModel/${m}.crp`),
+              source.read(`CarModel/${m}.tpg`),
+              source.read(`CarModel/${m}.clr`).catch(() => null),
+            ]);
+            return { crp: parseCrp(mc), tpg: parseTpg(mt), colors: mclr ? parseClr(mclr) : [] };
+          } catch {
+            return null;
+          }
+        }),
+      )
+    ).filter((m): m is NonNullable<typeof m> => !!m);
+    if (models.length) {
+      const count = 10;
+      const sizes: { halfLen: number; halfWid: number }[] = [];
+      const scenes = models.map((m) => {
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null });
+        const box = new THREE.Box3().setFromObject(sc.group);
+        sizes.push({ halfLen: (box.max.z - box.min.z) / 2, halfWid: (box.max.x - box.min.x) / 2 });
+        return { m, minY: box.min.y, cz: (box.max.z + box.min.z) / 2, cx: (box.max.x + box.min.x) / 2 };
+      });
+      traffic = new Traffic(path, ground, count, sizes);
+      for (const c of traffic.cars) {
+        const { m, minY, cz, cx } = scenes[c.model];
+        const k = trafficViews.length;
+        const color = m.colors.length ? m.colors[k % m.colors.length] : null;
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null });
+        for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
+        sc.group.position.set(-cx, -minY, -cz);
+        const root = new THREE.Group();
+        root.add(sc.group);
+        scene.add(root);
+        trafficViews.push({ root, light: sc.light });
+      }
     }
   }
   const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, atmosphere?.viewDistance ?? 5000);
@@ -443,7 +523,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camInit = false;
   };
   const exit = () => {
+    if (race && !resultWritten) writeResult(false);
     renderer.setAnimationLoop(null);
+    playerFx.particles?.dispose();
+    for (const o of opponents) o.fx.particles?.dispose();
     stopSound();
     input.dispose();
     hud.remove();
@@ -479,10 +562,36 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let autopilot = params.has('auto');
   const pilot = new SliceDriver(path, { lane: 0.3, latAcc: 7, pace: 1 });
   const stuck = new Map<unknown, number>();
+  /**
+   * Результат заїзду для кар'єри (`nfs5.result.v1`, fe/career.ts): на фініші гравця й під час виходу з гонки.
+   * `order` — порядок за місцями: 0 — гравець, 1…N — суперники в порядку старту.
+   */
+  let resultWritten = false;
+  const writeResult = (finished: boolean) => {
+    if (!race) return;
+    const st = race.standings();
+    const me = race.racers.find((r) => r.player)!;
+    const res: RaceResult = {
+      ts: Date.now(),
+      track: t,
+      reverse: opts.reverse,
+      finished,
+      place: finished ? st.indexOf(me) + 1 : st.length,
+      time: finished && me.finish !== null ? me.finish : undefined,
+      order: st.map((r) => (r.player ? 0 : race.racers.filter((x) => !x.player).indexOf(r) + 1)),
+    };
+    try {
+      localStorage.setItem(RESULT_KEY, JSON.stringify(res));
+    } catch {
+      /* приватний режим */
+    }
+    resultWritten = true;
+  };
   let recorded = false;
   let usedAutopilot = params.has('auto');
   const tick = () => {
     input.update(STEP, car.speed);
+    traffic?.step(STEP, car, opponents.map((o) => o.car));
     const c = car.controls;
     if (race) {
       if (!autopilot) {
@@ -498,6 +607,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (me.finish !== null && !recorded) {
         recorded = true;
         // Рекорд траси (fe/records.ts) — лише якщо гравець їхав сам, без автопілота.
+        writeResult(true);
         if (!usedAutopilot) addRecord(t, opts.reverse, { player: 'гравець', car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
       }
       for (const r of race.racers) {
@@ -556,6 +666,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       carLighting?.update(o.light, o.root.position);
     }
     carLighting?.update(carScene.light, carRoot.position);
+    if (traffic)
+      traffic.cars.forEach((c, i) => {
+        const v = trafficViews[i];
+        const p = c.prev;
+        v.root.position.set(p.x + (c.x - p.x) * a, p.y + (c.y - p.y) * a, p.z + (c.z - p.z) * a);
+        let dy = c.yaw - p.yaw;
+        dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+        v.root.rotation.set(0, p.yaw + dy * a, 0);
+        carLighting?.update(v.light, v.root.position);
+      });
   };
 
   const updateCamera = (dt: number) => {
@@ -602,7 +722,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
     const gear = car.gear < 0 ? 'R' : car.gear === 0 ? 'N' : String(car.gear);
     hud.innerHTML = `<div class="spd">${kmh}</div><div>км/год · ${gear}${car.automatic ? '' : ' (ручна)'}</div>` +
-      `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}</div>`;
+      `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}${car.damage ? ` · пошкодження ${Math.round(car.damage.total)}%` : ''}</div>`;
     if (race) updateRaceHud(race);
     if (!dbg.hidden) {
       dbg.textContent =
@@ -695,6 +815,53 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   document.addEventListener('visibilitychange', onVisibility);
 
+  // Поверхня під колесом для частинок — за назвою текстури матеріалу траси (ГІПОТЕЗА: код поверхні гри (+0x8c) не
+  // розібрано): трава 3, бруд/гравій 2, сніг 9, вода 6, решта — асфальт 1.
+  const surfaceOf = (material: number): number => {
+    const tx = (crp.materials[material]?.texture ?? '').toLowerCase();
+    if (/gr(s|a)|ugrs|gras/.test(tx)) return 3;
+    if (/snw|sno|icy|ice/.test(tx)) return 9;
+    if (/drt|dirt|grv|mud|sand/.test(tx)) return 2;
+    if (/wtr|wat/.test(tx)) return 6;
+    return 1;
+  };
+  const fxFwd = new THREE.Vector3();
+  const fxVel = new THREE.Vector3();
+  const fxWheels = [0, 1, 2, 3].map(() => ({ pos: new THREE.Vector3(), slip: 0, surface: 1 }));
+  const updateFx = (c: Car, fx: CarFx, root: THREE.Object3D, wheels: THREE.Object3D[], dt: number, heightPx: number, night: boolean, wet: boolean) => {
+    root.updateMatrixWorld();
+    fx.glares?.update(
+      camera,
+      lampIntensities({
+        headlights: night, brake: c.controls.brake > 0.1, reverse: c.gear === -1,
+        left: false, right: false, hazard: false, time: simTime,
+      }),
+    );
+    if (!fx.particles) return;
+    fxFwd.set(0, 0, 1).applyQuaternion(root.quaternion);
+    fxVel.set(c.vel[0], c.vel[1], c.vel[2]);
+    for (const n of wheels) {
+      const i = (n.userData.front ? 0 : 2) + (n.userData.left ? 0 : 1);
+      const w = c.wheels[i];
+      n.getWorldPosition(fxWheels[i].pos);
+      fxWheels[i].pos.y -= 0.3;
+      fxWheels[i].slip = w.contact ? w.slip : 0;
+      fxWheels[i].surface = surfaceOf(w.material);
+    }
+    fx.particles.update({ wheels: fxWheels, velocity: fxVel, forward: fxFwd, speed: c.forwardSpeed, wet }, dt, camera, heightPx);
+  };
+  const drawSize = new THREE.Vector2();
+  const updateAllFx = (dt: number) => {
+    const st = atmosphere?.state;
+    const bg = st?.background;
+    // ГІПОТЕЗА: фари — коли небо темне; мокро — «опади 1» доріжки атмосфери > 0,1 (look.md §6д).
+    const night = bg ? 0.3 * bg.r + 0.59 * bg.g + 0.11 * bg.b < 0.22 : false;
+    const wet = (st?.atmosphere.precip1 ?? 0) > 0.1;
+    const h = renderer.getDrawingBufferSize(drawSize).y;
+    updateFx(car, playerFx, carRoot, wheelNodes, dt, h, night, wet);
+    for (const o of opponents) updateFx(o.car, o.fx, o.root, o.wheelNodes, dt, h, night, wet);
+  };
+
   /** Кадр: вода й анімації траси, небо (купол за камерою, туман), світ. */
   const draw = (dt: number) => {
     trackScene.update?.(camera, dt);
@@ -719,6 +886,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateCamera(dt);
     updateHud();
     engineSound?.update(car.displayRpm, car.controls.throttle, dt);
+    updateAllFx(paused ? 0 : dt);
     draw(dt);
   });
 
@@ -736,6 +904,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camera,
     atmosphere,
     carLighting,
+    traffic,
+    get damage() {
+      return car.damage;
+    },
     record,
     get sound() {
       return engineSound;

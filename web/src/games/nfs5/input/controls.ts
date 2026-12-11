@@ -12,7 +12,7 @@
 export interface InputOptions {
   /** Педалі ліворуч, кермо праворуч. */
   pedalsLeft?: boolean;
-  /** Кермо: кнопки чи нахил телефона (DeviceOrientation; на iOS дозвіл — з першого дотику). */
+  /** Кермо: кнопки чи нахил телефона (DeviceMotion; на iOS дозвіл — з першого дотику). */
   steerMode?: 'buttons' | 'tilt';
   /** Чутливість керма 0,5…1,5. */
   steerSensitivity?: number;
@@ -59,19 +59,19 @@ const CSS = `
   background: rgba(0,0,0,.28); color: #fff; border-radius: 14px; font: 600 15px system-ui, sans-serif;
   display: flex; align-items: center; justify-content: center; touch-action: none; -webkit-tap-highlight-color: transparent; }
 .nfs5-touch button.on { background: rgba(255,255,255,.35); }
-.nfs5-touch .steer { bottom: calc(14px + env(safe-area-inset-bottom)); width: 92px; height: 92px; }
-.nfs5-touch .left { left: calc(14px + env(safe-area-inset-left)); }
-.nfs5-touch .right { left: calc(118px + env(safe-area-inset-left)); }
-.nfs5-touch .gas { right: calc(14px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom));
-  width: 92px; height: 120px; }
-.nfs5-touch .brake { right: calc(118px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom));
-  width: 84px; height: 84px; }
-.nfs5-touch .hand { right: calc(118px + env(safe-area-inset-right)); bottom: calc(108px + env(safe-area-inset-bottom));
-  width: 84px; height: 48px; font-size: 13px; }
-.nfs5-touch.mirror .left { left: auto; right: calc(118px + env(safe-area-inset-right)); }
-.nfs5-touch.mirror .right { left: auto; right: calc(14px + env(safe-area-inset-right)); }
-.nfs5-touch.mirror .gas { right: auto; left: calc(14px + env(safe-area-inset-left)); }
-.nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(118px + env(safe-area-inset-left)); }
+.nfs5-touch .steer { bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom)); width: calc(92px * var(--s, 1)); height: calc(92px * var(--s, 1)); }
+.nfs5-touch .left { left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
+.nfs5-touch .right { left: calc(118px * var(--s, 1) + env(safe-area-inset-left)); }
+.nfs5-touch .gas { right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom));
+  width: calc(92px * var(--s, 1)); height: calc(120px * var(--s, 1)); }
+.nfs5-touch .brake { right: calc(118px * var(--s, 1) + env(safe-area-inset-right)); bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom));
+  width: calc(84px * var(--s, 1)); height: calc(84px * var(--s, 1)); }
+.nfs5-touch .hand { right: calc(118px * var(--s, 1) + env(safe-area-inset-right)); bottom: calc(108px * var(--s, 1) + env(safe-area-inset-bottom));
+  width: calc(84px * var(--s, 1)); height: calc(48px * var(--s, 1)); font-size: 13px; }
+.nfs5-touch.mirror .left { left: auto; right: calc(118px * var(--s, 1) + env(safe-area-inset-right)); }
+.nfs5-touch.mirror .right { left: auto; right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); }
+.nfs5-touch.mirror .gas { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
+.nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(118px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; }
 `;
 
@@ -93,13 +93,18 @@ export class DriveInput {
   /** Кермо нахилом: останнє значення −1…1 (null — датчик ще не дав даних). */
   private tilt: number | null = null;
   private readonly opts: Required<InputOptions>;
-  private readonly onTilt = (e: DeviceOrientationEvent) => {
-    if (e.beta === null) return;
-    // У ландшафті кермо — нахил уздовж довгої осі (beta); знак — від того, яким боком повернуто телефон.
+  /**
+   * Кермо нахилом: складова сили тяжіння вздовж довгої осі телефона (devicemotion) — працює і коли телефон лежить,
+   * і коли його тримають вертикально, як кермо. У ландшафті 90° верх телефона ліворуч: поворот за годинниковою
+   * стрілкою піднімає верх → ay > 0 → кермо праворуч; у 270° — навпаки; у портреті — вісь x.
+   */
+  private readonly onTilt = (e: DeviceMotionEvent) => {
+    const g = e.accelerationIncludingGravity;
+    if (!g || g.x === null || g.y === null) return;
     const angle = (screen.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 90) as number;
-    const portrait = angle === 0 || angle === 180;
-    const raw = portrait ? (e.gamma ?? 0) : e.beta * (angle === 90 ? 1 : -1);
-    this.tilt = Math.max(-1, Math.min(1, (raw / TILT_FULL) * this.opts.steerSensitivity));
+    const a = angle === 90 ? g.y : angle === 270 || angle === -90 ? -g.y : angle === 180 ? g.x : -g.x;
+    const deg = (Math.asin(Math.max(-1, Math.min(1, a / 9.81))) * 180) / Math.PI;
+    this.tilt = Math.max(-1, Math.min(1, (deg / TILT_FULL) * this.opts.steerSensitivity));
   };
   private style: HTMLStyleElement | null = null;
   private readonly onKey = (e: KeyboardEvent) => {
@@ -125,7 +130,7 @@ export class DriveInput {
       steerSensitivity: Math.max(0.5, Math.min(1.5, opts.steerSensitivity ?? 1)),
       buttonScale: Math.max(0.6, Math.min(1.6, opts.buttonScale ?? 1)),
     };
-    if (this.opts.steerMode === 'tilt') window.addEventListener('deviceorientation', this.onTilt);
+    if (this.opts.steerMode === 'tilt') window.addEventListener('devicemotion', this.onTilt);
     window.addEventListener('keydown', this.onKey);
     window.addEventListener('keyup', this.onKey);
     window.addEventListener('blur', this.onBlur);
@@ -140,11 +145,12 @@ export class DriveInput {
     document.head.append(this.style);
     const root = document.createElement('div');
     root.className = this.opts.pedalsLeft ? 'nfs5-touch mirror' : 'nfs5-touch';
-    const scale = this.opts.buttonScale;
+    // Розмір кнопок: усі розміри й відступи нижніх кнопок множаться на --s (без накладання).
+    root.style.setProperty('--s', String(this.opts.buttonScale));
     const tilt = this.opts.steerMode === 'tilt';
     // iOS: доступ до нахилу — лише з жесту користувача.
     const askTilt = () => {
-      const D = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+      const D = (window.DeviceMotionEvent ?? {}) as unknown as { requestPermission?: () => Promise<string> };
       if (tilt && D.requestPermission) D.requestPermission().catch(() => undefined);
       root.removeEventListener('pointerdown', askTilt);
     };
@@ -153,15 +159,13 @@ export class DriveInput {
       const b = document.createElement('button');
       b.className = cls;
       b.innerHTML = html;
-      if (scale !== 1) {
-        // Масштаб від найближчого кута екрана.
-        const right = cls.includes('gas') || cls.includes('brake') || cls.includes('hand') ? !this.opts.pedalsLeft : this.opts.pedalsLeft;
-        b.style.transform = `scale(${scale})`;
-        b.style.transformOrigin = right ? 'right bottom' : 'left bottom';
-      }
       const down = (e: PointerEvent) => {
         e.preventDefault();
-        b.setPointerCapture?.(e.pointerId);
+        try {
+          b.setPointerCapture?.(e.pointerId);
+        } catch {
+          /* вказівник без захоплення (синтетичний, зник) — кнопка все одно тримається до pointerup */
+        }
         this.held.add(action);
         b.classList.add('on');
       };
@@ -229,7 +233,7 @@ export class DriveInput {
     window.removeEventListener('keydown', this.onKey);
     window.removeEventListener('keyup', this.onKey);
     window.removeEventListener('blur', this.onBlur);
-    window.removeEventListener('deviceorientation', this.onTilt);
+    window.removeEventListener('devicemotion', this.onTilt);
     this.touch?.remove();
     this.style?.remove();
   }

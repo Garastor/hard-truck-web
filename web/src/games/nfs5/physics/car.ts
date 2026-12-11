@@ -10,6 +10,7 @@
  */
 import type { Ground, GroundHit, Walls } from './ground';
 import { torqueAt, type CarSpec } from './params';
+import type { Damage } from './damage';
 
 /** Крок фізики оригіналу, с. */
 export const STEP = 1 / 32;
@@ -116,6 +117,9 @@ export class Car {
   traction = true;
   /** Сила удару в стіну за останній крок (для звуку), м/с. */
   impact = 0;
+  /** Пошкодження (physics/damage.ts); null — вимкнено. */
+  damage: Damage | null = null;
+  private ticks = 0;
   airTime = 0;
   onGround = true;
   readonly controls: CarControls = { steer: 0, throttle: 0, brake: 0, handbrake: false };
@@ -288,7 +292,10 @@ export class Car {
     const N = p.rpmPerMs[gi];
     const W = N * vf;
     const aW = Math.abs(W);
-    const aFull = torqueAt(p.torque, this.rpm) * p.accelPerLbFt[gi];
+    const dmg = this.damage;
+    // Пошкодження двигуна й коробки зменшують момент (0x4938a0, 0x493aa0).
+    const dmgTorque = dmg ? Math.max(0, (1 - dmg.engine / 300) * (1 - dmg.gearbox * 0.005)) : 1;
+    const aFull = torqueAt(p.torque, this.rpm) * p.accelPerLbFt[gi] * dmgTorque;
     let a: number;
     if (this.gear > 0 && vf < -0.5 && throttle > 0) {
       // Котиться назад на передній передачі — зупинка (оберти «від'ємні»).
@@ -384,13 +391,22 @@ export class Car {
     if (this.automatic) this.autoShift(v, throttle, slip);
 
     // Кермо: наздоганяє введення ≤12 од./тік; кут коліс — від швидкості.
-    const want = -c.steer * 127;
+    let want = -c.steer * 127;
+    const dmg = this.damage;
+    this.ticks++;
+    if (dmg) {
+      // Кермо тягне вбік від різниці передніх кутів (0x49f160) і смикається від підвіски раз на 4 тіки (0x493bc0).
+      want += (dmg.zones[2] - dmg.zones[0]) * 0.25;
+      const S = dmg.suspension;
+      if (S > 0 && this.ticks % 4 === 0) want += (this.random() - 0.5) * S * 0.5 * (v < 15 ? v / 15 : 1);
+    }
     this.steerUnits += Math.max(-12, Math.min(12, want - this.steerUnits));
     let lock = this.steerMax / 127;
     if (vf > 80) lock *= 80 / vf;
     const toe = p.toe; // ГІПОТЕЗА: додатне сходження звертає колеса досередини
-    const dl = (this.steerUnits - toe) * lock;
-    const dr = (this.steerUnits + toe) * lock;
+    // Пошкоджені передні кути зменшують кут свого колеса (зона 0 — ліве, 2 — праве, ×(1 − зона/512)).
+    const dl = (this.steerUnits - toe) * lock * (dmg ? 1 - dmg.zones[0] / 512 : 1);
+    const dr = (this.steerUnits + toe) * lock * (dmg ? 1 - dmg.zones[2] / 512 : 1);
     this.steerAngle = (this.steerAngle + this.steerUnits * lock) / 2;
 
     // Двигун і опір повітря.
@@ -432,15 +448,20 @@ export class Car {
     for (const i of inner) lim[i] -= dT / p.lateralSplit;
     if (vf > 5) {
       // ГІПОТЕЗА: притискна сила ×base (інакше f51·0,001·v мізерна).
-      lim[0] += (p.downforceFront * vf * base) / 2;
-      lim[1] += (p.downforceFront * vf * base) / 2;
-      lim[2] += (p.downforceRear * vf * base) / 2;
-      lim[3] += (p.downforceRear * vf * base) / 2;
+      const aero = this.damage ? Math.max(0, 1 - this.damage.aero * 0.005) : 1;
+      lim[0] += (aero * p.downforceFront * vf * base) / 2;
+      lim[1] += (aero * p.downforceFront * vf * base) / 2;
+      lim[2] += (aero * p.downforceRear * vf * base) / 2;
+      lim[3] += (aero * p.downforceRear * vf * base) / 2;
+    }
+    if (this.damage) {
+      const k = Math.max(0, 1 - this.damage.tires * 0.005);
+      for (let i = 0; i < 4; i++) lim[i] *= k;
     }
     for (let i = 0; i < 4; i++) lim[i] = Math.max(0.05, lim[i]);
 
     // Тяга: між осями за f7, на осі — за навантаженням; гальма — за f50.
-    let aBr = p.brakeDecel * brake;
+    let aBr = p.brakeDecel * brake * (this.damage ? Math.max(0, 1 - this.damage.brakes * 0.005) : 1);
     aBr = Math.min(aBr, 32 * Math.abs(vf));
     const brakeSign = vf >= 0 ? -1 : 1;
     const front = aEng * p.frontDrive, rear = aEng * (1 - p.frontDrive);
@@ -636,6 +657,8 @@ export class Car {
         this.vel[2] += iz;
         this.yawRate += ((rz * ix - rx * iz) / inertia) * 0.5;
         this.impact = Math.max(this.impact, j);
+        // Пошкодження від стіни: сила 3·|v·n| (0x498380).
+        this.damage?.hit(nx, nz, this.yaw, -3 * vn);
       }
     }
   }
