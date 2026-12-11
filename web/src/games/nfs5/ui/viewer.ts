@@ -19,6 +19,9 @@ import { useScreenColors } from '../render/screenColors';
 import { parseSkyTxt } from '../formats/skyTxt';
 import { parseSkyBin, type SkyBin } from '../formats/skyBin';
 import { trackSliceAxes, trackSlices } from '../formats/slices';
+import { buildCarParticles, type CarParticles } from '../render/carParticles';
+import { parseParticleIni } from '../formats/particles';
+import { buildCarGlares, lampIntensities, type CarGlares } from '../render/carGlares';
 import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
 
 const STYLE = `
@@ -97,14 +100,15 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   let animate: ((camera: THREE.Camera, dt: number) => void) | null = null;
   /** Небо й туман траси (render/sky.ts); `&sky=0` — без них. */
   let atmosphere: TrackAtmosphere | null = null;
-  /** Машина на трасі (`&withcar=993`): світло з `<траса>.map`. */
-  let onTrack: { car: CarScene; light: TrackCarLight | null } | null = null;
+  /** Машина на трасі (`&withcar=993`): світло з `<траса>.map`, відблиски ламп. */
+  type OnTrack = { car: CarScene; light: TrackCarLight | null; glares: CarGlares; lamps: () => Float32Array; fx: CarParticles | null; fxKind: string };
+  let onTrack: OnTrack | null = null;
   let road: THREE.Vector3[] = [];
   let roadAt = 0;
   let tpg: Tpg | null = null;
   /** Спільні текстури машин (ключ — ім'я файлу малими літерами, як у `.tpg`). */
   let shared: Map<string, Fsh> | null = null;
-  const state = { scene, camera, controls, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null, onTrack: null as { car: CarScene; light: TrackCarLight | null } | null };
+  const state = { scene, camera, controls, renderer, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null, onTrack: null as OnTrack | null };
   (window as unknown as { nfs5: unknown }).nfs5 = state;
 
   const setObject = (o: THREE.Object3D) => {
@@ -158,10 +162,11 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     shared ??= new Map(
       await Promise.all(NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await source.read(`CarModel/${f}`))] as const)),
     );
-    const c = buildCar(parseCrp(crpRaw), carTpg, carTpg.styles[styleIndex] ?? null, shared, {
+    const carCrp = parseCrp(crpRaw);
+    const c = buildCar(carCrp, carTpg, carTpg.styles[styleIndex] ?? null, shared, {
       paint: colors[colorIndex] ? { section: colors[colorIndex] } : null,
     });
-    return { c, tpg: carTpg, colors, colorIndex };
+    return { c, crp: carCrp, tpg: carTpg, colors, colorIndex };
   };
 
   const load = async (what: string, styleIndex = 0) => {
@@ -207,7 +212,21 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         onTrack = state.onTrack = null;
         const withCar = new URLSearchParams(location.search).get('withcar');
         if (withCar && (NFS5_CARS as readonly string[]).includes(withCar)) {
-          const { c } = await makeCar(withCar, 0);
+          const { c, crp: carCrp } = await makeCar(withCar, 0);
+          // Відблиски ламп (`&lamps=head,brake,left,right,hazard,reverse`).
+          const lampSet = new Set((new URLSearchParams(location.search).get('lamps') ?? '').split(','));
+          const glares = buildCarGlares(carCrp, parseFsh(await source.read('Render/common.fsh')));
+          c.group.add(glares.object);
+          const lampState = () =>
+            lampIntensities({
+              headlights: lampSet.has('head'),
+              brake: lampSet.has('brake'),
+              reverse: lampSet.has('reverse'),
+              left: lampSet.has('left'),
+              right: lampSet.has('right'),
+              hazard: lampSet.has('hazard'),
+              time: performance.now() / 1000,
+            });
           const [mapRaw, envRaw] = await Promise.all([
             source.read(`Track/${name}.map`).catch(() => null),
             source.read(`Track/${name}.env`).catch(() => null),
@@ -225,7 +244,16 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
               )
             : null;
           t.group.add(c.group);
-          onTrack = state.onTrack = { car: c, light };
+          // Частинки коліс для перевірки (`&fx=smoke|spray|dirt|grass|snow`): машина «ковзає» на місці.
+          const fxKind = new URLSearchParams(location.search).get('fx') ?? '';
+          const fx = fxKind
+            ? buildCarParticles(
+                parseParticleIni(await source.read('Render/carpart.ini')),
+                parseFsh(await source.read('Render/particle.fsh')),
+              )
+            : null;
+          if (fx) scene.add(fx.object);
+          onTrack = state.onTrack = { car: c, light, glares, lamps: lampState, fx, fxKind };
         }
         road = state.road = chainRoad(t.road);
         animate = t.update;
@@ -236,7 +264,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         camera.near = 0.5;
         camera.far = atmosphere && new URLSearchParams(location.search).get('cam') !== 'high' ? atmosphere.viewDistance : 20000;
         camera.updateProjectionMatrix();
-        info.dataset.base = `${name}: трикутників ${t.triangles}, матеріалів ${t.group.children.length}`;
+        info.dataset.base = `${name}: трикутників ${t.triangles}, сіток ${t.group.children.length}`;
         lookRoad(Number(new URLSearchParams(location.search).get('at') ?? 0));
       } else {
         const made = await makeCar(name, styleIndex);
@@ -290,6 +318,30 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     const dt = Math.min(clock.getDelta(), 0.1);
     controls.update();
     animate?.(camera, dt);
+    if (onTrack) {
+      onTrack.car.group.updateMatrixWorld();
+      onTrack.glares.update(camera, onTrack.lamps());
+      if (onTrack.fx) {
+        const g = onTrack.car.group;
+        const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(g.getWorldQuaternion(new THREE.Quaternion()));
+        const side = new THREE.Vector3(fwd.z, 0, -fwd.x);
+        const base = g.getWorldPosition(new THREE.Vector3());
+        const k = onTrack.fxKind;
+        const surface = { dirt: 2, grass: 3, snow: 9 }[k] ?? 1;
+        const wheels = [[1, 1.2], [-1, 1.2], [1, -1.2], [-1, -1.2]].map(([sx, sz]) => ({
+          pos: base.clone().addScaledVector(side, 0.75 * sx).addScaledVector(fwd, sz),
+          slip: 1,
+          surface,
+        }));
+        const speed = 20;
+        onTrack.fx.update(
+          { wheels, velocity: fwd.clone().multiplyScalar(speed), forward: fwd, speed, wet: k === 'spray' },
+          dt,
+          camera,
+          renderer.getDrawingBufferSize(new THREE.Vector2()).y,
+        );
+      }
+    }
     if (atmosphere) {
       atmosphere.update(camera, dt);
       atmosphere.render(renderer, scene, camera);
