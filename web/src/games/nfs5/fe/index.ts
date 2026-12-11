@@ -629,14 +629,31 @@ export async function runFrontEnd(
     return items;
   };
 
+  /**
+   * Машини суперників для їзди (поля сесії «Їзда»: `opponentCarId` — одна для всіх, `opponentCars` — по черзі; номери
+   * `nfs5.car`). Тип — окремо, доки `DriveOptions` у цій гілці їх не має; через адресу їх передає `app.ts`.
+   */
+  type OpponentCars = { opponentCarId?: number; opponentCars?: number[] };
+  const withOpponents = (o: Omit<DriveOptions, 'onExit'>, extra: OpponentCars): Omit<DriveOptions, 'onExit'> => ({ ...o, ...extra });
+
+  /** Кар'єра: випадкові машини з дозволених подією (*гіпотеза* — машин суперників з nfs5.trn не розібрано). */
+  const eventOpponentCars = (e: TrnEvent): number[] => {
+    const pool = e.cars.filter((id) => {
+      const r = carById(id);
+      return r && models.has(r.crp.toLowerCase());
+    });
+    return pool.length ? Array.from({ length: e.opponents }, () => pool[Math.floor(Math.random() * pool.length)]) : [];
+  };
+
   const play = () => {
     const c = car();
     save(s);
-    const opts: Omit<DriveOptions, 'onExit'> = {
+    const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
+    const opts = withOpponents({
       track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage,
-    };
+    }, opp ? { opponentCarId: opp.id } : {});
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
@@ -664,11 +681,12 @@ export async function runFrontEnd(
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
-    start({
+    const oppCars = eventOpponentCars(e);
+    start(withOpponents({
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: Math.min(2, skillLevel(race.skill)), damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
-    });
+    }, oppCars.length ? { opponentCars: oppCars } : {}));
   };
 
   /** «Тренування» на екрані заїздів: показаний заїзд без суперників і без зарахування (машина з гаража). */
