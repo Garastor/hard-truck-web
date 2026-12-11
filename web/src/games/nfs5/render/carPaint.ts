@@ -11,10 +11,23 @@
  * (stripepackage 0) усі зони — color1; зі смугами (2) — широкі смуги 230 і бічна 166 — color2, тонкі облямівки
  * 179/77 — color3, проміжок 153 — color1. Таблиця `STRIPE_ZONES` — єдине місце, яке правити.
  */
-import type { ClrSection } from '../formats/clr';
+import type { FileSource } from '@shared/source';
+import { parseClr, type ClrSection } from '../formats/clr';
 
 export interface CarPaint {
   section: ClrSection;
+}
+
+/**
+ * Фарба машини `crp` секції `color` (з 0) з `CarModel/<crp>.clr` — для `buildCar(…, { paint })`. Немає файлу (16
+ * машин без `.clr`) чи секції — null: текстура як є.
+ */
+export async function loadCarPaint(source: FileSource, crp: string, color = 0): Promise<CarPaint | null> {
+  const raw = await source.read(`CarModel/${crp}.clr`).catch(() => null);
+  if (!raw) return null;
+  const sections = parseClr(raw);
+  const section = sections[Math.max(0, Math.min(color, sections.length - 1))];
+  return section ? { section } : null;
 }
 
 /** Альфа → номер кольору `.clr` (з 0) для машин зі смугами. */

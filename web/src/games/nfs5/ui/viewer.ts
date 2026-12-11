@@ -11,11 +11,14 @@ import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
 import { parseClr } from '../formats/clr';
-import { buildCar, buildTrack } from '../render/crpScene';
+import { buildCar, buildTrack, sceneObjects, type CarScene, type TrackObject } from '../render/crpScene';
+import { parseScn } from '../formats/trackData';
+import { parseCarLightMap } from '../formats/carLightMap';
+import { sunDirection, trackCarLight, type TrackCarLight } from '../render/carLight';
 import { useScreenColors } from '../render/screenColors';
 import { parseSkyTxt } from '../formats/skyTxt';
-import { parseSkyBin } from '../formats/skyBin';
-import { trackSlices } from '../formats/slices';
+import { parseSkyBin, type SkyBin } from '../formats/skyBin';
+import { trackSliceAxes, trackSlices } from '../formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
 
 const STYLE = `
@@ -90,12 +93,14 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   let animate: ((camera: THREE.Camera, dt: number) => void) | null = null;
   /** Небо й туман траси (render/sky.ts); `&sky=0` — без них. */
   let atmosphere: TrackAtmosphere | null = null;
+  /** Машина на трасі (`&withcar=993`): світло з `<траса>.map`. */
+  let onTrack: { car: CarScene; light: TrackCarLight | null } | null = null;
   let road: THREE.Vector3[] = [];
   let roadAt = 0;
   let tpg: Tpg | null = null;
   /** Спільні текстури машин (ключ — ім'я файлу малими літерами, як у `.tpg`). */
   let shared: Map<string, Fsh> | null = null;
-  const state = { scene, camera, controls, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null };
+  const state = { scene, camera, controls, current: null as THREE.Object3D | null, road: [] as THREE.Vector3[], atmosphere: null as TrackAtmosphere | null, onTrack: null as { car: CarScene; light: TrackCarLight | null } | null };
   (window as unknown as { nfs5: unknown }).nfs5 = state;
 
   const setObject = (o: THREE.Object3D) => {
@@ -119,10 +124,40 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     // Ракурс гравця за машиною (як камера погоні оригіналу): 7 м позаду, 2,5 м над дорогою, погляд уперед уздовж
     // траси; `&cam=high` — огляд згори.
     const high = new URLSearchParams(location.search).get('cam') === 'high';
+    if (onTrack && current) {
+      // Машина на поверхні дороги: промінь згори вниз на трасу.
+      const ray = new THREE.Raycaster(p.clone().add(new THREE.Vector3(0, 20, 0)), new THREE.Vector3(0, -1, 0));
+      const car = onTrack.car.group;
+      car.visible = false;
+      const hit = ray.intersectObject(current, true).find((h) => h.object.visible);
+      car.visible = true;
+      car.position.set(p.x, hit ? hit.point.y : p.y, p.z);
+      car.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
+      onTrack.light?.update(onTrack.car.light, car.position);
+    }
     controls.target.copy(p).addScaledVector(dir, high ? 0 : 30).add(new THREE.Vector3(0, high ? 0 : 1, 0));
     camera.position.copy(p).addScaledVector(dir, high ? -25 : -7).add(new THREE.Vector3(0, high ? 10 : 2.5, 0));
     controls.update();
     info.textContent = `${info.dataset.base ?? ''} · ділянка ${roadAt + 1}/${road.length}`;
+  };
+
+  /** Машина з фарбою з `.clr` (`&color=N`, з 1) у стилі кузова styleIndex. */
+  const makeCar = async (name: string, styleIndex: number) => {
+    const [crpRaw, tpgRaw, clrRaw] = await Promise.all([
+      source.read(`CarModel/${name}.crp`),
+      source.read(`CarModel/${name}.tpg`),
+      source.read(`CarModel/${name}.clr`).catch(() => null),
+    ]);
+    const colors = clrRaw ? parseClr(clrRaw) : [];
+    const colorIndex = Math.min(Number(new URLSearchParams(location.search).get('color') ?? 1), colors.length) - 1;
+    const carTpg = parseTpg(tpgRaw);
+    shared ??= new Map(
+      await Promise.all(NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await source.read(`CarModel/${f}`))] as const)),
+    );
+    const c = buildCar(parseCrp(crpRaw), carTpg, carTpg.styles[styleIndex] ?? null, shared, {
+      paint: colors[colorIndex] ? { section: colors[colorIndex] } : null,
+    });
+    return { c, tpg: carTpg, colors, colorIndex };
   };
 
   const load = async (what: string, styleIndex = 0) => {
@@ -138,9 +173,14 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
       if (kind === 'track') {
         const [crpRaw, fshRaw] = await Promise.all([source.read(`Track/${name}.crp`), source.read(`Track/${name}.fsh`)]);
         const crp = parseCrp(crpRaw);
-        const t = buildTrack(crp, parseFsh(fshRaw));
+        // Об'єкти сцени: `&scene=st22` — сцена події `<траса>_st22.scn`, типово — старт/фініш `<траса>_fstart.scn`.
+        const sceneName = new URLSearchParams(location.search).get('scene') ?? 'fstart';
+        const scnRaw = await source.read(`Track/${name}_${sceneName}.scn`).catch(() => null);
+        const objects: TrackObject[] = scnRaw ? sceneObjects(parseScn(new TextDecoder('latin1').decode(scnRaw))) : [];
+        const t = buildTrack(crp, parseFsh(fshRaw), objects);
         const skyNames = NFS5_SKY[name];
         atmosphere = null;
+        let skyBin: SkyBin | null = null;
         if (skyNames && new URLSearchParams(location.search).get('sky') !== '0') {
           try {
             const [txt, skyFsh, bin] = await Promise.all([
@@ -151,7 +191,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
             atmosphere = buildAtmosphere({
               levels: parseSkyTxt(new TextDecoder('latin1').decode(txt)),
               fsh: parseFsh(skyFsh),
-              bin: parseSkyBin(bin),
+              bin: (skyBin = parseSkyBin(bin)),
               slices: trackSlices(crp),
             });
           } catch (e) {
@@ -160,6 +200,29 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         }
         state.atmosphere = atmosphere;
         setObject(t.group);
+        onTrack = state.onTrack = null;
+        const withCar = new URLSearchParams(location.search).get('withcar');
+        if (withCar && (NFS5_CARS as readonly string[]).includes(withCar)) {
+          const { c } = await makeCar(withCar, 0);
+          const [mapRaw, envRaw] = await Promise.all([
+            source.read(`Track/${name}.map`).catch(() => null),
+            source.read(`Track/${name}.env`).catch(() => null),
+          ]);
+          const slices = trackSlices(crp);
+          (state as unknown as { slices: Float32Array }).slices = slices;
+          // Сітка кольорів траси будується до того, як машина стане дитиною групи траси.
+          const light = mapRaw
+            ? trackCarLight(
+                parseCarLightMap(mapRaw),
+                t.group,
+                slices,
+                sunDirection(skyBin?.dome.sun ?? null),
+                envRaw ? { env: parseFsh(envRaw), axes: trackSliceAxes(crp) } : null,
+              )
+            : null;
+          t.group.add(c.group);
+          onTrack = state.onTrack = { car: c, light };
+        }
         road = state.road = chainRoad(t.road);
         animate = t.update;
         styleSel.hidden = true;
@@ -172,25 +235,15 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         info.dataset.base = `${name}: трикутників ${t.triangles}, матеріалів ${t.group.children.length}`;
         lookRoad(Number(new URLSearchParams(location.search).get('at') ?? 0));
       } else {
-        const [crpRaw, tpgRaw, clrRaw] = await Promise.all([
-          source.read(`CarModel/${name}.crp`),
-          source.read(`CarModel/${name}.tpg`),
-          source.read(`CarModel/${name}.clr`).catch(() => null),
-        ]);
-        const colors = clrRaw ? parseClr(clrRaw) : [];
-        const colorIndex = Math.min(Number(new URLSearchParams(location.search).get('color') ?? 1), colors.length) - 1;
-        const crp = parseCrp(crpRaw);
-        tpg = parseTpg(tpgRaw);
-        const st = tpg.styles[styleIndex] ?? null;
+        const made = await makeCar(name, styleIndex);
+        const { c, colors, colorIndex } = made;
+        tpg = made.tpg;
         styleSel.replaceChildren(...(tpg.styles.length ? tpg.styles.map((s, i) => new Option(s.name, String(i))) : [new Option('—', '0')]));
         styleSel.value = String(styleIndex);
         styleSel.hidden = tpg.styles.length < 2;
         if (styleIndex) url.searchParams.set('style', String(styleIndex));
-        shared ??= new Map(
-          await Promise.all(NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await source.read(`CarModel/${f}`))] as const)),
-        );
-        const c = buildCar(crp, tpg, st, shared, { paint: colors[colorIndex] ? { section: colors[colorIndex] } : null });
         setObject(c.group);
+        onTrack = state.onTrack = null;
         animate = null;
         atmosphere = state.atmosphere = null;
         scene.fog = null;

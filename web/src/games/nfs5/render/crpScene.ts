@@ -8,6 +8,7 @@
  * кутів лишаємо як є — у Three.js лицьова якраз та, що проти годинникової.
  */
 import * as THREE from 'three';
+import { createCarLight, litCarMaterial, type CarLight } from './carLight';
 import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
@@ -118,7 +119,6 @@ function bake(m: CrpMesh, matrix: THREE.Matrix4): void {
 }
 
 /** Тип об'єкта траси — 2 символи в Base (0x44): 0 — геометрія світу, `ST`/`BU` — дерева й будівлі на своїх місцях. */
-const trackCode = (a: CrpArticle) => (a.base && a.base.geometry ? String.fromCharCode(a.base.geometry, a.base.type) : '');
 
 /**
  * Траса: статті LOD 0, злиті за матеріалами (≈ 200 викликів малювання замість тисяч). Розставлені об'єкти
@@ -126,18 +126,94 @@ const trackCode = (a: CrpArticle) => (a.base && a.base.geometry ? String.fromCha
  * `100k_Rigid1_SGN`, машини, люди — тип у Base, без зсуву) лежать у нулі й не показуються: їх розставляють інші
  * дані траси (наступні етапи).
  */
-export function buildTrack(crp: Crp, fsh: Fsh): TrackScene {
+/**
+ * 4-символьний тип статті (частина `Base`, +0x44): у шаблонів-«смекаблів» — `CONE`, `ARW1`…`ARW4`, `ENDW`, `FNSH`,
+ * `BX01`…`BX15` (уламки ExplodingBox)…; ці ж коди стоять у `GEOM_ELEMENT` сцен `*.scn`. У розставлених об'єктів
+ * (`STRE`, `BUSH`, `PILR`, `SIGN`…) — їхній клас. null — коду немає.
+ */
+export function articleTypeCode(crp: Crp, a: CrpArticle): string | null {
+  const b = a.parts.find((p) => p.tag === 'Base');
+  if (!b || b.length < 0x48) return null;
+  const cc = String.fromCharCode(...crp.data.subarray(b.offset + 0x44, b.offset + 0x48)).replace(/[\0 ]+$/, '');
+  return /^[A-Z0-9][A-Z0-9?]{1,3}$/.test(cc) ? cc : null;
+}
+
+/**
+ * Шаблон бібліотеки (69 у кожній трасі): має тип у `Base` і стоїть ближче 20 м від нуля (стрілки — на висоті 9–13 м,
+ * FinishLine — у (3, 0, 3), уламки ящика — ±1 м). Розставлені об'єкти — не ближче 59 м від нуля.
+ */
+export function isTemplate(crp: Crp, a: CrpArticle, matrix: THREE.Matrix4 | null): boolean {
+  return !!matrix && new THREE.Vector3().setFromMatrixPosition(matrix).length() < 20 && articleTypeCode(crp, a) !== null;
+}
+
+/**
+ * Об'єкт сцени траси (`GEOM_ELEMENT` у `*.scn`, у системі гри — як `ScnElement` formats/trackData.ts). Перший рядок
+ * чисел елемента: `? <тип> ? ? -1 ? ? sx sy sz` — тип шаблону (u32, молодший байт — перший символ: CONE, ARW1, ENDW,
+ * FNSH…) і масштаб у відсотках за осями шаблону (FNSH — 61,5: квадрат 6 м стає 3,7 м — рівно відстанню між двома
+ * елементами фінішу); решта чисел (прапорці «смекабла»?) — невідомі.
+ */
+export interface TrackObject {
+  code: string;
+  scale: [number, number, number];
+  pos: { x: number; y: number; z: number };
+  rows: [{ x: number; y: number; z: number }, { x: number; y: number; z: number }, { x: number; y: number; z: number }];
+}
+
+/** Об'єкти `GEOM_ELEMENT` сцени (elements — `parseScn(...)` з formats/trackData.ts). */
+export function sceneObjects(elements: { kind: string; pos: TrackObject['pos']; rows: TrackObject['rows']; lines: number[][] }[]): TrackObject[] {
+  const out: TrackObject[] = [];
+  for (const e of elements) {
+    if (e.kind !== 'GEOM') continue;
+    const v = (e.lines[0]?.[1] ?? 0) >>> 0;
+    let code = '';
+    for (let i = 0; i < 4; i++) code += String.fromCharCode((v >>> (8 * i)) & 0xff);
+    const l = e.lines[0] ?? [];
+    const pct = (k: number) => (Number.isFinite(l[k]) && l[k] > 0 ? l[k] / 100 : 1);
+    out.push({ code: code.replace(/[\0 ]+$/, ''), scale: [pct(7), pct(8), pct(9)], pos: e.pos, rows: e.rows });
+  }
+  return out;
+}
+
+export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): TrackScene {
   const byMaterial = new Map<number, CrpMesh[]>();
   const road: THREE.Vector3[] = [];
   let triangles = 0;
+  // Шаблони за типом: вершини шаблону — у просторі бібліотеки навколо його `tr` (FinishLine — 0…6 м навколо (3, 0, 3),
+  // конус уже масштабований), тож локальна геометрія — вершина мінус горизонтальне перенесення `tr` (ГІПОТЕЗА: висоту
+  // не віднімаємо — опора шаблону на землі; інакше фініш тоне в дорозі, а стрілки ARW — наполовину під землею).
+  // Розставляє їх матриця елемента сцени (рядки: уперед, угору, убік — як Direct3D, вектор-рядок × матриця).
+  if (objects.length) {
+    const templates = new Map<string, { article: CrpArticle; offset: THREE.Vector3 }>();
+    for (const a of crp.articles) {
+      const tr = articleTransform(crp, a, 0);
+      const matrix = tr ? new THREE.Matrix4().fromArray(tr) : null;
+      const code = isTemplate(crp, a, matrix) ? articleTypeCode(crp, a) : null;
+      if (code && matrix && !templates.has(code)) templates.set(code, { article: a, offset: new THREE.Vector3().setFromMatrixPosition(matrix) });
+    }
+    for (const o of objects) {
+      const t = templates.get(o.code);
+      if (!t) continue;
+      const [f, u, sd] = o.rows;
+      const place = new THREE.Matrix4()
+        .fromArray([f.x, f.y, f.z, 0, u.x, u.y, u.z, 0, sd.x, sd.y, sd.z, 0, o.pos.x, o.pos.y, o.pos.z, 1])
+        .multiply(new THREE.Matrix4().makeScale(...o.scale))
+        .multiply(new THREE.Matrix4().makeTranslation(-t.offset.x, 0, -t.offset.z));
+      for (const m of articleMeshes(crp, t.article, 0)) {
+        bake(m, place);
+        const list = byMaterial.get(m.material) ?? [];
+        list.push(m);
+        byMaterial.set(m.material, list);
+        triangles += m.positions.length / 9;
+      }
+    }
+  }
   for (const a of crp.articles) {
     const tr = articleTransform(crp, a, 0);
     const matrix = tr ? new THREE.Matrix4().fromArray(tr) : null;
-    const code = trackCode(a);
-    const placed = !!matrix && new THREE.Vector3().setFromMatrixPosition(matrix).length() > 1;
-    // Шаблони в нулі (бібліотека «смекаблів» подій: конуси, ящики, люди, машини — розставляють їх `*_st*.scn`) не
-    // показуємо; статті без `tr` (ліхтарі `PI` Монако, гелікоптер) — уже у світових координатах.
-    if (code && code !== 'ST' && code !== 'BU' && matrix && !placed) continue;
+    // Шаблони біля нуля (бібліотека «смекаблів»: конуси, стрілки, фініш, ящики, люди, машини — розставляють їх
+    // `GEOM_ELEMENT` сцен `*.scn`) не показуємо; статті без `tr` (ліхтарі `PI` Монако, гелікоптер) — уже у світових
+    // координатах.
+    if (isTemplate(crp, a, matrix)) continue;
     const meshes = articleMeshes(crp, a, 0);
     for (const m of meshes) {
       if (matrix) bake(m, matrix);
@@ -287,6 +363,11 @@ export function inStyle(a: CrpArticle, style: TpgStyle | null): boolean {
 
 export interface CarScene {
   group: THREE.Group;
+  /**
+   * Світло машини (render/carLight.ts): машину освітлюють ці кольори, а не світла сцени. На трасі — щокадру
+   * `trackCarLight(...).update(car.light, позиція)`; без траси — типове світло.
+   */
+  light: CarLight;
   triangles: number;
   /** Статті, що потрапили в модель (для налагодження). */
   shown: string[];
@@ -297,6 +378,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const pages = carPages(crp, tpg, shared, style, look);
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
+  const light = createCarLight();
   const materialFor = (mi: number) => {
     let m = materials.get(mi);
     if (!m) {
@@ -305,7 +387,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
       // напівпрозоре змішування.
       const glass = def?.name === 'CarWindow';
-      m = new THREE.MeshLambertMaterial({
+      const basic = new THREE.MeshBasicMaterial({
         map: tex,
         color: tex ? 0xffffff : 0x888888,
         alphaTest: glass ? 0 : 0.03,
@@ -313,6 +395,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         depthWrite: !glass,
         side: THREE.FrontSide,
       });
+      litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv');
+      m = basic;
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       materials.set(mi, m);
     }
@@ -342,5 +426,5 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     group.add(node);
     shown.push(a.name);
   }
-  return { group, triangles, shown };
+  return { group, light, triangles, shown };
 }
