@@ -67,11 +67,11 @@ let box: { path: string; handle: MovieHandle } | null = null;
  * Ролик у полі екрана (MOVIEBOX `chroniclemoviemain.lay`), зі звуком, один раз. null — програвача немає (екран
  * показує заглушку). Інший шлях зупиняє попередній ролик.
  */
-export function boxMovie(path: string): MovieHandle | null {
+export function boxMovie(path: string, muted = false): MovieHandle | null {
   if (!player) return null;
   if (box?.path !== path) {
     box?.handle.stop();
-    const handle = player(path, {});
+    const handle = player(path, { muted });
     box = handle ? { path, handle } : null;
   }
   return box?.handle ?? null;
