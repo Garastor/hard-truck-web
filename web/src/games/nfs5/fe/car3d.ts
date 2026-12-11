@@ -2,7 +2,7 @@
  * 3D-машина в полі `NFS5.3DCAR` макета (швидкі перегони): модель з `CarModel/<crp>.crp` у стилі кузова з
  * `nfs5.car`, повільно обертається. Малюється спільним рендерером гри в прямокутнику поля (ножиці WebGL), меню над
  * нею прозоре в цьому місці. Збирання моделі — `render/crpScene.ts` (сесія «Вигляд»), тут лише сцена й камера.
- * У оригіналі машина стоїть у 3D-гаражі (`room=ID_GARAGE`, `FEData/Models/garage.crp`) — *ще не відтворено*.
+ * На екранах з 3D-кімнатою (`room=`, fe/menuRoom.ts) машину (`carScene`) забирає кімната, а цей клас не малює.
  */
 import * as THREE from 'three';
 import type { FileSource } from '@shared/source';
@@ -11,13 +11,14 @@ import type { ClrSection } from '../formats/clr';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
-import { buildCar } from '../render/crpScene';
+import { buildCar, type CarScene } from '../render/crpScene';
 
 export class Car3d {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(30, 2, 0.1, 100);
   private holder = new THREE.Group();
   private current: THREE.Group | null = null;
+  private currentScene: CarScene | null = null;
   private shared: Promise<Map<string, Fsh>> | null = null;
   private wanted = '';
   /** Прямокутник поля в CSS-пікселях (null — сховано). */
@@ -54,20 +55,27 @@ export class Car3d {
     ]);
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
-    const car = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint: paint ? { section: paint } : null }).group;
+    const built = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint: paint ? { section: paint } : null });
+    const car = built.group;
     const box = new THREE.Box3().setFromObject(car);
     const c = box.getCenter(new THREE.Vector3());
     car.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));
     if (this.current) {
-      this.holder.remove(this.current);
+      this.current.removeFromParent();
       dispose(this.current);
     }
     this.current = car;
+    this.currentScene = built;
     this.holder.add(car);
     const size = box.getSize(new THREE.Vector3());
     const r = Math.max(size.x, size.z) * 0.62;
     this.camera.position.set(0, size.y * 0.9 + r * 0.2, r * 1.75);
     this.camera.lookAt(0, size.y * 0.35, 0);
+  }
+
+  /** Машина, що показана (для 3D-кімнати меню), null — ще немає чи сховано. */
+  get carScene(): CarScene | null {
+    return this.rect ? this.currentScene : null;
   }
 
   hide(): void {
@@ -88,6 +96,16 @@ export class Car3d {
       gl.clear();
     }
     if (!r || !this.current) return;
+    // Машину могла забрати 3D-кімната (fe/menuRoom.ts) — повернути, вирівняти як при показі.
+    if (this.current.parent !== this.holder) {
+      this.current.rotation.set(0, 0, 0);
+      this.current.position.set(0, 0, 0);
+      this.current.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(this.current);
+      const c = box.getCenter(new THREE.Vector3());
+      this.current.position.set(-c.x, -box.min.y, -c.z);
+      this.holder.add(this.current);
+    }
     this.holder.rotation.y = time * 0.35;
     this.camera.aspect = r.w / r.h;
     // Кадр підібрано під широке поле швидких перегонів (≈2.3 : 1); у вужчому — відсуваємо (менший zoom).
@@ -106,6 +124,7 @@ export class Car3d {
   destroy(): void {
     if (this.current) dispose(this.current);
     this.current = null;
+    this.currentScene = null;
     this.renderer.setScissorTest(false);
   }
 }

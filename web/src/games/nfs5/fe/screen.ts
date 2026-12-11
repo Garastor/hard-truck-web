@@ -57,6 +57,8 @@ export interface Bindings {
   visible?(item: LayItem): boolean;
   /** Підкладка під овалом/машиною: прямокутник у координатах 640×480. */
   underlay?(g: CanvasRenderingContext2D, item: LayItem, x: number, y: number, w: number, h: number): void;
+  /** Тло екрана прозоре (за меню — 3D-кімната, fe/menuRoom.ts). */
+  transparent?(): boolean;
   /** Додаткове малювання поверх (картинки трас тощо). */
   overlay?(g: CanvasRenderingContext2D, time: number): void;
   /** Підставити в текст ім'я гравця тощо (`%s` у текстах Factory Driver). */
@@ -172,7 +174,7 @@ export class ScreenPainter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[] {
     const hits: Hit[] = [];
     const [main, ...under] = this.prep.layouts;
-    if (main.items.some((it) => it.id === 'NFS5.3DCAR')) g.clearRect(0, 0, W, H);
+    if (main.items.some((it) => it.id === 'NFS5.3DCAR') || this.bind.transparent?.()) g.clearRect(0, 0, W, H);
     else {
       g.fillStyle = '#000';
       g.fillRect(0, 0, W, H);
