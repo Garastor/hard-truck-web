@@ -348,6 +348,8 @@ export async function runFrontEnd(
   menuRoom.movieFrame = () => ovalMovie(1)?.frame() ?? null;
   // Налагодження: window.nfs5menu.room — кімната (id, frameMs, render), view.rect — прямокутник сцени.
   (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect };
+  // Кімната меню — на весь екран (як заїзд); макет лишається 4:3 по центру.
+  view.fullBleed = () => menuRoom.id !== null && !intro;
   /** Салон: номер машини, з яким кімната бачила її востаннє (для напрямку переїзду). */
   let roomDealerIdx = -1;
   // Повтори заїздів (loadreplay.lay): список ReplayMeta (найновіші першими) і вибраний рядок.
