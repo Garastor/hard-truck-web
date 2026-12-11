@@ -65,7 +65,10 @@ export function applyParts(sim: SimData, parts: PartPhysics[], ai?: string | nul
   if (!parts.length || (ai && NO_PARTS.test(ai))) return s;
   const peak0 = Math.max(0, ...sim.torqueLbFt);
   const muScale = (k: number) => (s.grip *= k);
-  for (const x of parts.slice(0, 20)) {
+  // Заміна двигуна — першою, додатки (вихлоп, чип…) — після неї (ГІПОТЕЗА: слоти оригіналу мають сталий порядок, у
+  // меню порту куплений двигун дописується в кінець і інакше стер би додатки).
+  const order = parts.slice(0, 20).sort((a, b) => +(b.type === 1 && b.name === 'Engine') - +(a.type === 1 && a.name === 'Engine'));
+  for (const x of order) {
     if (!x.type) continue;
     s.mass += x.mass;
     s.topSpeedMph /= x.vmaxPct * 0.01 + 1;
@@ -125,5 +128,103 @@ export function applyParts(sim: SimData, parts: PartPhysics[], ai?: string | nul
   // Найбільша швидкість росте з піком моменту: × (пік/пік_файлу + 3)/4.
   const peak = Math.max(0, ...s.torqueLbFt);
   if (peak0 > 0) s.topSpeedMph *= (peak / peak0 + 3) * 0.25;
+  return s;
+}
+
+/**
+ * Налаштування гаража (екран `carsetup`/`gearratio` оригіналу, `0x4f29a0` — межі й кроки, `0x4ef500` — заводські).
+ * Значення — як на повзунках оригіналу; немає поля — заводське.
+ */
+export interface DriveTuning {
+  /** Притискна сила перед/зад, 0…100, крок 1 (50). */
+  downforceF?: number;
+  downforceR?: number;
+  /** Гальмівний баланс (перед), 30…70 %, крок 1 (50). */
+  brakeBias?: number;
+  /** Висота кузова, −20…20 мм, крок 1 (0) — замінює заниження від пружин. */
+  rideHeight?: number;
+  /** Хід підвіски, −30…30 мм, крок 1 (0). */
+  suspension?: number;
+  /** Сходження, −5…5, крок 0,1 (0). */
+  steeringToe?: number;
+  /** Жорсткість амортизаторів, 0,7…1,5, крок 0,01 (1). */
+  shockRate?: number;
+  /** Тиск шин перед/зад, 25…45 psi, крок 1 (30). */
+  tireF?: number;
+  tireR?: number;
+  /**
+   * Додатки до передавальних чисел (GearN), крок 0,05: [0] — задня (Gear0, ±0,5), [1…6] — передачі 1…6 (±0,5, ±0,45,
+   * −0,4…0,405, ±0,35, ±0,3, ±0,25), [7] — головна пара (Gear7, ±0,5). Призначення — за підписами `carsetup.lay`
+   * (Gear0 навпроти «REVERSE», Gear7 — «FINAL»).
+   */
+  gears?: number[];
+}
+
+/** Межі повзунків оригіналу: [мін, макс, крок, заводське]. */
+export const TUNING_RANGE: Record<Exclude<keyof DriveTuning, 'gears'>, [number, number, number, number]> = {
+  downforceF: [0, 100, 1, 50],
+  downforceR: [0, 100, 1, 50],
+  brakeBias: [30, 70, 1, 50],
+  rideHeight: [-20, 20, 1, 0],
+  suspension: [-30, 30, 1, 0],
+  steeringToe: [-5, 5, 0.1, 0],
+  shockRate: [0.7, 1.5, 0.01, 1],
+  tireF: [25, 45, 1, 30],
+  tireR: [25, 45, 1, 30],
+};
+/** Межі додатків передач [Gear0 … Gear7]: ± (Gear3 — −0,4…+0,405). */
+export const GEAR_RANGE: [number, number][] = [[-0.5, 0.5], [-0.5, 0.5], [-0.45, 0.45], [-0.4, 0.405], [-0.35, 0.35], [-0.3, 0.3], [-0.25, 0.25], [-0.5, 0.5]];
+
+/**
+ * Налаштування гаража у фізиці (кінець `0x49cb50`, після деталей; `cfg+0xF0…0x140`, числа 16.16). Одиниці порту —
+ * файлові: баланс і згасання — %, хід і висота — мм.
+ */
+export function applyTuning<T extends SimData>(sim: T, t: DriveTuning): T {
+  const s: T = { ...sim, gears: [...sim.gears] };
+  const v = (k: Exclude<keyof DriveTuning, 'gears'>) => {
+    const [lo, hi, , def] = TUNING_RANGE[k];
+    const x = t[k];
+    return typeof x === 'number' && Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : def;
+  };
+  // Притискна сила: множник (x·0,02 + 1)/2, найбільша швидкість ÷ (F + R + 3)/5.
+  const fF = (v('downforceF') * 0.02 + 1) * 0.5;
+  const fR = (v('downforceR') * 0.02 + 1) * 0.5;
+  s.topSpeedMph /= (fF + fR + 3) * 0.2;
+  s.downforceFront *= fF;
+  s.downforceRear *= fR;
+  // Передачі: додатки до головної пари й до передач (нейтраль не чіпається).
+  const g = t.gears ?? [];
+  const add = (i: number) => {
+    const x = g[i];
+    return typeof x === 'number' && Number.isFinite(x) ? Math.max(GEAR_RANGE[i][0], Math.min(GEAR_RANGE[i][1], x)) : 0;
+  };
+  s.finalDrive += add(7);
+  for (let i = 1; i <= 6; i++) if (s.gears.length > i + 1) s.gears[i + 1] += add(i);
+  if (s.gears.length) s.gears[0] += add(0);
+  // Баланс гальм: частка перед += (x/100 − 0,5)/2.
+  s.brakeFront += (v('brakeBias') - 50) * 0.5;
+  // Сходження.
+  s.toe += v('steeringToe');
+  // Амортизатори: жорсткість × (x + 2)/3, μ × (ж + 9)/10, згасання += (1 − x)·0,2, крен ÷ (ж + 1)/2.
+  const rate = v('shockRate');
+  s.stiffness *= (rate + 2) / 3;
+  s.grip *= (s.stiffness + 9) * 0.1;
+  s.pitchDamp += (1 - rate) * 20;
+  s.rollDamp += (1 - rate) * 20;
+  s.rollGain /= (s.stiffness + 1) * 0.5;
+  // Хід підвіски: += x мм, μ і крен × / ÷ (1 + x/1000).
+  const susp = v('suspension');
+  s.travel += susp;
+  s.grip *= susp * 0.001 + 1;
+  s.rollGain /= susp * 0.001 + 1;
+  // Висота кузова: заниження = x мм (замінює пружини), крен ÷ (6·x/1000 + 1). Без поля — як після деталей.
+  if (typeof t.rideHeight === 'number') s.lowering = v('rideHeight');
+  s.rollGain /= s.lowering * 0.006 + 1;
+  // Тиск шин: x/30 (нижче 1 — ще × 10/11); μ × (F + R + 8)/10, частка ваги перед × (2F/(F + R) + 1)/2.
+  const tire = (x: number) => (x / 30 < 1 ? (x / 30) * (10 / 11) : x / 30);
+  const pF = tire(v('tireF'));
+  const pR = tire(v('tireR'));
+  s.grip *= (pF + pR + 8) * 0.1;
+  s.weightFront *= ((2 * pF) / (pF + pR) + 1) * 0.5;
   return s;
 }
