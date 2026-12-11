@@ -146,6 +146,7 @@ export function buildRainDrops(points: THREE.Vector3[], splt: FshImage | null, r
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
+    forceSinglePass: true,
     polygonOffset: true,
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,

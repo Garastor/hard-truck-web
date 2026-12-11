@@ -70,6 +70,8 @@ class System {
       depthWrite: false,
       side: THREE.DoubleSide,
       fog: false,
+      // Порядок трикутників не важливий: без другого проходу для прозорих двобічних.
+      forceSinglePass: true,
     });
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.name = `опади ${k.name}`;
