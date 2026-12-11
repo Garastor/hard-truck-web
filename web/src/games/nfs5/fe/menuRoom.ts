@@ -1,7 +1,7 @@
 /**
  * 3D-кімната за овалом меню (`room=` секції 0 макета; кімнати збирає `render/feRoom.ts` сесії «Вигляд», Docs/nfs5/look.md
  * §10а). Тут — лише під'єднання до меню: зміна кімнати з згасанням, машина, зала трас, ролик кімнати перемоги, кадр у
- * прямокутник сцени 640×480.
+ * весь екран (макет меню — 4:3 по центру).
  *
  * - `room=` порожнє — лишається поточна кімната; `ID_NONE` — кімнату гасимо й прибираємо (оригінал, 0x4e0d90).
  * - Зміна кімнати: стара гасне за `FADE_S`, потім збирається нова й розгоряється так само (*гіпотеза*: оригінал гасить за
@@ -17,6 +17,9 @@ import { buildRoom, type FeRoom, type RoomId } from '../render/feRoom';
 
 /** Тривалість згасання (і розгоряння) кімнати, с (*гіпотеза*). */
 export const FADE_S = 0.3;
+/** Повторні спроби зібрати кімнату після помилки (читання файлів, втрата контексту WebGL): кількість і пауза, с. */
+const RETRIES = 5;
+const RETRY_S = 1.5;
 /** Сторінка кімнати перемоги, на яку йде ролик (look.md §6н: img2, сторінка 5). */
 const VICTORY_MOVIE_PAGE = 5;
 
@@ -33,6 +36,8 @@ export class MenuRoom {
   /** Кімната, яку треба показати (може ще збиратися). */
   private wanted: RoomId = 'ID_NONE';
   private building: Promise<void> | null = null;
+  /** Невдалих спроб поспіль для `wanted`. */
+  private failures = 0;
   /** −1 — гасне, +1 — розгоряється, 0 — стоїть. */
   private fading = 0;
   private car: CarScene | null = null;
@@ -65,6 +70,7 @@ export class MenuRoom {
   setScreen(id: RoomId | null): void {
     if (id === null || id === this.wanted) return;
     this.wanted = id;
+    this.failures = 0;
     if (this.room && this.room.id !== id) this.fading = -1;
     else if (!this.room) void this.build();
   }
@@ -95,8 +101,20 @@ export class MenuRoom {
     if (this.building) return this.building;
     const id = this.wanted;
     this.building = (async () => {
-      const room = id === 'ID_NONE' ? null : await buildRoom(this.source, id).catch(() => null);
+      let failed = false;
+      const room = id === 'ID_NONE' ? null : await buildRoom(this.source, id).catch((e: unknown) => {
+        failed = true;
+        console.warn(`Кімната меню ${id} не зібралася (спроба ${this.failures + 1}):`, e);
+        return null;
+      });
       this.building = null;
+      // Помилка — ще кілька спроб (гараж має бути завжди, без пласкої картинки).
+      if (failed && this.wanted === id && this.failures < RETRIES) {
+        this.failures++;
+        setTimeout(() => this.wanted === id && !this.room && void this.build(), RETRY_S * 1000);
+        return;
+      }
+      if (!failed) this.failures = 0;
       if (this.wanted !== id) {
         room?.dispose();
         if (!this.room) void this.build();
@@ -133,7 +151,7 @@ export class MenuRoom {
   }
 
   /**
-   * Кадр: кімната в прямокутник сцени (CSS-пікселі, 640×480 × s). false — малювати нічого (кімнати немає чи вона ще
+   * Кадр: кімната на весь екран; `rect` — прямокутник макета 640×480 × s (CSS-пікселі), за ним — поле зору. false — малювати нічого (кімнати немає чи вона ще
    * збирається; тоді викликач стирає кадр сам).
    */
   render(time: number, rect: { x: number; y: number; s: number }): boolean {
@@ -169,17 +187,18 @@ export class MenuRoom {
     gl.setScissorTest(false);
     gl.setClearColor(0x000000, 1);
     gl.clear();
-    const rw = 640 * rect.s;
+    // Кімната — на весь екран (як заїзд), макет меню лишається 4:3 по центру: вертикальне поле зору кімнати (FOV
+    // оригіналу на висоту 480) розширюємо на поля зверху й знизу, з боків сцена просто продовжується.
+    const cam = room.camera;
+    const fov = cam.fov;
     const rh = 480 * rect.s;
-    const y = h - rect.y - rh;
-    gl.setViewport(rect.x, y, rw, rh);
-    gl.setScissor(rect.x, y, rw, rh);
-    gl.setScissorTest(true);
-    room.camera.aspect = 640 / 480;
-    room.camera.updateProjectionMatrix();
-    room.render(gl);
-    gl.setScissorTest(false);
+    const k = rh > 0 ? h / rh : 1;
+    cam.fov = (2 * Math.atan(Math.tan((fov * Math.PI) / 360) * k) * 180) / Math.PI;
+    cam.aspect = w / h;
+    cam.updateProjectionMatrix();
     gl.setViewport(0, 0, w, h);
+    room.render(gl);
+    cam.fov = fov;
     this.frameMs = performance.now() - t0;
     return true;
   }

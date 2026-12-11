@@ -15,7 +15,7 @@ const TRACK = join(NFS5_DIR, 'GameData/Track');
 const has = existsSync(TRACK);
 
 describe.skipIf(!has)('NFS5: об\'єкти сцен', () => {
-  it('у кожній трасі 69 шаблонів біля нуля, серед них конус, стрілки, стіна й фініш', () => {
+  it('у кожній трасі 70 шаблонів біля нуля (з робітником SAW1 на висоті 68 м), серед них конус, стрілки, стіна й фініш', () => {
     for (const t of NFS5_TRACKS) {
       const crp = parseCrp(new Uint8Array(readFileSync(join(TRACK, `${t}.crp`))));
       const codes = new Set<string>();
@@ -26,8 +26,8 @@ describe.skipIf(!has)('NFS5: об\'єкти сцен', () => {
         n++;
         codes.add(articleTypeCode(crp, a)!);
       }
-      expect(n, t).toBe(69);
-      for (const c of ['CONE', 'ARW1', 'ARW4', 'ENDW', 'FNSH']) expect(codes.has(c), `${t}: ${c}`).toBe(true);
+      expect(n, t).toBe(70);
+      for (const c of ['CONE', 'ARW1', 'ARW4', 'ENDW', 'FNSH', 'SAW1']) expect(codes.has(c), `${t}: ${c}`).toBe(true);
     }
   });
 

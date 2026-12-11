@@ -23,7 +23,7 @@ import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartP
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
-import { parseCrp } from './formats/crp';
+import { parseCrp, type Crp } from './formats/crp';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseFlareDat } from './formats/flareDat';
 import { parseTpg } from './formats/tpg';
@@ -214,6 +214,22 @@ interface CarViews {
   driver: THREE.Object3D[];
 }
 
+/**
+ * Нічна траса: у записах шарів `RM` (по 16 байтів) є шар фар 0x8002, 0x8003 чи 0x8011 (фабрика шарів 0x449b70).
+ * На реальних трасах — лише industrial і monaco1–5.
+ */
+function hasHeadlightLayers(crp: Crp): boolean {
+  const v = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
+  for (const m of crp.misc) {
+    if (m.tag !== 'RM') continue;
+    for (let o = m.offset; o + 4 <= m.offset + m.length; o += 16) {
+      const x = v.getUint32(o, true);
+      if (x === 0x8002 || x === 0x8003 || x === 0x8011) return true;
+    }
+  }
+  return false;
+}
+
 function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.Object3D[]; views: CarViews } {
   const body = new THREE.Box3();
   const front: THREE.Vector3[] = [];
@@ -315,6 +331,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     source.read(`Track/${t}.jnc`).catch(() => null),
   ]);
   const crp = parseCrp(crpRaw);
+  // Фари (0x410730): на старті горять у всіх машин, якщо траса має шари фар 0x8002/0x8003/0x8011
+  // (`Headlights::LayerVertexLight*`) — це industrial і monaco1–5; далі гравець перемикає клавішею (`lights`).
+  const nightTrack = hasHeadlightLayers(crp);
+  let lightsOn = nightTrack;
   // Випробування Factory Driver (race/mission.ts): запис nfs5.fac і сцена `<траса>_st<код>.scn`.
   const missionIndex = opts.mission?.index ?? (params.has('mission') ? Number(params.get('mission')) : NaN);
   let mission: MissionDef | null = null;
@@ -875,6 +895,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (musicOn) (paused ? pauseMusic : resumeMusic)();
     }
     else if (c === 'autopilot') autopilot = !autopilot;
+    else if (c === 'lights') lightsOn = !lightsOn;
   };
 
   /** Крок симуляції: керування з input (чи заданого override), фізика. */
@@ -1539,17 +1560,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const UP = new THREE.Vector3(0, 1, 0);
   const updateAllFx = (dt: number) => {
     const st = atmosphere?.state;
-    const bg = st?.background;
-    // ГІПОТЕЗА: фари — коли небо темне; мокро — «опади 1» доріжки атмосфери > 0,1 (look.md §6д).
-    const night = bg ? 0.3 * bg.r + 0.59 * bg.g + 0.11 * bg.b < 0.22 : false;
+    // Мокро — «опади 1» доріжки атмосфери > 0,1 (look.md §6д).
     const wet = (st?.atmosphere.precip1 ?? 0) > 0.1;
     const h = renderer.getDrawingBufferSize(drawSize).y;
-    updateFx(car, playerFx, carRoot, wheelNodes, dt, h, night, wet);
+    updateFx(car, playerFx, carRoot, wheelNodes, dt, h, lightsOn, wet);
     // Фари гравця на дорозі: ГІПОТЕЗА — горять уночі (як відблиски).
     lightOrigin.copy(carRoot.position);
     lightFwd.set(0, 0, 1).applyQuaternion(carRoot.quaternion);
     lightUp.set(0, 1, 0).applyQuaternion(carRoot.quaternion);
-    trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, night);
+    trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, lightsOn);
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
     rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit');
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
@@ -1568,7 +1587,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       sirenFwd.set(Math.sin(cop.yaw), 0, Math.cos(cop.yaw));
     }
     trackScene.roadLights.siren(cop ? sirenOrigin : null, sirenFwd, UP, SIREN_SPIN * simTime);
-    for (const o of opponents) updateFx(o.car, o.fx, o.root, o.wheelNodes, dt, h, night, wet);
+    for (const o of opponents) updateFx(o.car, o.fx, o.root, o.wheelNodes, dt, h, nightTrack, wet);
   };
 
   // Дальність огляду (formats/viewKey.ts): ключі `Track/<траса>_forward|backwards.key`, східчасті за зрізом камери;

@@ -236,11 +236,15 @@ export function articleTypeCode(crp: Crp, a: CrpArticle): string | null {
 }
 
 /**
- * Шаблон бібліотеки (69 у кожній трасі): має тип у `Base` і стоїть ближче 20 м від нуля (стрілки — на висоті 9–13 м,
- * FinishLine — у (3, 0, 3), уламки ящика — ±1 м). Розставлені об'єкти — не ближче 59 м від нуля.
+ * Шаблон бібліотеки (69–70 у кожній трасі): має тип у `Base` і стоїть ближче 20 м від нуля **по горизонталі** (стрілки —
+ * на висоті 9–13 м, FinishLine — у (3, 0, 3), уламки ящика — ±1 м, робітник `Sawdude1_Rigid2` (SAW1) — на висоті
+ * 68 м: за повною відстанню він не впізнавався й висів над трасою велетнем 84×141 м). Розставлені об'єкти — не ближче
+ * 58,7 м від нуля по горизонталі (Monaco 1/3; перевірено на всіх 15 трасах).
  */
 export function isTemplate(crp: Crp, a: CrpArticle, matrix: THREE.Matrix4 | null): boolean {
-  return !!matrix && new THREE.Vector3().setFromMatrixPosition(matrix).length() < 20 && articleTypeCode(crp, a) !== null;
+  if (!matrix) return false;
+  const p = new THREE.Vector3().setFromMatrixPosition(matrix);
+  return Math.hypot(p.x, p.z) < 20 && articleTypeCode(crp, a) !== null;
 }
 
 /**
