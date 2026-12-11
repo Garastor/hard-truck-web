@@ -79,6 +79,8 @@ export const NFS5_MISSION_SCENES = [
 
 export const NFS5_DRIVE_FILES: string[] = [
   ...NFS5_MISSION_SCENES.map((s) => `Track/${s}.scn`),
+  // Коментатор (audio/commentator.ts).
+  'Speech/zzzxeng.viv',
   ...NFS5_TRACKS.map((t) => `Track/${t}.edg`),
   ...NFS5_START_TRACKS.flatMap((t) => [`Track/${t}_fstart.scn`, `Track/${t}_bstart.scn`]),
   ...NFS5_SIMS.map((s) => `CarData/${s}.sim`),
