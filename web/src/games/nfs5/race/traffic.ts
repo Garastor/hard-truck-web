@@ -180,6 +180,7 @@ export class Traffic {
         a.vel[0] += nx * j;
         a.vel[2] += nz * j;
         a.impact = Math.max(a.impact, -vn);
+        a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
         c.speed *= 0.3;
         c.stunned = 2;
         this.onImpact?.(a, -vn, nx, nz);

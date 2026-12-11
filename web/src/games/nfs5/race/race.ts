@@ -188,6 +188,9 @@ export class Race {
             const vn = (b.vel[0] - a.vel[0]) * nx + (b.vel[2] - a.vel[2]) * nz;
             if (vn >= 0) continue;
             // Рівні маси (ГІПОТЕЗА: маси з .sim близькі), відскок 0,3.
+            // Пошкодження: сила 3·|Δv·n| (ГІПОТЕЗА; в оригіналі — від мас, 0x496860); нормаль — від перешкоди до машини.
+            a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
+            b.damage?.hit(nx, nz, b.yaw, -3 * vn);
             const j2 = (-1.3 * vn) / 2;
             a.vel[0] -= nx * j2;
             a.vel[2] -= nz * j2;

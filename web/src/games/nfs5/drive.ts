@@ -31,6 +31,7 @@ import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGla
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { parseParticleIni } from './formats/particles';
 import { Traffic } from './race/traffic';
+import { Damage } from './physics/damage';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
 import { EngineSound } from './audio/engineSound';
@@ -314,6 +315,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   const playerFx = makeFx(carCrp, carScene.group, 1);
 
+  // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
+  const damageOn = (opts.damage ?? (params.has('damage') ? Number(params.get('damage')) : 0)) > 0;
+  if (damageOn) car.damage = new Damage(sim.engineLayout);
+
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
   interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx }
@@ -377,6 +382,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       root.add(sc.group);
       scene.add(root);
       const oc = new Car(carSpec(opp.sim, g.geo, false));
+      if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
       opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5) });
     }
@@ -716,7 +722,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
     const gear = car.gear < 0 ? 'R' : car.gear === 0 ? 'N' : String(car.gear);
     hud.innerHTML = `<div class="spd">${kmh}</div><div>км/год · ${gear}${car.automatic ? '' : ' (ручна)'}</div>` +
-      `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}</div>`;
+      `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}${car.damage ? ` · пошкодження ${Math.round(car.damage.total)}%` : ''}</div>`;
     if (race) updateRaceHud(race);
     if (!dbg.hidden) {
       dbg.textContent =
@@ -899,6 +905,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     atmosphere,
     carLighting,
     traffic,
+    get damage() {
+      return car.damage;
+    },
     record,
     get sound() {
       return engineSound;
