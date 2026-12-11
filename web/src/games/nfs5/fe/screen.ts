@@ -53,6 +53,13 @@ export interface Bindings {
   underlay?(g: CanvasRenderingContext2D, item: LayItem, x: number, y: number, w: number, h: number): void;
   /** Додаткове малювання поверх (картинки трас тощо). */
   overlay?(g: CanvasRenderingContext2D, time: number): void;
+  /** Підставити в текст ім'я гравця тощо (`%s` у текстах Factory Driver). */
+  format?(text: string): string;
+  /**
+   * Свої віджети, яких painter не знає (портрети, ліцензія, карта завдання, список гравців, поле імені): малює
+   * сам і додає зони натискання в `hits`.
+   */
+  custom?(g: CanvasRenderingContext2D, item: LayItem, x: number, y: number, hits: Hit[], st: DrawState): void;
 }
 
 export interface Hit {
@@ -87,6 +94,8 @@ export const FONT_BUTTON = 'Univers11b.ffn';
 export const FONT_SMALL = 'Univers8b.ffn';
 export const FONT_HEADER = 'Univers17b.ffn';
 export const FONT_HELP = 'Univers8b.ffn';
+/** Запасний дрібний шрифт: довгі тексти, що не влазять у поле (українські брифінги довші за англійські). */
+export const FONT_TINY = 'Univers7b.ffn';
 
 /** Усі макети, картинки й шрифти, потрібні для екрана (з підкладкою й нижньою панеллю). */
 export async function prepare(assets: FeAssets, layout: Layout, extraLayouts: string[] = []): Promise<Prepared> {
@@ -95,7 +104,8 @@ export async function prepare(assets: FeAssets, layout: Layout, extraLayouts: st
   if (under) layouts.push(await assets.layout(under));
   for (const n of extraLayouts) layouts.push(await assets.layout(n));
   const shapeNames = new Set<string>(['BackButton.fsh', 'racebutton.fsh']);
-  const fontNames = new Set<string>([FONT_BUTTON, FONT_SMALL, FONT_HEADER, FONT_HELP]);
+  if (layouts.some((l) => l.items.some((i) => i.id === 'NFS5.POPUPCIRCLE'))) shapeNames.add('PopUp.fsh');
+  const fontNames = new Set<string>([FONT_BUTTON, FONT_SMALL, FONT_HEADER, FONT_HELP, FONT_TINY]);
   for (const l of layouts)
     for (const it of l.items) {
       const s = it.props.get('shapePathName');
@@ -142,7 +152,8 @@ export class ScreenPainter {
     const own = this.bind.text?.(item);
     if (own != null) return own;
     const id = layNum(item, 'stringID', 0);
-    return id ? this.strings.get(id) : '';
+    const t = id ? this.strings.get(id) : '';
+    return this.bind.format ? this.bind.format(t) : t;
   }
 
   private help(item: LayItem): string {
@@ -161,7 +172,11 @@ export class ScreenPainter {
       g.fillRect(0, 0, W, H);
     }
     for (const l of under) for (let k = l.items.length - 1; k >= 0; k--) this.item(g, l.items[k], st, hits);
-    for (let k = main.items.length - 1; k >= 0; k--) this.item(g, main.items[k], st, hits);
+    // Текст з переносом — окремим проходом зверху: у брифінгах Factory Driver секція тексту йде перед градієнтними
+    // панелями (missionbrief.lay), і за порядком секцій панель накрила б текст.
+    const late = (it: LayItem) => it.id === 'NFS5.WORDWRAPACCESSORWATCH' || it.id === 'NFS5.WORDWRAPCONTROL';
+    for (let k = main.items.length - 1; k >= 0; k--) if (!late(main.items[k])) this.item(g, main.items[k], st, hits);
+    for (let k = main.items.length - 1; k >= 0; k--) if (late(main.items[k])) this.item(g, main.items[k], st, hits);
     this.bind.overlay?.(g, st.time);
     // Підказка до елемента під пальцем — над нижньою панеллю.
     const h = st.hover && hits.find((x) => x.item === st.hover)?.help;
@@ -185,6 +200,19 @@ export class ScreenPainter {
         const sh = this.shapes(it.props.get('shapePathName') ?? '');
         const s = sh?.get(layNum(it, 'shapeIndex', 0));
         if (s) drawFlipped(g, s.canvas, x, y, layNum(it, 'flip', 0));
+        break;
+      }
+      case 'NFS5.POPUPCIRCLE': {
+        // Світле овальне тло вікон-повідомлень (Factory Driver): чверть `PopUp.fsh` (207×175), віддзеркалена в чотири
+        // боки навколо центру овалу екрана (320,274 — як внутрішній овал FullOval; *заміряно*).
+        const q = this.shapes('PopUp.fsh')?.get(0)?.canvas;
+        if (!q) break;
+        const cx = 320;
+        const cy = 274;
+        drawFlipped(g, q, cx - q.width, cy - q.height, 0);
+        drawFlipped(g, q, cx, cy - q.height, 1);
+        drawFlipped(g, q, cx - q.width, cy, 2);
+        drawFlipped(g, q, cx, cy, 3);
         break;
       }
       case 'NFS5.MOVIECIRCLE':
@@ -244,22 +272,35 @@ export class ScreenPainter {
         f.draw(g, t, tx, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
         break;
       }
-      case 'NFS5.WORDWRAPACCESSORWATCH': {
+      case 'NFS5.WORDWRAPACCESSORWATCH':
+      case 'NFS5.WORDWRAPCONTROL': {
         // Текст з переносом слів у полі `size` (опис події в tournament.lay); align 1 — рядки по центру поля.
-        const f = this.font(it.props.get('fontPathName'), FONT_SMALL);
-        const t = this.bind.watch?.(it.props.get('accessor') ?? '') ?? '';
+        // WORDWRAPCONTROL — текст `stringID` (Factory Driver), ACCESSORWATCH — значення `accessor`.
+        const t = it.id === 'NFS5.WORDWRAPCONTROL' ? this.str(it) : this.bind.watch?.(it.props.get('accessor') ?? '') ?? '';
         const [w, h] = layPair(it, 'size') ?? [300, 60];
-        const lines: string[] = [];
-        for (const word of t.split(/\s+/).filter(Boolean)) {
-          const last = lines[lines.length - 1];
-          if (last !== undefined && f.measure(`${last} ${word}`) <= w) lines[lines.length - 1] = `${last} ${word}`;
-          else lines.push(word);
+        const wrap = (f: FeFont) => {
+          const out: string[] = [];
+          for (const word of t.split(/\s+/).filter(Boolean)) {
+            const last = out[out.length - 1];
+            if (last !== undefined && f.measure(`${last} ${word}`) <= w - 8) out[out.length - 1] = `${last} ${word}`;
+            else out.push(word);
+          }
+          return out;
+        };
+        let f = this.font(it.props.get('fontPathName'), FONT_SMALL);
+        let lines = wrap(f);
+        if (lines.length * (f.height + 1) > h) {
+          f = this.font(FONT_TINY, FONT_SMALL);
+          lines = wrap(f);
         }
         const step = f.height + 1;
         const color = it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff';
+        // Тінь — текст лягає і на темну, і на світлу частину градієнтних панелей (брифінги Factory Driver).
+        const shadow = !it.props.has('foreColor');
         lines.slice(0, Math.max(1, Math.floor(h / step))).forEach((ln, k) => {
-          const tx = layNum(it, 'align', 0) === 1 ? x + (w - f.measure(ln)) / 2 : x;
-          f.draw(g, ln, Math.round(tx), y + k * step, color);
+          const tx = Math.round(layNum(it, 'align', 0) === 1 ? x + (w - f.measure(ln)) / 2 : x);
+          if (shadow) f.draw(g, ln, tx + 1, y + k * step + 1, 'rgba(0,0,0,0.9)');
+          f.draw(g, ln, tx, y + k * step, color);
         });
         break;
       }
@@ -311,6 +352,7 @@ export class ScreenPainter {
         this.bottomButton(g, it, st, hits);
         break;
       default:
+        this.bind.custom?.(g, it, x, y, hits, st);
         break;
     }
   }

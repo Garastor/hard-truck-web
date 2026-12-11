@@ -130,11 +130,18 @@ export const NFS5_MENU_FILES: string[] = [
     'M1.fsh', 'M2.fsh', 'Univers10b.ffn', 'Univers11b.ffn', 'Univers14b.ffn', 'Univers17b.ffn', 'Univers20b.ffn',
     'Univers24b.ffn', 'Univers45b.FFN', 'Univers7b.ffn', 'Univers8b.ffn', 'UniversC11b.ffn', 'UniversC11m.ffn',
     'UniversC12b.ffn', 'curve4backgrd.fsh', 'optwht2.fsh', 'Extras.fsh', 'Chwhtblkbg.fsh', 'logoAn.fsh',
-    'timeline.fsh', 'weeicons.fsh'].map((f) => `FEData/Art/${f}`),
+    'timeline.fsh', 'weeicons.fsh', 'ALLdrivr.fsh', 'FactoryPeople.fsh', 'License.fsh', 'License2.fsh', 'License3.fsh',
+    'License4.fsh', 'LicenseShadow.fsh', 'leader.fsh', 'FDmaps.fsh', 'PopUp.fsh'].map((f) => `FEData/Art/${f}`),
   ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
     'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare', 'trackrecords',
     'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',
+    'factorydriver', 'missionbrief', 'missionmap', 'teamprofile', 'factwelcome', 'factfirst', 'firstlicense',
+    'levelvictory', 'levelbadge', 'FactoryVictory', 'factdone', 'selectname', 'createplayer', 'knockout',
+    'quickknockout', 'credits',
   ].map((f) => `FEData/Layouts/${f}.lay`),
+  // Карти завдань Factory Driver (назви — як `nfs5.fac`, великими: `1M01`).
+  ...['0M01', ...[1, 2, 3].flatMap((l) => Array.from({ length: l === 2 ? 10 : 12 }, (_, i) => `${l}M${String(i + 1).padStart(2, '0')}`))]
+    .map((f) => `FEData/Factory/${f}.fsh`),
   'FEData/Locale/festrings.loc',
   'FEData/Data/nfs5.car',
   'FEData/Data/nfs5.trk',
@@ -143,7 +150,7 @@ export const NFS5_MENU_FILES: string[] = [
   ...['Monaco1Sp', 'Monaco2Sp', 'Monaco3Sp', 'Monaco4Sp', 'Monaco5Sp', 'alpsSp', 'autobahnSp', 'canySp', 'castleSp',
     'coastalSp', 'farmSp', 'foothiSp', 'forestSp', 'industsp'].map((f) => `FEData/TrackArt/${f}.fsh`),
   ...['356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'gt1',
-    'gt2', 'gt3'].map((c) => `CarModel/${c}.clr`),
+    'gt2', 'gt3', 'f901', 'f996', 'fboxster'].map((c) => `CarModel/${c}.clr`),
   ...NFS5_CAR_LOCALE.map((f) => `FEData/Locale/${f}.loc`),
   ...NFS5_CHRON.map((f) => `FEData/Chron/${f}.fsh`),
 ];

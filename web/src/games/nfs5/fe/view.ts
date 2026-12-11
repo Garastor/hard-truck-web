@@ -44,6 +44,8 @@ export class FeView {
   onFrame: ((time: number) => void) | null = null;
   /** Escape / системне «назад». */
   onBack: (() => void) | null = null;
+  /** Поле введення тексту (INPUTBOX): справжній `<input>` поверх сцени — на телефоні відкриває клавіатуру. */
+  private field: { el: HTMLInputElement; x: number; y: number; w: number; h: number } | null = null;
 
   constructor(
     parent: HTMLElement,
@@ -76,6 +78,7 @@ export class FeView {
   }
 
   setPainter(p: Painter): void {
+    this.closeInput();
     this.painter = p;
     this.hover = null;
     this.down = null;
@@ -88,7 +91,54 @@ export class FeView {
     this.list = { title, labels, swatches, index, scroll: Math.max(0, Math.min(index - (visible >> 1), labels.length - visible)), pick };
   }
 
+  /**
+   * Показати поле введення в логічному прямокутнику 640×480. `onInput` — на кожну зміну, `onEnter` — Enter.
+   * Поле зникає при зміні екрана.
+   */
+  openInput(x: number, y: number, w: number, h: number, value: string, maxLength: number, onInput: (v: string) => void, onEnter: () => void): void {
+    this.closeInput();
+    const el = document.createElement('input');
+    el.type = 'text';
+    el.value = value;
+    el.maxLength = maxLength;
+    el.autocomplete = 'off';
+    el.spellcheck = false;
+    Object.assign(el.style, {
+      position: 'fixed', zIndex: '21', boxSizing: 'border-box', border: '1px solid #ffbb00', borderRadius: '0',
+      background: 'rgba(0,0,0,0.75)', color: '#fff', padding: '0 4px', margin: '0', outline: 'none',
+      font: '600 14px sans-serif', pointerEvents: 'auto',
+    } as Partial<CSSStyleDeclaration>);
+    el.addEventListener('input', () => onInput(el.value));
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        el.blur();
+        onEnter();
+      }
+    });
+    this.canvas.parentElement?.append(el);
+    this.field = { el, x, y, w, h };
+    this.placeInput();
+  }
+
+  closeInput(): void {
+    this.field?.el.remove();
+    this.field = null;
+  }
+
+  private placeInput(): void {
+    const f = this.field;
+    if (!f) return;
+    const r = this.canvas.getBoundingClientRect();
+    const { x, y, s } = this.rect;
+    Object.assign(f.el.style, {
+      left: `${r.left + x + f.x * s}px`, top: `${r.top + y + f.y * s}px`, width: `${f.w * s}px`, height: `${f.h * s}px`,
+      fontSize: `${Math.max(12, Math.round(f.h * s * 0.6))}px`,
+    });
+  }
+
   destroy(): void {
+    this.closeInput();
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this.onKey);
     this.canvas.remove();
@@ -124,6 +174,7 @@ export class FeView {
     g.imageSmoothingEnabled = s * dpr < 1.5 || Math.abs(s * dpr - Math.round(s * dpr)) > 0.01;
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.frame, Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
+    this.placeInput();
     this.onFrame?.(time);
   }
 
@@ -202,6 +253,7 @@ export class FeView {
 
   private onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape' && e.key !== 'Backspace') return;
+    if (e.target instanceof HTMLInputElement) return;
     if (this.list) this.list = null;
     else this.onBack?.();
   };
