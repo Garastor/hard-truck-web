@@ -42,6 +42,7 @@ import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGla
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
+import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
 import { parseParticleIni } from './formats/particles';
 import { Traffic } from './race/traffic';
@@ -55,7 +56,7 @@ import { parseViv } from './formats/viv';
 import { EngineSound } from './audio/engineSound';
 import { NFS5_ENGINE_SOUNDS } from './physics/carSpecs';
 import { Car, STEP } from './physics/car';
-import { Ground, Walls } from './physics/ground';
+import { Ground, Walls, type GroundHit } from './physics/ground';
 import { carSpec, type CarGeometry } from './physics/params';
 import { aisPath, pickCar, simPath } from './physics/carSpecs';
 import { parseAis } from './formats/ais';
@@ -1527,7 +1528,53 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     return camSlice;
   };
   /** Кадр: вода й анімації траси, небо (купол за камерою, туман), світ. */
+  // Тіні машин на дорозі (render/carShadow.ts, рецепт «Вигляду»): гравець, суперники, трафік; не для машини камери
+  // з кабіни. `floor` — низ моделі в осях кореня (модель — y = 0 на землі, корінь — центр мас/коліс; ГІПОТЕЗА для
+  // машин гонки), трафік — 0 (модель зсунута низом на корінь). Вимкнути — `&shadows=0` чи `nfs5drive.shadows = false`.
+  const shadowTex = commonFsh ? shadowTexture(commonFsh, 'SHAD') : null;
+  let shadowsOn = params.get('shadows') !== '0';
+  interface ShadowSlot { shadow: CarShadow; root: THREE.Object3D; hw: number; hl: number; floor: number; player: boolean }
+  const shadowSlots: ShadowSlot[] = [];
+  const addShadow = (root: THREE.Object3D, hw: number, hl: number, floor: number, player = false) => {
+    const shadow = buildCarShadow(shadowTex);
+    // Один прохід (прозорий двобічний матеріал three.js інакше малює двічі) і відсікання поза кадром: сферу меж
+    // update() перераховує щокадру. Заміри — Docs/nfs5/driving.md «Тіні».
+    (shadow.object.material as THREE.Material).forceSinglePass = true;
+    shadow.object.frustumCulled = true;
+    scene.add(shadow.object);
+    shadowSlots.push({ shadow, root, hw, hl, floor, player });
+  };
+  addShadow(carRoot, car.p.geo.size[0] / 2, car.p.geo.size[2] / 2, carScene.group.position.y, true);
+  for (const o of opponents) addShadow(o.root, o.car.p.geo.size[0] / 2, o.car.p.geo.size[2] / 2, (o.root.children[0]?.position.y ?? 0));
+  if (traffic) traffic.cars.forEach((c, i) => addShadow(trafficViews[i].root, c.halfWid, c.halfLen, 0));
+  const shadowHit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
+  const shadowGround = (x: number, z: number, y: number) => ground.height(x, z, y, shadowHit)?.y ?? null;
+  const updateShadows = () => {
+    const inside = camMode === 'cockpit' || camMode === 'hood';
+    for (const sl of shadowSlots) {
+      const show = shadowsOn && sl.root.visible && !(sl.player && inside);
+      sl.shadow.object.visible = show;
+      if (!show) continue;
+      sl.root.updateMatrix();
+      sl.shadow.update({
+        matrix: sl.root.matrix,
+        halfWidth: sl.hw,
+        halfLength: sl.hl,
+        floor: sl.floor,
+        cameraDistance: replay ? 0 : camera.position.distanceTo(sl.root.position),
+        ground: shadowGround,
+      });
+      // Сфера меж — по машині: computeBoundingSphere у carShadow.ts бере весь буфер 7×7 (зокрема нульові вузли), і
+      // радіус виходив 40–180 м — тінь не відсікалася поза кадром.
+      const bs = sl.shadow.object.geometry.boundingSphere;
+      if (bs) {
+        bs.center.copy(sl.root.position);
+        bs.radius = Math.hypot(sl.hw, sl.hl) + 2;
+      }
+    }
+  };
   const draw = (dt: number) => {
+    updateShadows();
     trackScene.update?.(camera, dt, viewDistanceAt(viewKey, cameraSlice(), viewLevel));
     if (atmosphere) {
       atmosphere.update(camera, dt);
@@ -1620,7 +1667,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
      * `render` — лише CPU (без очікування GPU); `gpu` — рендер із readPixels (з очікуванням).
      */
     profile(n = 60) {
-      const parts: Record<string, number[]> = { tick: [], visuals: [], camera: [], hud: [], fx: [], track: [], render: [], gpu: [] };
+      const parts: Record<string, number[]> = { tick: [], visuals: [], camera: [], hud: [], fx: [], shadows: [], track: [], render: [], gpu: [] };
       const time = (k: string, f: () => void) => {
         const t0 = performance.now();
         f();
@@ -1639,6 +1686,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
           updateAllFx(1 / 60);
           updateCones(1 / 60);
         });
+        time('shadows', updateShadows);
         time('track', () => trackScene.update?.(camera, 1 / 60, viewDistanceAt(viewKey, cameraSlice(), viewLevel)));
         time('render', () => (atmosphere ? (atmosphere.update(camera, 1 / 60), atmosphere.render(renderer, scene, camera)) : renderer.render(scene, camera)));
         time('gpu', () => {
@@ -1653,6 +1701,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         out[k] = [+v[v.length >> 1].toFixed(3), +v[Math.floor(v.length * 0.95)].toFixed(3)];
       }
       return { ...out, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, pixelRatio: renderer.getPixelRatio() };
+    },
+    /** Тіні машин (render/carShadow.ts): увімкнено чи ні. */
+    get shadows() {
+      return shadowsOn;
+    },
+    set shadows(v: boolean) {
+      shadowsOn = v;
     },
     teleport(i: number) {
       placeOnSlice(Math.max(0, Math.min(slices.length - 1, i)));
