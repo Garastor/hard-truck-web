@@ -7,9 +7,11 @@
  * Що звідки:
  * - `PICTURE` — картинка FSH (`shapePathName`, `shapeIndex`), `flip` біт 1 — дзеркально по x, 2 — по y, `pos` —
  *   лівий верхній кут (перевірено на рамці `ScreenMovieOval.lay`: дзеркальні половини сходяться в 320);
- * - `GOTOBUTTON` — текст кольором `maincolor`, під пальцем/мишею — `hovercolor`; `glintybox` 2 — текст праворуч
- *   (ліві «сходи» над овалом), 1 — ліворуч (*гіпотеза*);
- * - `ComboBoxSlider`/`ColorBox` — підпис і значення; торкання — список варіантів (`selectionboxmaxheight`), краї —
+ * - `GOTOBUTTON` — червона смуга `width×height` кольору `maincolor` (під пальцем — `hovercolor`, вимкнена —
+ *   `disabledcolor`) з білим текстом ліворуч, тінь `dropshadow`, «ніжки» `stemleftheight`/`stemrightheight` — тонкі
+ *   темні лінії вниз від країв смуги (звірено зі знімками оригіналу; колір тексту під пальцем — *гіпотеза*);
+ * - `HEADER` — назва екрана вгорі ліворуч, білим (знімки оригіналу);
+ * - `ComboBoxSlider`/`ColorBox` — смуга, як у кнопки: підпис білим ліворуч, значення темно-червоним праворуч; торкання — список варіантів (`selectionboxmaxheight`), краї —
  *   ±1;
  * - `GOURAUDBOX` — кути `cUL/cUR/cBL/cBR` (ARGB), `GLINTYLINE`, `Rectangle`, `OutlineRectangle`, `GlintyRectangle`;
  * - `BOTTOMBARBUTTON` — значок з кадрів (`startframe…endframe`, під пальцем — `hoverstartframe…`), `posx/posy`,
@@ -352,8 +354,10 @@ export class ScreenPainter {
         const f = this.font(FONT_HEADER);
         const t = this.str(it);
         const w = f.measure(t);
-        f.draw(g, t, Math.round(320 - w / 2) + 1, 13, 'rgba(0,0,0,0.8)');
-        f.draw(g, t, Math.round(320 - w / 2), 12, '#f0f0f0');
+        // Оригінал: угорі ліворуч (знімки гаража й швидкої гонки), не по центру — там вкладки епох.
+        void w;
+        f.draw(g, t, 7, 5, 'rgba(0,0,0,0.8)');
+        f.draw(g, t, 6, 4, '#ffffff');
         break;
       }
       case 'NFS5.GOTOBUTTON':
@@ -406,22 +410,12 @@ export class ScreenPainter {
     const t = this.str(it);
     const on = this.bind.enabled ? this.bind.enabled(it) : true;
     const hot = st.hover === it && on;
-    const color = !on
-      ? argbCss((layNum(it, 'disabledcolor', 0x30ff0000) >>> 0) | 0x60000000)
-      : hot
-        ? argbCss(layNum(it, 'hovercolor', 0xffffbb00) >>> 0)
-        : argbCss(layNum(it, 'maincolor', 0xffbc0000) >>> 0);
-    const box = layNum(it, 'glintybox', 0);
-    const tw = f.measure(t);
-    const tx = box === 2 ? x + w - tw - 4 : box === 1 ? x + 4 : x + (w - tw) / 2;
+    const argb = !on ? layNum(it, 'disabledcolor', 0x30ff0000) : hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000);
+    bar(g, it, x, y, w, h, argb >>> 0);
+    if (hot) glint(g, x, y, w, 1, st.time, it.index);
     const ty = y + Math.round((h - f.height) / 2);
-    if (hot) {
-      g.fillStyle = 'rgba(255,190,0,0.10)';
-      g.fillRect(x, y, w, h);
-      glint(g, x, y + h - 1, w, 1, st.time, it.index);
-    }
-    f.draw(g, t, Math.round(tx) + 1, ty + 1, 'rgba(0,0,0,0.85)');
-    f.draw(g, t, Math.round(tx), ty, color);
+    f.draw(g, t, x + 7, ty + 1, 'rgba(0,0,0,0.6)');
+    f.draw(g, t, x + 6, ty, on ? '#ffffff' : 'rgba(255,255,255,0.45)');
     if (on) hits.push({ x, y, w, h, item: it, help: this.help(it), run: () => this.bind.press(it) });
   }
 
@@ -434,16 +428,15 @@ export class ScreenPainter {
     const small = this.font(FONT_SMALL);
     const big = this.font(FONT_BUTTON);
     const hot = st.hover === it;
-    // Рамка поля.
-    g.fillStyle = hot ? 'rgba(255,190,0,0.14)' : 'rgba(0,0,0,0.45)';
-    g.fillRect(x, y, w, h);
-    g.strokeStyle = hot ? 'rgba(255,187,0,0.8)' : 'rgba(255,255,255,0.22)';
-    g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    // Смуга, як у кнопки (знімки оригіналу: «car ……… 356 ▾» на червоному).
+    bar(g, it, x, y, w, h, (hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000)) >>> 0);
     if (hot) glint(g, x, y, w, 1, st.time, it.index);
-    // Підпис — ліворуч у полі (дрібно, червоним), значення — праворуч.
-    const ly = y + Math.round((h - small.height) / 2);
-    small.draw(g, label, x + 10, ly + 1, 'rgba(0,0,0,0.85)');
-    const lEnd = small.draw(g, label, x + 10, ly, '#d01010');
+    // Підпис — ліворуч білим, значення — праворуч темно-червоним.
+    const lf = this.font(FONT_BUTTON);
+    const ly = y + Math.round((h - lf.height) / 2);
+    lf.draw(g, label, x + 11, ly + 1, 'rgba(0,0,0,0.6)');
+    const lEnd = lf.draw(g, label, x + 10, ly, '#ffffff');
+    void small;
     const value = ch ? ch.labels[ch.index] ?? '' : '';
     const sw = ch?.swatches?.[ch.index];
     const right = x + w - 10;
@@ -466,11 +459,10 @@ export class ScreenPainter {
     const vx = (sw ? right - 30 : right) - big.measure(shown);
     const ty = y + Math.round((h - big.height) / 2);
     if (maxW > 4) {
-      big.draw(g, shown, vx + 1, ty + 1, 'rgba(0,0,0,0.85)');
-      big.draw(g, shown, vx, ty, hot ? '#ffbb00' : '#ffffff');
+      big.draw(g, shown, vx, ty, hot ? '#402000' : '#5a0000');
     }
     // Стрілки ±1 по краях.
-    const arrow = hot ? '#ffbb00' : 'rgba(255,255,255,0.7)';
+    const arrow = hot ? '#402000' : '#ffffff';
     tri(g, x + 4, y + h / 2, -1, arrow);
     tri(g, x + w - 4, y + h / 2, 1, arrow);
     if (ch && ch.labels.length > 0)
@@ -536,6 +528,37 @@ export function drawFlipped(g: CanvasRenderingContext2D, c: CanvasImageSource & 
 }
 
 /** Відблиск, що біжить уздовж лінії (у оригіналі — «glinty»; швидкість і вигляд — *гіпотеза*). */
+/**
+ * Смуга кнопки оригіналу: колір `argb` згори світліший, донизу темніший, темний торець праворуч, тінь (`dropshadow`)
+ * і «ніжки» (`stemleftheight`/`stemrightheight`) — тонкі темні лінії вниз від країв.
+ */
+function bar(g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, w: number, h: number, argb: number): void {
+  const a = ((argb >>> 24) & 255) / 255;
+  const r = (argb >>> 16) & 255;
+  const gr = (argb >>> 8) & 255;
+  const b = argb & 255;
+  const c = (k: number) => `rgba(${Math.min(255, Math.round(r * k))},${Math.min(255, Math.round(gr * k))},${Math.min(255, Math.round(b * k))},${a})`;
+  const stemL = layNum(it, 'stemleftheight', 0);
+  const stemR = layNum(it, 'stemrightheight', 0);
+  g.fillStyle = 'rgba(0,0,0,0.55)';
+  if (stemL > 0) g.fillRect(x, y + h, 1, stemL);
+  if (stemR > 0) g.fillRect(x + w - 1, y + h, 1, stemR);
+  if (layNum(it, 'dropshadow', 0) > 0) {
+    g.fillStyle = `rgba(0,0,0,${0.6 * a})`;
+    g.fillRect(x + 2, y + 2, w, h);
+  }
+  const grad = g.createLinearGradient(0, y, 0, y + h);
+  grad.addColorStop(0, c(1.25));
+  grad.addColorStop(0.45, c(1));
+  grad.addColorStop(1, c(0.55));
+  g.fillStyle = grad;
+  g.fillRect(x, y, w, h);
+  g.fillStyle = `rgba(0,0,0,${0.35 * a})`;
+  g.fillRect(x + w - 3, y, 3, h);
+  g.fillStyle = `rgba(255,255,255,${0.25 * a})`;
+  g.fillRect(x, y, w - 3, 1);
+}
+
 function glint(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, time: number, seed: number): void {
   const horizontal = w >= h;
   const len = horizontal ? w : h;
