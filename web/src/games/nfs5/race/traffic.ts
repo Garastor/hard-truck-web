@@ -65,6 +65,8 @@ export class Traffic {
   onImpact: TrafficImpact | null = null;
   /** Моделі міліції (індекси `model`). */
   cops = new Set<number>();
+  /** Напрямок заїзду відносно маршруту (−1 — проти, напр. доставка 1m06): для «руху проти напрямку». */
+  direction: 1 | -1 = 1;
   /** Причина розшуку гравця: 0 — ні, 1 швидкість, 2 проти напрямку, 3 удар міліції. */
   wanted = 0;
   /** Час від старту чи кінця минулого розшуку, с. */
@@ -196,7 +198,7 @@ export class Traffic {
     const chasing = this.cars.filter((c) => c.chase >= 0);
     if (!this.wanted && this.calm >= COP_CALM) {
       const p = this.at(ps);
-      const along = player.vel[0] * p.fx + player.vel[2] * p.fz;
+      const along = (player.vel[0] * p.fx + player.vel[2] * p.fz) * this.direction;
       const v = Math.hypot(player.vel[0], player.vel[2]);
       this.wanted = this.copHit ? 3 : v > COP_SPEED ? 1 : along < -COP_WRONG_WAY ? 2 : 0;
     }
@@ -254,15 +256,18 @@ export class Traffic {
     // Тримає місце (ближче 10 м) понад 10 тіків — атака на 512 тіків (≈ 8 с при 64 Гц, ГІПОТЕЗА).
     c.hold = gap < 10 ? c.hold + dt : 0;
     if (c.attack <= 0 && c.hold > 10 / 64) c.attack = 8;
-    if (c.attack > 0) {
-      c.attack -= dt;
-      tx = player.pos[0];
-      tz = player.pos[2];
+    // Атака — лише коли гравець попереду міліції (не розвертатися назустріч), ціль — трохи попереду гравця.
+    const ahead2 = (player.pos[0] - c.x) * Math.sin(c.yaw) + (player.pos[2] - c.z) * Math.cos(c.yaw) > 0;
+    const attacking = c.attack > 0 && ahead2;
+    if (c.attack > 0) c.attack -= dt;
+    if (attacking) {
+      tx = player.pos[0] + pf[0] * 2;
+      tz = player.pos[2] + pf[1] * 2;
     }
     const pv = Math.hypot(player.vel[0], player.vel[2]);
     // Далеко від гравця (> 20 м) — наздоганяння: швидкість до ×2,5 круїзу (не менше швидкості гравця + 10), розгін ×3.
     const far = d > 20;
-    const vmax = far ? Math.max(c.cruise * 2.5, pv + 10) : pv + 6;
+    const vmax = far ? Math.max(c.cruise * 2.5, pv + 10) : attacking ? pv + 3 : pv + 6;
     const want = c.stunned > 0 ? 0 : Math.min(vmax, pv + Math.hypot(tx - c.x, tz - c.z) * 0.8);
     const acc = far ? 2.5 * 3 : 2.5;
     c.stunned = Math.max(0, c.stunned - dt);
@@ -281,6 +286,13 @@ export class Traffic {
       const p = this.at(this.wrap(sc + Math.sign(ds) * Math.min(12, Math.abs(ds))));
       tx = p.x + p.sx * side * 0.5;
       tz = p.z + p.sz * side * 0.5;
+    }
+    // Їде назустріч гравцю — спершу розворот (як стан 9 оригіналу): повільно, ціль — 25 м за гравцем.
+    const opposing = Math.sin(c.yaw) * pf[0] + Math.cos(c.yaw) * pf[1] < 0;
+    if (opposing) {
+      tx = player.pos[0] - pf[0] * 25 + pr[0] * 4;
+      tz = player.pos[2] - pf[1] * 25 + pr[1] * 4;
+      c.speed = Math.min(c.speed, Math.max(6, c.speed - 12 * dt));
     }
     let dy = Math.atan2(tx - c.x, tz - c.z) - c.yaw;
     dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
@@ -322,8 +334,8 @@ export class Traffic {
         a.vel[2] += nz * j;
         a.impact = Math.max(a.impact, -vn);
         a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
-        c.speed *= 0.3;
-        c.stunned = c.chase >= 0 ? 0.5 : 2;
+        if (c.chase < 0) c.speed *= 0.3;
+        c.stunned = c.chase >= 0 ? 0 : 2;
         if (this.cops.has(c.model) && a === this.player) this.copHit = true;
         this.onImpact?.(a, -vn, nx, nz);
         return;

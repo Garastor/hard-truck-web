@@ -16,7 +16,7 @@
  *   доставка (прапорець 0x26 = 1 без суперників, тексти 3090…: «не подряпати») — пошкодження ввімкнено, зона ≥ 25 —
  *   провал, на дорозі трафік з міліцією.
  */
-import type { PathPoint } from './driver';
+import type { Path, PathPoint } from './driver';
 import { FAC_RECORD, parseFac } from '../formats/fac';
 import type { ScnElement } from '../formats/trackData';
 
@@ -125,7 +125,7 @@ export function missionCourse(elements: ScnElement[]): MissionCourse {
  * згладжено сплайном Кетмелла — Рома й поділено на точки через 6 м (крок, на який розрахований SliceDriver).
  * Ширина «дороги» — половина воріт. y — висота старту (ворота майже пласкі; ГІПОТЕЗА для пагорбів).
  */
-export function courseRoute(course: MissionCourse, step = 6, margin = 6.5): PathPoint[] {
+export function courseRoute(course: MissionCourse, step = 6, margin = 6.5, track?: Path): PathPoint[] {
   const y = course.start?.y ?? 0;
   const key: { x: number; z: number; half: number }[] = [];
   if (course.start) key.push({ x: course.start.x, z: course.start.z, half: 4 });
@@ -147,6 +147,20 @@ export function courseRoute(course: MissionCourse, step = 6, margin = 6.5): Path
       key[i].x = g.ax + dx * t;
       key[i].z = g.az + dz * t;
     });
+  }
+  // Довгі відрізки (> LONG_LEG м: доставки, де кінець за кілометри) — уздовж маршруту траси: від точки шляху біля
+  // початку до точки біля кінця (на першому відрізку — у бік напрямку старту), далі — прямо.
+  if (track && track.pts.length > 1) {
+    const full = [key[0]];
+    for (let i = 1; i < key.length; i++) {
+      const p = key[i - 1], q = key[i];
+      if (Math.hypot(q.x - p.x, q.z - p.z) > LONG_LEG) {
+        const hint = i === 1 && course.start ? [course.start.dx, course.start.dz] : null;
+        full.push(...trackLeg(track, p, q, y, hint));
+      }
+      full.push(q);
+    }
+    key.splice(0, key.length, ...full);
   }
   const a = key[key.length - 2], b = key[key.length - 1];
   const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
@@ -170,6 +184,29 @@ export function courseRoute(course: MissionCourse, step = 6, margin = 6.5): Path
     // Бічний вектор (знак неважливий: автопілот випробування їде серединою, lane = 0).
     return { x: p.x, y, z: p.z, sx: -dz / len, sz: dx / len, half: p.half };
   });
+}
+
+const LONG_LEG = 150;
+
+/** Точки маршруту траси між найближчими до p і q (без кінців); напрям — за підказкою (dx, dz) чи коротший. */
+function trackLeg(track: Path, p: { x: number; z: number }, q: { x: number; z: number }, y: number, hint: number[] | null) {
+  const n = track.pts.length;
+  const i0 = track.nearest(p.x, y, p.z), i1 = track.nearest(q.x, y, q.z);
+  let dir: number;
+  if (hint) {
+    const a = track.pts[Math.max(0, i0 - 1)], b = track.pts[Math.min(n - 1, i0 + 1)];
+    dir = (b.x - a.x) * hint[0] + (b.z - a.z) * hint[1] >= 0 ? 1 : -1;
+  } else if (track.loop) dir = (i1 - i0 + n) % n <= n / 2 ? 1 : -1;
+  else dir = i1 >= i0 ? 1 : -1;
+  const out: { x: number; z: number; half: number }[] = [];
+  for (let i = i0, k = 0; i !== i1 && k < n; k++) {
+    const nx = i + dir;
+    if (!track.loop && (nx < 0 || nx >= n)) break;
+    i = (nx + n) % n;
+    const t = track.pts[i];
+    out.push({ x: t.x, z: t.z, half: t.half });
+  }
+  return out;
 }
 
 /** Код кону `CONE` у сцені — u32 з молодшим байтом першим ('C','O','N','E'). */

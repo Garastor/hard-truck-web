@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseBnk } from '@nfs5/formats/bnk';
+import { SIREN_FILE } from '@nfs5/audio/siren';
+import { NFS5_DIR } from '../gameDirs';
 import { Path, type PathPoint } from '@nfs5/race/driver';
 import { COP_LOSE, Traffic } from '@nfs5/race/traffic';
 import type { Car } from '@nfs5/physics/car';
@@ -52,5 +57,24 @@ describe('NFS5: міліція в трафіку', () => {
     t.step(1 / 32, me, []);
     expect(t.cars.every((c) => c.chase < 0)).toBe(true);
     expect(t.wanted).toBe(0);
+  });
+});
+
+const SIREN = join(NFS5_DIR, 'GameData', SIREN_FILE);
+describe.skipIf(!existsSync(SIREN))('NFS5: сирена (SND_coll.bnk, проби 6 і 8)', () => {
+  it('моно, зациклені, тон 0,7–1,4 кГц', () => {
+    const b = parseBnk(new Uint8Array(readFileSync(SIREN)));
+    for (const n of [6, 8]) {
+      const s = b.sounds[n]!;
+      expect(s.channels).toBe(1);
+      expect(s.loopEnd).toBeGreaterThan(s.loopStart ?? 0);
+      const pcm = b.decode(s);
+      // Перетини нуля → частота: сирена — тон, а не шум.
+      let z = 0;
+      for (let i = 1; i < pcm.length; i++) if (pcm[i - 1] < 0 !== pcm[i] < 0) z++;
+      const f = z / 2 / (pcm.length / s.rate);
+      expect(f).toBeGreaterThan(600);
+      expect(f).toBeLessThan(1600);
+    }
   });
 });

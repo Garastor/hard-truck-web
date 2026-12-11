@@ -92,6 +92,8 @@ export class SliceDriver {
   at = -1;
   /** Бажана швидкість, м/с (для налагодження). */
   target = 0;
+  /** Зовнішнє обмеження швидкості, м/с (об'їзд перешкоди автопілотом). */
+  speedCap = Infinity;
   constructor(readonly path: Path, readonly style: DriverStyle) {}
 
   /** Керування для машини car. */
@@ -134,6 +136,7 @@ export class SliceDriver {
       const allowed = Math.sqrt(vc * vc + 2 * 7 * distK);
       vmax = Math.min(vmax, allowed);
     }
+    vmax = Math.min(vmax, this.speedCap);
     this.target = vmax;
     const err = vmax - v;
     out.throttle = err > 0 ? Math.min(1, err / 4 + 0.3) : 0;
