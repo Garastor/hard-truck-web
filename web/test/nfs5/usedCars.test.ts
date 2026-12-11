@@ -31,7 +31,7 @@ describe.skipIf(!has)('NFS5 вживані машини', () => {
       const c = cars.find((x) => x.id === u.carId)!;
       expect(c.group).toBeLessThan(2);
       expect(c.year).toBeLessThan(1975 - 1);
-      expect(u.asking).toBe(usedValue(c, u.wear));
+      expect(u.asking).toBe(usedValue(c, u.wear, 1975, u.mileage, u.wins));
     }
   });
 
@@ -39,9 +39,21 @@ describe.skipIf(!has)('NFS5 вживані машини', () => {
     expect(updateMarket([], cars, 1950, lcg(1))).toEqual([]);
   });
 
+  it('вартість: коефіцієнт року з nfs5.car, пробіг, знос, перемоги, не менше 5 %', () => {
+    const c = cars.find((x) => x.id === 76)!; // '50 356 1100 Cabriolet, $11 000
+    expect(c.valueByYear.length).toBe(52);
+    expect(c.valueByYear[0]).toBe(100);
+    expect(usedValue(c, undefined, 1950)).toBe(11000);
+    expect(usedValue(c, undefined, 1956)).toBe(Math.round(11000 * c.valueByYear[6] / 100));
+    // Пробіг 12 тис. (−15 %), знос двигуна 45 (загальний 5 → −1 %), 4 перемоги (+4 %).
+    const base = (11000 * c.valueByYear[6]) / 100;
+    expect(usedValue(c, { ENGINE: 45 }, 1956, 12000, 4)).toBe(Math.round(base * (1 - 0.01 - 0.15 + 0.04)));
+    expect(usedValue(c, { ENGINE: 100, TIRES: 100, BODYWORK: 100 }, 1956, 99999, 0)).toBeGreaterThanOrEqual(Math.round(base * 0.05));
+  });
+
   it('купівля: гроші, гараж і знос', () => {
     const c = cars.find((x) => x.id === 76)!;
-    const u = { ...makeUsed(c, lcg(3)), wear: { ENGINE: 30 } };
+    const u = { ...makeUsed(c, 1956, lcg(3)), wear: { ENGINE: 30 } };
     const s = { cash: u.asking + 5, garage: [], current: -1, market: [u] } as unknown as CareerState;
     expect(buyUsed(s, 0)).toBe(true);
     expect(s.cash).toBe(5);

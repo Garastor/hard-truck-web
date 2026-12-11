@@ -7,10 +7,11 @@
  * - нові: кожна модель гравця (група < 2, з ціною), старша за рік кар'єри щонайменше на 2 роки, з'являється з
  *   імовірністю за віком (`AGE_CUT`: rand%60 ≥ поріг); список повний — іде найстаріший запис;
  * - стан: пробіг, знос кожної групи й перемоги — випадкові з чотирьох діапазонів (6 / 15 / 60 / 19 %);
- * - ціна — вартість машини зі зносом (`valueFactor`) від ціни нової × `SELL_RATE` (у оригіналі ще рік, пробіг,
- *   перемоги й деталі — не відтворено, *спрощення*); купівля переносить знос у гараж як є.
+ * - ціна — вартість машини за формулою оригіналу (`0x4f8e50`): ціна × коефіцієнт року (`nfs5.car` 0x20C) з
+ *   поправками за пробіг, знос і перемоги, не менше 5 % (деталі — не враховано, *спрощення*); купівля переносить
+ *   знос у гараж як є.
  */
-import type { CarRecord } from '../formats/carDb';
+import { VALUE_YEAR0, type CarRecord } from '../formats/carDb';
 import { GROUPS, overallDamage, valueFactor, type Wear } from './repair';
 
 export interface UsedCar {
@@ -28,8 +29,8 @@ export interface UsedCar {
 
 /** Найбільше машин на ринку. */
 export const MARKET_MAX = 25;
-/** Частка ціни нової для вартості вживаної — та сама, що в продажу машини гравця (career.ts `SELL_RATE`). */
-const RATE = 0.7;
+/** Знижка за пробіг (%): до 5, 10, 15, 20 тис. і більше (`0x4f8e50`). */
+const MILEAGE_PCT: [number, number][] = [[5000, 0], [10000, -10], [15000, -15], [20000, -25], [Infinity, -30]];
 /** Поріг появи моделі за віком (роки від 0): rand%60 ≥ поріг — з'являється; старші — 5. */
 const AGE_CUT = [5, 10, 15, 20, 25, 35, 50, 70, 80, 80, 70, 50, 40, 30, 20, 10];
 /** Чотири діапазони [від, до) з імовірностями 6 / 15 / 60 / 19 %. */
@@ -48,17 +49,28 @@ function band(rand: Rand, bands: [number, number][]): number {
   return lo + ri(rand, Math.max(1, hi - lo));
 }
 
-/** Вартість вживаної: ціна нової × частка × знижка за знос. */
-export const usedValue = (car: CarRecord, wear?: Wear) => Math.round(car.price * RATE * valueFactor(wear));
+/**
+ * Вартість вживаної в рік `year`: base = ціна × коеф[рік]/100; + base·(% пробігу + % зносу + перемоги %); не менше
+ * 5 % base. Перевищення пробігу на межі — «до» включно (*гіпотеза*).
+ */
+export function usedValue(car: CarRecord, wear: Wear | undefined, year: number, mileage = 0, wins = 0): number {
+  const coef = car.valueByYear?.[Math.max(0, Math.min(51, year - VALUE_YEAR0))] ?? 100;
+  const base = (car.price * coef) / 100;
+  const mPct = (MILEAGE_PCT.find(([max]) => mileage <= max) ?? MILEAGE_PCT[MILEAGE_PCT.length - 1])[1];
+  const f = valueFactor(wear) + mPct / 100 + wins / 100;
+  return Math.round(Math.max(base * 0.05, base * f));
+}
 
-export function makeUsed(car: CarRecord, rand: Rand = Math.random): UsedCar {
+export function makeUsed(car: CarRecord, year: number, rand: Rand = Math.random): UsedCar {
   const wear: Wear = {};
   for (const g of GROUPS) {
     const d = band(rand, WEAR);
     if (d > 0) wear[g] = d;
   }
   const w = Object.keys(wear).length ? wear : undefined;
-  return { carId: car.id, color: 0, asking: usedValue(car, w), mileage: band(rand, MILEAGE), wins: band(rand, WINS), wear: w };
+  const mileage = band(rand, MILEAGE);
+  const wins = band(rand, WINS);
+  return { carId: car.id, color: 0, asking: usedValue(car, w, year, mileage, wins), mileage, wins, wear: w };
 }
 
 /** Чи продано машину з ринку до наступного заїзду. */
@@ -73,12 +85,12 @@ function sold(u: UsedCar, rand: Rand): boolean {
 export function updateMarket(market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random): UsedCar[] {
   const byId = new Map(cars.map((c) => [c.id, c]));
   const out = market.filter((u) => byId.has(u.carId) && !sold(u, rand));
-  for (const u of out) u.asking = usedValue(byId.get(u.carId)!, u.wear);
+  for (const u of out) u.asking = usedValue(byId.get(u.carId)!, u.wear, year, u.mileage, u.wins);
   for (const c of cars) {
     if (c.group >= 2 || c.price <= 0 || c.year >= year - 1) continue;
     if (ri(rand, 60) < (AGE_CUT[year - c.year] ?? 5)) continue;
     if (out.length >= MARKET_MAX) out.shift();
-    out.push(makeUsed(c, rand));
+    out.push(makeUsed(c, year, rand));
   }
   return out;
 }

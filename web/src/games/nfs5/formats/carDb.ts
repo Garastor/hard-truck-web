@@ -12,7 +12,8 @@
  * - 0x1C2 двигун (`1100`, `3.6 L`);
  * - 0x1F6 u16 — логотип: шматки 2k і 2k+1 у файлі логотипа (ліва й права половини напису), 0x1F8 u32 рік;
  * - 0x204 u32 група: 0/1 — серійні, 2 — гоночні (GT2, GT3), 3 — копії «Factory Driver» (`F901`…) (*гіпотеза*);
- * - 0x208 u32 ціна в доларах; 0x20C f32 (100,0; *невідомо*).
+ * - 0x208 u32 ціна в доларах; 0x20C 52 × f32 — вартість за роками 1950…2001 у % ціни (колекційна цінність:
+ *   '50 356 1100 — 100 … 83 у 1956 … 995 у 2001; формула вартості `0x4f8e50`, re/notes/nfs5/fe.md).
  * Трафік (`Eden 1 Traffic`, `EAS1`…) і міліція (`Cop …`) — у тій самій базі, без року в назві.
  */
 
@@ -39,7 +40,12 @@ export interface CarRecord {
   year: number;
   group: number;
   price: number;
+  /** Вартість за роками 1950…2001 у % ціни (52 числа, 0x20C). */
+  valueByYear: number[];
 }
+
+/** Перший рік таблиці вартості. */
+export const VALUE_YEAR0 = 1950;
 
 const dec = new TextDecoder('windows-1252');
 
@@ -73,6 +79,7 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
       year: v.getUint32(o + 0x1f8, true),
       group: v.getUint32(o + 0x204, true),
       price: v.getUint32(o + 0x208, true),
+      valueByYear: Array.from({ length: 52 }, (_, k) => v.getFloat32(o + 0x20c + 4 * k, true)),
     });
   }
   return cars;
