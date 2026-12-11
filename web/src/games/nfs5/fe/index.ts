@@ -890,6 +890,7 @@ export async function runFrontEnd(
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: 0, reverse: false, opponents: rivals.length,
       carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: 1, damage: s.damage,
       ...(m.laps ? { laps: m.laps } : {}), ...(rivals.length ? { opponentCars: rivals } : {}),
+      mission: { index: fs.selected },
     });
   };
 

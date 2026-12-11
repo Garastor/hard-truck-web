@@ -37,6 +37,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
       const v = params.get(k);
       if (v !== null && Number.isFinite(Number(v))) opts[k] = Number(v);
     }
+    const mission = params.get('mission');
+    if (mission !== null && Number.isFinite(Number(mission))) opts.mission = { index: Number(mission) };
     const list = params.get('opponentCars');
     if (list) opts.opponentCars = list.split(',').map(Number).filter(Number.isFinite);
     return (await import('./drive')).runDrive(ctx, source, opts);
@@ -50,6 +52,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...Object.fromEntries(OPTIONAL.filter((k) => o[k] !== undefined).map((k) => [k, String(o[k])])),
         // Машини суперників кар'єри — рядком через кому (drive.ts розбирає `opponentCars` з адреси).
         ...(o.opponentCars?.length ? { opponentCars: o.opponentCars.join(',') } : {}),
+        // Випробування Factory Driver — номер запису nfs5.fac (решту drive.ts бере із запису).
+        ...(o.mission ? { mission: String(o.mission.index) } : {}),
       }).toString();
       location.href = url.toString();
     };

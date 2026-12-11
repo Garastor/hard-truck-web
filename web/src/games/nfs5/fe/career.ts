@@ -86,6 +86,10 @@ export interface RaceResult {
   /** Час гравця, с. */
   time?: number;
   order?: number[];
+  /** Випробування Factory Driver: штрафні секунди, провал, номер запису `nfs5.fac`. */
+  penalties?: number;
+  failed?: boolean;
+  mission?: number;
 }
 
 export function newCareer(player = 'гравець'): CareerState {
