@@ -14,8 +14,13 @@
  * 3 одночасно, 0x405ad0) кидається навздогін (стан 4): ціль — місце в шикуванні відносно гравця (таблиця 0x5cbee8,
  * тактика 0), протримала його — атакує (їде прямо на гравця 8 с), далеко від гравця — розгін ×3 і швидкість ×2,5.
  * Відстала понад 216 м — повертається в трафік. Арешту й штрафів в оригіналі немає — міліція лише заважає.
- * ГІПОТЕЗИ порту: тік оригіналу = 1/64 с (640 тіків = 10 с), рух погоні кінематичний (поворот ≤ 2,5 рад/с; далі 15 м від гравця — уздовж маршруту), поява з
- * точок `.cop` (31 зріз попереду, засідки c = 0) не відтворена — міліція вже їде в трафіку.
+ * Поява з точок `.cop` (0x405440; `setCopSpots` + `addCopPool`): машини міліції чекають у пулі (сховані); коли точка
+ * гравця на 31 зріз попереду (крок ≤ 5 зрізів) минає запис, запис не вживали 40 с, від минулої появи минуло 7 с,
+ * у пулі є машина й іншої міліції ближче 172 м від точки немає — з імовірністю min(1, 16·k/N) (N — записів у файлі,
+ * k = 2 поза розшуком; складність 2 — завжди) на точці з'являється патруль (c = 1, смугою за напрямком заїзду) чи
+ * засідка (c = 0, стоїть на узбіччі: півширини + 2 м праворуч). Далі 216 м від гравця — назад у пул.
+ * ГІПОТЕЗИ порту: тік оригіналу = 1/64 с (640 тіків = 10 с), рух погоні кінематичний (поворот ≤ 2,5 рад/с; далі
+ * 15 м від гравця — уздовж маршруту); швидкість патруля COP_PATROL; набір рівня — f20 = 16; пул — 3 машини.
  */
 import type { Car } from '../physics/car';
 import type { Ground, GroundHit } from '../physics/ground';
@@ -47,6 +52,10 @@ export interface TrafficCar {
   attack: number;
   /** Скільки стоїть, затиснута машиною гонки впритул, с (TRAFFIC_BLOCKED — переставляється). */
   blocked: number;
+  /** Міліція з пулу `.cop` (addCopPool): `hidden` — у пулі (не малюється, не рухається), `ambush` — засідка. */
+  pooled?: boolean;
+  hidden?: boolean;
+  ambush?: boolean;
 }
 
 /** Шикування тактики 0 (0x5cbee8): (бік, уперед) відносно гравця, м; + праворуч. */
@@ -56,6 +65,28 @@ export const COP_SPEED = 22;
 export const COP_WRONG_WAY = 4;
 export const COP_CALM = 10;
 export const COP_LOSE = 216;
+
+/**
+ * Поява міліції з `.cop` (0x405440): точка — на стільки зрізів попереду гравця; найбільший крок точки, за яким ще
+ * перебираються записи; пауза запису й між появами, с (2560 і 447 тіків); вільно від іншої міліції, м; f20 набору
+ * рівня; машин у пулі (ГІПОТЕЗА); швидкість патруля, м/с (ГІПОТЕЗА: «швидкість AI»); засідка — за узбіччям, м.
+ */
+export const COP_AHEAD = 31;
+export const COP_SPAWN_STEP = 5;
+export const COP_SPOT_REUSE = 2560 / 64;
+export const COP_SPAWN_GAP = 447 / 64;
+export const COP_SPAWN_CLEAR = 172;
+export const COP_F20 = 16;
+export const COP_POOL = 3;
+export const COP_PATROL = 20;
+export const COP_AMBUSH_SIDE = 2;
+
+/** Точка появи міліції: індекс точки шляху (= зріз маршруту), засідка (c = 0), коли вживали востаннє, с. */
+export interface CopSpot {
+  k: number;
+  ambush: boolean;
+  used: number;
+}
 
 export const TRAFFIC_RANGE = 320;
 /**
@@ -85,6 +116,14 @@ export class Traffic {
   private copHit = false;
   /** У цьому розшуку вже була погоня. */
   private pursued = false;
+  /** Точки появи міліції (`.cop`), записів у файлі, складність заїзду. */
+  spots: CopSpot[] = [];
+  private spotRecords = 1;
+  private difficulty = 1;
+  /** Точка «31 зріз попереду» минулого кроку (−1 — ще ні), час від старту й від минулої появи, с. */
+  private aheadK = -1;
+  private clock = 0;
+  private sinceSpawn = COP_SPAWN_GAP;
 
   constructor(
     private readonly path: Path,
@@ -101,6 +140,72 @@ export class Traffic {
         prev: { x: 0, y: 0, z: 0, yaw: 0 }, ...sizes[model], stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0,
       });
     }
+  }
+
+  /** Точки появи міліції з `.cop` (k — індекс точки шляху); records — записів у файлі (для шансу). */
+  setCopSpots(spots: { k: number; ambush: boolean }[], records: number, difficulty: number): void {
+    this.spots = spots.map((p) => ({ ...p, used: -Infinity })).sort((a, b) => a.k - b.k);
+    this.spotRecords = Math.max(1, records);
+    this.difficulty = difficulty;
+  }
+
+  /** Машини міліції в пул (сховані до появи на точці `.cop`). */
+  addCopPool(n: number, model: number, size: { halfLen: number; halfWid: number }): void {
+    for (let i = 0; i < n; i++)
+      this.cars.push({
+        s: 0, dir: 1, speed: 0, cruise: COP_PATROL, x: 0, y: -1000, z: 0, yaw: 0, prev: { x: 0, y: -1000, z: 0, yaw: 0 },
+        ...size, stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0, pooled: true, hidden: true,
+      });
+    this.cops.add(model);
+  }
+
+  /** Шанс появи на точці (0x405440): 100·f20/N %, поза розшуком — удвічі; складність 2 — завжди. */
+  copChance(): number {
+    if (this.difficulty >= 2) return 1;
+    return Math.min(1, (COP_F20 * (this.wanted ? 1 : 2)) / this.spotRecords);
+  }
+
+  /** Поява міліції: точка на COP_AHEAD зрізів попереду гравця минає записи `.cop`. */
+  private spawnCops(kp: number): void {
+    const n = this.path.pts.length;
+    const ahead = this.path.loop ? (kp + COP_AHEAD) % n : Math.min(n - 1, kp + COP_AHEAD);
+    const prev = this.aheadK;
+    this.aheadK = ahead;
+    if (prev < 0) return;
+    const step = this.path.loop ? (ahead - prev + n) % n : ahead - prev;
+    if (step <= 0 || step > COP_SPAWN_STEP || this.sinceSpawn < COP_SPAWN_GAP) return;
+    const free = this.cars.find((c) => c.hidden);
+    if (!free) return;
+    const passed = (k: number) => (this.path.loop ? ((k - prev + n) % n) - 1 < step && k !== prev : k > prev && k <= ahead);
+    for (const sp of this.spots) {
+      if (!passed(sp.k) || this.clock - sp.used < COP_SPOT_REUSE) continue;
+      const p = this.at(this.path.dist[sp.k]);
+      if (this.cars.some((c) => !c.hidden && this.cops.has(c.model) && Math.hypot(c.x - p.x, c.z - p.z) < COP_SPAWN_CLEAR)) continue;
+      sp.used = this.clock;
+      if (this.random() >= this.copChance()) continue;
+      free.hidden = false;
+      free.ambush = sp.ambush;
+      free.s = this.path.dist[sp.k];
+      free.dir = 1;
+      free.chase = -1;
+      free.stunned = 0;
+      free.blocked = 0;
+      free.speed = sp.ambush ? 0 : COP_PATROL;
+      free.cruise = sp.ambush ? 0 : COP_PATROL;
+      this.place(free);
+      free.prev = { x: free.x, y: free.y, z: free.z, yaw: free.yaw };
+      this.sinceSpawn = 0;
+      return;
+    }
+  }
+
+  /** Назад у пул (сховати). */
+  private toPool(c: TrafficCar): void {
+    c.hidden = true;
+    c.ambush = false;
+    c.chase = -1;
+    c.y = -1000;
+    c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
   }
 
   /** Розставити навколо точки шляху s0 (старт): рівномірно в ±RANGE, не ближче 60 м. */
@@ -147,7 +252,8 @@ export class Traffic {
 
   private place(c: TrafficCar): void {
     const p = this.at(c.s);
-    const lane = 0.45 * p.half * c.dir;
+    // Засідка — за узбіччям праворуч від напрямку заїзду; решта — своєю смугою.
+    const lane = c.ambush ? p.half + COP_AMBUSH_SIDE : 0.45 * p.half * c.dir;
     c.x = p.x + p.sx * lane;
     c.z = p.z + p.sz * lane;
     const h = this.ground.height(c.x, c.z, p.y + 5, this.hit);
@@ -161,15 +267,26 @@ export class Traffic {
   step(dt: number, player: Car, others: Car[]): void {
     this.player = player;
     const L = this.path.length;
-    const ps = this.path.dist[this.path.nearest(player.pos[0], player.pos[1], player.pos[2])];
+    const kp = this.path.nearest(player.pos[0], player.pos[1], player.pos[2]);
+    const ps = this.path.dist[kp];
     const all = [player, ...others];
+    this.clock += dt;
+    this.sinceSpawn += dt;
+    if (this.spots.length) this.spawnCops(kp);
     this.stepWanted(dt, player, ps);
     for (const c of this.cars) {
       c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
+      if (c.hidden) continue;
       if (c.chase >= 0) {
         this.pursue(c, dt, player);
         continue;
       }
+      // Міліція з пулу далі 216 м від гравця — назад у пул; засідка стоїть.
+      if (c.pooled && Math.hypot(c.x - player.pos[0], c.z - player.pos[2]) > COP_LOSE) {
+        this.toPool(c);
+        continue;
+      }
+      if (c.ambush) continue;
       // Що попереду в смузі: машини гонки й трафік у межах 18 м по курсу, ±2,2 м убік.
       const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
       let gap = Infinity;
@@ -184,7 +301,7 @@ export class Traffic {
         }
       };
       for (const a of all) look(a.pos[0], a.pos[2], true);
-      for (const o of this.cars) if (o !== c) look(o.x, o.z, false);
+      for (const o of this.cars) if (o !== c && !o.hidden) look(o.x, o.z, false);
       c.blocked = c.speed < 0.5 && raceGap < 7 ? c.blocked + dt : 0;
       const want = c.stunned > 0 ? 0 : gap < 18 ? c.cruise * Math.max(0, (gap - 7) / 11) : c.cruise;
       c.stunned = Math.max(0, c.stunned - dt);
@@ -194,6 +311,10 @@ export class Traffic {
       let rel = c.s - ps;
       if (this.path.loop) rel = ((rel + L * 1.5) % L) - L / 2;
       const outside = Math.abs(rel) > TRAFFIC_RANGE || (!this.path.loop && (c.s <= 0 || c.s >= L));
+      if (c.pooled && (outside || c.blocked > TRAFFIC_BLOCKED)) {
+        this.toPool(c);
+        continue;
+      }
       if (outside || c.blocked > TRAFFIC_BLOCKED) {
         if (!outside) rel = -1;
         c.blocked = 0;
@@ -206,7 +327,7 @@ export class Traffic {
       }
       this.place(c);
     }
-    for (const a of all) for (const c of this.cars) this.collide(a, c);
+    for (const a of all) for (const c of this.cars) if (!c.hidden) this.collide(a, c);
   }
 
   /** Розшук гравця й початок/кінець погонь. */
@@ -227,7 +348,7 @@ export class Traffic {
       let best: TrafficCar | null = null;
       let bd = COP_LOSE;
       for (const c of this.cars) {
-        if (c.chase >= 0 || !this.cops.has(c.model)) continue;
+        if (c.chase >= 0 || c.hidden || !this.cops.has(c.model)) continue;
         const d = Math.hypot(c.x - player.pos[0], c.z - player.pos[2]);
         if (d < bd) {
           bd = d;
@@ -239,6 +360,7 @@ export class Traffic {
         best.chase = COP_SLOTS.findIndex((_, i) => !used.has(i));
         best.hold = 0;
         best.attack = 0;
+        best.ambush = false;
       }
     }
     if (chasing.length) this.pursued = true;
@@ -256,7 +378,8 @@ export class Traffic {
     const pr = [-pf[1], pf[0]];
     const d = Math.hypot(c.x - player.pos[0], c.z - player.pos[2]);
     if (d > COP_LOSE) {
-      // Відстала — назад у трафік, на найближчу точку маршруту, у бік руху.
+      // Відстала — назад у трафік (міліція з `.cop` — у пул), на найближчу точку маршруту, у бік руху.
+      if (c.pooled) return this.toPool(c);
       c.chase = -1;
       const i = this.path.nearest(c.x, c.y, c.z);
       c.s = this.path.dist[i];
