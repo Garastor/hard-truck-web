@@ -37,6 +37,11 @@ describe('NFS5: тінь машини (SHAD, FESH)', () => {
     expect([pos[0], pos[2]]).toEqual([9, 3]);
     expect(pos[1]).toBeCloseTo(1.52); // дорога 1,5 + підйом
     expect(pos[6 * 3 + 1]).toBeCloseTo(2.02); // x = 11: дорога −5 далеко — площина машини
+    // Сфера меж — лише за записаними вузлами (не за нульовими з решти буфера).
+    const bs = s.object.geometry.boundingSphere!;
+    expect(bs.center.distanceTo(new THREE.Vector3(10, 1.77, 5))).toBeLessThan(0.3);
+    expect(bs.radius).toBeLessThan(2.5);
+    expect(s.object.frustumCulled).toBe(true);
     s.update({ matrix, halfWidth: 1, halfLength: 2 });
     expect(s.object.geometry.drawRange.count).toBe(6);
   });
