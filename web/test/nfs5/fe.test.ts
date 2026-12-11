@@ -14,7 +14,8 @@ import { parseTrackDb } from '@nfs5/formats/trackDb';
 import { carSpecs } from '@nfs5/formats/carSpecs';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseFac } from '@nfs5/formats/fac';
-import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_TRACKS } from '@nfs5/files';
+import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
+import { chronItems, chronRows } from '@nfs5/fe/chronicle';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = NFS5_DIR;
@@ -184,5 +185,26 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     expect([m.car, m.timeLimit, m.track]).toEqual([126, 32, 34]);
     expect(fac.find((x) => x.name === '3m08')!.laps).toBe(3);
     expect(fac.filter((x) => x.rivalCar !== null).map((x) => x.name)).toEqual(['2m05', '2m07', '2m10', '3m06', '3m09', '3m11']);
+  });
+
+  it('хроніка: усі картинки Chron у списку, шматки складаються в рядки (період ширин)', () => {
+    const onDisk = readdirSync(join(GAME, 'FEData/Chron')).filter((n) => /^[pM][A-E]\d{3}[a-z]\.fsh$/.test(n));
+    expect(new Set(NFS5_CHRON.map((n) => `${n}.fsh`))).toEqual(new Set(onDisk));
+    const items = chronItems(NFS5_CHRON);
+    expect(items.length).toBe(NFS5_CHRON.length);
+    expect(items[0]).toMatchObject({ file: 'pA481a', kind: 'p', family: 'A', year: 1948 });
+    for (const n of NFS5_CHRON) {
+      const fsh = parseFsh(read(`FEData/Chron/${n}.fsh`));
+      const rows = chronRows(fsh.images);
+      expect(rows.length, n).toBeGreaterThanOrEqual(2);
+      for (const r of rows) {
+        expect(r.length, n).toBe(rows[0].length);
+        const w = r.reduce((a, t) => a + t.width, 0);
+        expect(w, n).toBeGreaterThanOrEqual(400);
+        expect(w, n).toBeLessThanOrEqual(700);
+        expect(Math.max(...r.map((t) => t.height)) - Math.min(...r.map((t) => t.height)), n).toBeLessThanOrEqual(2);
+      }
+      if (n.startsWith('p')) for (const r of rows) expect(r.reduce((a, t) => a + t.width, 0), n).toBe(458);
+    }
   });
 });

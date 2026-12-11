@@ -12,7 +12,7 @@
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import type { DriveOptions } from '../drive';
-import { NFS5_CARS } from '../files';
+import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
 import { playerCars, type CarRecord } from '../formats/carDb';
 import { carSpecs, type CarSpecs } from '../formats/carSpecs';
@@ -26,6 +26,7 @@ import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
 import { parseTrn, type TrnEvent } from '../formats/trn';
+import { CHRON_FAMILY, CHRON_WIDTH, chronIcon, chronItems, composeChron, type ChronItem } from './chronicle';
 import {
   buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
@@ -545,12 +546,13 @@ export async function runFrontEnd(
 
   // Екрани.
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
-    | 'career' | 'garage' | 'dealer' | 'prerace';
+    | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
     main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
+    chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia',
   };
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
@@ -560,11 +562,72 @@ export async function runFrontEnd(
 
   const SOON_CALLBACKS = new Set(['SETTYPEFACTORYDRIVER', 'GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
     'SETTYPEKNOCKOUT', 'SETTYPEQUICKKNOCKOUT']);
-  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
+  const SOON_DEST = new Set(['chroniclemoviemain', 'credits', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
     'paintshop', 'showcase', 'testdriveoval',
     'selectname', 'knockout', 'quickknockout']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
+
+  // Хроніка: сімейство, сторінка мініатюр (по CHRON_PAGE у рядку), відкрита картинка й прокрутка сторінки преси.
+  const chron = chronItems(NFS5_CHRON);
+  const CHRON_PAGE = 10;
+  let chrFamily = 'A';
+  let chrPage = 0;
+  let chrOpen: ChronItem | null = null;
+  let chrScroll = 0;
+  const chrRow = (kind: 'p' | 'M') => chron.filter((c) => c.family === chrFamily && c.kind === kind);
+  const chrPages = () => Math.max(1, Math.ceil(Math.max(chrRow('p').length, chrRow('M').length) / CHRON_PAGE));
+  const chrComposed = new Map<string, HTMLCanvasElement>();
+  const chrPicture = (c: ChronItem) => {
+    const hit = chrComposed.get(c.file);
+    if (hit) return hit;
+    const sh = getShapes(`${c.file}.fsh`, 'Chron');
+    if (!sh) return null;
+    const pic = composeChron(sh);
+    chrComposed.set(c.file, pic);
+    return pic;
+  };
+  /** Синтетичні кнопки хроніки: мініатюри (порожній текст), гортання. */
+  const chrButtons = new Map<LayItem, () => void>();
+  const chrLabels = new Map<LayItem, string>();
+  const chrButton = (x: number, y: number, w: number, h: number, label: string, run: () => void): LayItem => {
+    const it = ownButton(`ID_OWN_CHR_${chrButtons.size}`, x, y, w);
+    it.props.set('height', String(h));
+    chrButtons.set(it, run);
+    chrLabels.set(it, label);
+    return it;
+  };
+  const chrOpenItem = (c: ChronItem) => {
+    chrOpen = c;
+    chrScroll = 0;
+    void show(c.kind === 'p' ? 'chrphoto' : 'chrpress', current === 'chronicle');
+  };
+  /** Кнопки екрана хроніки (будуються заново при кожному показі). */
+  const chronicleItems = (name: ScreenName): LayItem[] => {
+    chrButtons.clear();
+    chrLabels.clear();
+    if (name === 'chronicle') {
+      const items: LayItem[] = [];
+      (['p', 'M'] as const).forEach((kind, r) => {
+        chrRow(kind).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE).forEach((c, k) => {
+          items.push(chrButton(98 + k * 45, 226 + r * 64, 41, 25, '', () => chrOpenItem(c)));
+        });
+      });
+      // Гортання — у полі відео (MOVIEBOX 93,379 454×46; відео поки немає).
+      if (chrPage > 0) items.push(chrButton(100, 392, 120, 21, OWN.chronEarlier, () => ((chrPage--), void show('chronicle', false))));
+      if (chrPage < chrPages() - 1) items.push(chrButton(420, 392, 120, 21, OWN.chronLater, () => ((chrPage++), void show('chronicle', false))));
+      return items;
+    }
+    if (!chrOpen) return [];
+    const list = chrRow(chrOpen.kind);
+    const k = list.indexOf(chrOpen);
+    const step = (d: number) => () => chrOpenItem(list[(k + d + list.length) % list.length]);
+    const items = [chrButton(91, 408, 130, 18, OWN.chronPrev, step(-1)), chrButton(419, 408, 130, 18, OWN.chronNext, step(1))];
+    // Гортання — для сторінок, вищих за поле (преса, деякі фото з трьох рядків).
+    const pic = chrPicture(chrOpen);
+    if (!pic || pic.height * (CHRON_WIDTH / pic.width) > 290) items.push(chrButton(245, 408, 150, 18, OWN.chronScroll, () => (chrScroll += 200)));
+    return items;
+  };
 
   const play = () => {
     const c = car();
@@ -634,6 +697,14 @@ export async function runFrontEnd(
   view.onBack = back;
 
   const press = (it: LayItem): void => {
+    const chrRun = chrButtons.get(it);
+    if (chrRun) return chrRun();
+    const family = current === 'chronicle' ? CHRON_FAMILY[it.props.get('callback') ?? ''] : undefined;
+    if (family) {
+      chrFamily = family;
+      chrPage = 0;
+      return void show('chronicle', false);
+    }
     if (it === FREE) {
       s.opponents = 0;
       save(s);
@@ -668,6 +739,7 @@ export async function runFrontEnd(
       }
       return void show(cs.garage.length ? 'career' : 'dealer');
     }
+    if (dest === 'chronicle') return void show('chronicle');
     if (dest === 'garage') return void show('garage');
     if (dest === 'dealership') return void show('dealer');
     if (dest === 'prerace') return void show('prerace');
@@ -749,6 +821,12 @@ export async function runFrontEnd(
     if (current !== name) return;
     const bottom = prep.layouts[prep.layouts.length - 1];
     if (name === 'single') layout.items.push(FREE);
+    if (name === 'chronicle' || name === 'chrphoto' || name === 'chrpress') {
+      // Макет кешується (той самий об'єкт малює ScreenPainter) — замінюємо свої кнопки на місці.
+      for (let i = layout.items.length - 1; i >= 0; i--) if (layout.items[i].name.startsWith('ID_OWN_CHR_')) layout.items.splice(i, 1);
+      // Першими: painter малює секції від останньої до першої, тож перші — зверху (над чорною смугою під картинкою).
+      layout.items.unshift(...chronicleItems(name));
+    }
     if (name === 'compare') void loadSpecs();
     if (name === 'dealer') await refreshDealerPaints();
     if (name === 'location') getShapes(`${tracks[trackIndex()].art}.fsh`, 'TrackArt');
@@ -762,6 +840,8 @@ export async function runFrontEnd(
       enabled: (it) => !isSoon(it),
       text: (it) => {
         if (it === FREE) return OWN.freeRide;
+        const chrLabel = chrLabels.get(it);
+        if (chrLabel !== undefined) return chrLabel;
         if (it.name === 'ID_OWN_OPTIONSHEADER') return OWN.options;
         if (name === 'compare' && it.id === 'REAL.LABEL') {
           const row = [10702, 10701, 10700, 10706, 10705].indexOf(layNum(it, 'stringID', 0));
@@ -817,7 +897,7 @@ export async function runFrontEnd(
         // У порівнянні два логотипи: accessor=GenericCar2.Car — друга машина від x, othersource=CarCompare1 —
         // перша, align=2 — правим краєм до x.
         for (const it of layout.items) {
-          if (it.id !== 'NFS5.CarLogo') continue;
+          if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
           const [lw, lh] = layPair(it, 'size') ?? [100, 30];
           const which = it.props.get('accessor') === 'GenericCar2.Car' ? car2() : car();
@@ -826,6 +906,8 @@ export async function runFrontEnd(
         }
         if (name === 'location') drawTrackArt(g);
         if (name === 'records') drawRecords(g, layout);
+        if (name === 'chronicle') drawChronicle(g);
+        if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
         if (name === 'career') drawRaces(g);
         if (name === 'prerace') {
           const e = selEvent();
@@ -942,6 +1024,56 @@ export async function runFrontEnd(
       ];
       for (const [t, a, b] of cells) f.draw(g, t, Math.round((a + b) / 2 - f.measure(t) / 2), y, '#101010');
     });
+  };
+
+  /** Мініатюри хроніки (рядки «фото» й «преса» в ChronicleMainBoxControl 92,175 456×160) і роки під ними. */
+  const drawChronicle = (g: CanvasRenderingContext2D) => {
+    const f = smallFont;
+    (['p', 'M'] as const).forEach((kind, r) => {
+      const row = chrRow(kind).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE);
+      if (!row.length) f.draw(g, OWN.chronEmpty, 98, 232 + r * 64, '#808080');
+      row.forEach((c, k) => {
+        const x = 98 + k * 45;
+        const y = 226 + r * 64;
+        const sh = getShapes(`${c.file}.fsh`, 'Chron');
+        const icon = sh && chronIcon(sh);
+        if (icon) g.drawImage(icon, x, y);
+        else {
+          g.fillStyle = 'rgba(255,255,255,0.1)';
+          g.fillRect(x, y, 41, 25);
+        }
+        const yr = String(c.year);
+        f.draw(g, yr, Math.round(x + 20 - f.measure(yr) / 2), y + 28, '#202020');
+      });
+    });
+    // Роки видимої сторінки — підсвітка на шкалі timeline.fsh (1948 ≈ x 152, 2000 ≈ x 483; *заміряно* на знімку).
+    const page = (['p', 'M'] as const).flatMap((k) => chrRow(k).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE));
+    if (page.length) {
+      const yx = (y: number) => 152 + ((y - 1948) * 331) / 52;
+      const a = Math.min(...page.map((c) => c.year));
+      const b = Math.max(...page.map((c) => c.year));
+      g.fillStyle = 'rgba(255,187,0,0.35)';
+      g.fillRect(yx(a) - 3, 352, yx(b) - yx(a) + 6, 16);
+      const t = `${a} – ${b}   ${chrPage + 1}/${chrPages()}`;
+      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 398, '#202020');
+    }
+  };
+
+  /** Відкрита картинка хроніки в полі ChroniclePicture 91,121 458×286; сторінки преси — з прокруткою. */
+  const drawChronPicture = (g: CanvasRenderingContext2D) => {
+    if (!chrOpen) return;
+    const pic = chrPicture(chrOpen);
+    const f = smallFont;
+    const cap = `${chrOpen.kind === 'p' ? OWN.chronPhoto : OWN.chronPress}, ${chrOpen.year}`;
+    f.draw(g, cap, Math.round(320 - f.measure(cap) / 2), 106, '#202020');
+    if (!pic) return;
+    // На ширину поля 458 (сторінки преси бувають ширші); вище за поле — прокрутка «гортати сторінку».
+    const k = CHRON_WIDTH / pic.width;
+    const h = 286;
+    const maxScroll = Math.max(0, pic.height * k - h);
+    if (chrScroll > maxScroll) chrScroll = chrScroll - 200 >= maxScroll ? 0 : maxScroll;
+    const sh = Math.min(h, pic.height * k);
+    g.drawImage(pic, 0, chrScroll / k, pic.width, sh / k, 91, 121, CHRON_WIDTH, sh);
   };
 
   /**

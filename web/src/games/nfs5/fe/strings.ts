@@ -170,6 +170,15 @@ export const OWN = {
   careerEmptyGarage: 'гараж порожній',
   careerTracksHint: 'заїзди події',
   careerSkill: ['легко', 'середньо', 'важко', 'дуже важко'],
+  // Хроніка (fe/chronicle.ts)
+  chronEarlier: '‹ раніше',
+  chronLater: 'пізніше ›',
+  chronPrev: '‹ попередня',
+  chronNext: 'наступна ›',
+  chronScroll: 'гортати сторінку',
+  chronPhoto: 'фото',
+  chronPress: 'преса',
+  chronEmpty: 'немає',
 };
 
 export class FeStrings {
