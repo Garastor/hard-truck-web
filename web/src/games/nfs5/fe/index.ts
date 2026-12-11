@@ -35,7 +35,8 @@ import {
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
 import {
-  ACCESSOR_KEY, GEAR_ROWS, STEPS, driveTuning, gearRow, gearText, signed, step, stepGear, type Tuning,
+  ACCESSOR_KEY, GEAR_ROWS, RANGE, driveTuning, fraction, gearText, gearValue, setFraction, step, stepGear, value, valueText,
+  type Tuning,
 } from './tuning';
 import { driveParts, installedParts, install, partLabel, shopParts, slotOf } from './upgrades';
 import { inflatedPrice } from './repair';
@@ -87,7 +88,7 @@ interface Saved {
   hudLayout: 'auto' | 'phone' | 'original';
   /** Схема пошкоджень машини на табло. */
   hudDamage: boolean;
-  /** Дальність огляду 0…3 (`Graphics.ViewDistance` оригіналу, 4 рівні; їзда: множник 0,5/0,67/0,83/1,0 дальності `.key`). */
+  /** Дальність огляду 1…4 (`Graphics.ViewDistance` оригіналу, 4 рівні; їзда: множник 0,5/0,67/0,83/1,0 дальності `.key`). */
   viewDistance: number;
   /** Друга машина на екрані порівняння (id з nfs5.car; 0 — наступна після вибраної). */
   compareCar: number;
@@ -636,7 +637,7 @@ export async function runFrontEnd(
       case 'Opt.HudDamage':
         return { labels: OWN.optOnOff, index: s.hudDamage ? 1 : 0 };
       case 'Opt.ViewDistance':
-        return { labels: OWN.optViewDistanceValues, index: Math.min(3, Math.max(0, s.viewDistance ?? 3)) };
+        return { labels: OWN.optViewDistanceValues, index: Math.min(3, Math.max(0, (s.viewDistance ?? 3) - 1)) };
       case 'Opt.Music':
         return { labels: VOLUME.map((v) => `${Math.round(v * 100)}%`), index: nearest(VOLUME, s.musicVolume) };
       case 'Opt.Sound':
@@ -801,7 +802,7 @@ export async function runFrontEnd(
         s.hudDamage = i === 1;
         break;
       case 'Opt.ViewDistance':
-        s.viewDistance = Math.min(3, Math.max(0, i));
+        s.viewDistance = Math.min(4, Math.max(1, i + 1));
         break;
       case 'Opt.Music':
         s.musicVolume = VOLUME[i] ?? 0.6;
@@ -819,7 +820,7 @@ export async function runFrontEnd(
     const fd = /^Factory\.Data\((\w+)\)$/.exec(acc);
     if (fd) return factoryWatch(fd[1]);
     if (acc === 'Parts.ShoppingList(TOTAL)') return money(cartTotal());
-    if (ACCESSOR_KEY[acc]) return signed(ownedCar()?.tuning?.[ACCESSOR_KEY[acc]] ?? 0);
+    if (ACCESSOR_KEY[acc]) return valueText(ownedCar()?.tuning, ACCESSOR_KEY[acc]);
     if (acc === 'Account.Cash') return cs && careerScreen() ? money(cs.cash) : ''; // рік — у вкладці ери (як в оригіналі)
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
@@ -1896,7 +1897,7 @@ export async function runFrontEnd(
   };
 
   /**
-   * Налаштування машини (`carsetup.lay`): повзунок `CarSettingSlider` (90×13) — стан −STEPS…+STEPS, дотик ставить
+   * Налаштування машини (`carsetup.lay`): повзунок `CarSettingSlider` (90×13) — межі оригіналу (`RANGE`), дотик ставить
    * значення за місцем; `CARSETTINGBUTTON` — ± (`helptext` 1032 — більше, 1033 — менше); панель передач
    * `gearratio.lay` (рядки по 14 пікселів: ◂ значення ▸) — малюється тут же.
    */
@@ -1927,18 +1928,27 @@ export async function runFrontEnd(
       const key = ACCESSOR_KEY[acc];
       if (!key) return;
       const w = Number(it.props.get('width') ?? 90);
-      const v = o.tuning?.[key] ?? 0;
+      const r = RANGE[key];
+      const changed = Math.abs(value(o.tuning, key) - r.stock) > 1e-9;
       g.fillStyle = 'rgba(0,0,0,0.6)';
       g.fillRect(x, y + 5, w, 3);
+      // Риска — заводське значення.
       g.fillStyle = '#888';
-      g.fillRect(x + w / 2 - 0.5, y + 2, 1, 9);
-      const kx = x + ((v + STEPS) / (2 * STEPS)) * (w - 6);
+      g.fillRect(Math.round(x + 3 + ((r.stock - r.min) / (r.max - r.min)) * (w - 6)) - 0.5, y + 2, 1, 9);
+      const kx = x + fraction(o.tuning, key) * (w - 6);
       // Світла панель: повзунок і значення — темні, змінене — червоне.
-      g.fillStyle = v ? '#c00000' : '#202020';
+      g.fillStyle = changed ? '#c00000' : '#202020';
       g.fillRect(Math.round(kx), y + 1, 6, 11);
+      // Значення — на плашці посередині повзунка (у макеті для нього місця немає).
+      const t = valueText(o.tuning, key);
+      const tw = smallFont.measure(t) + 6;
+      const tx = Math.round(kx + 3 < x + w / 2 ? x + w - tw : x);
+      g.fillStyle = 'rgba(235,235,235,0.9)';
+      g.fillRect(tx, y + 1, tw, 11);
+      smallFont.draw(g, t, tx + 3, y + 3, changed ? '#c00000' : '#101010');
       hits.push({
         x, y: y - 3, w, h: 19, item: it, help: '',
-        run: (fx) => setTuning((t) => step(t, key, Math.round(fx * 2 * STEPS - STEPS) - (t[key] ?? 0))),
+        run: (fx) => setTuning((tt) => setFraction(tt, key, fx)),
       });
       return;
     }
@@ -1952,9 +1962,10 @@ export async function runFrontEnd(
     }
     if (it.id === 'NFS5.PANEL' && it.name === 'ID_GEARRATIOPANEL') {
       for (let n = 0; n < GEAR_ROWS; n++) {
-        const row = gearRow(`Gear${n}`);
+        // Рядки панелі за `GearN`: Gear1…6 — 1-ша…6-та, Gear0 — підпис «ЗАДНЯ», Gear7 — «ГОЛОВНА» (за підписами макета).
+        const row = n;
         const ry = y + [84, 0, 14, 28, 42, 56, 70, 97][n];
-        const v = o.tuning?.gears?.[row] ?? 0;
+        const v = gearValue(o.tuning, n);
         arrow(g, x, ry, true);
         arrow(g, x + 55, ry, false);
         const t = gearText(v);
