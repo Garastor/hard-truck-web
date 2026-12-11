@@ -2,17 +2,19 @@
  * Ринок вживаних машин кар'єри (екран `usedcars.lay`). Правила — з реверсу Porsche.exe (`re/notes/nfs5/fe.md`,
  * «Вживані машини»), спрощено:
  * - ринок — постійний список (до 25 машин), оновлюється після кожного заїзду кар'єри; на старті кар'єри порожній;
- * - продані: X = 100 − загальне пошкодження + перемоги/5; X ≤ 99 — не продається, 100…104 — 80 %, 105…109 — 90 %,
- *   ≥ 110 — продано;
- * - нові: кожна модель гравця (група < 2, з ціною), старша за рік кар'єри щонайменше на 2 роки, з'являється з
- *   імовірністю за віком (`AGE_CUT`: rand%60 ≥ поріг); список повний — іде найстаріший запис;
+ * - продані (`0x4f7e90`): X = 100 − загальне пошкодження + перемоги/5 + поправка пробігу за віком +
+ *   100·(V − A)/V (V — нова вартість, A — ціна з минулого оновлення: подорожчалі зникають частіше); X ≤ 99 — не
+ *   продається, 100…104 — 80 %, 105…109 — 90 %, ≥ 110 — продано;
+ * - нові (`0x4f80c0`): кожна модель гравця (+0x1F4 = 0 — без трафіку й міліції, група ∉ {2, 3}, з ціною), старша
+ *   за рік кар'єри щонайменше на 2 роки, з'являється з імовірністю за віком (`AGE_CUT`: rand%60 ≥ поріг; 7–10 років
+ *   — ніколи, 16+ — 92 %); список повний — іде найстаріший запис;
  * - стан: пробіг, знос кожної групи й перемоги — випадкові з чотирьох діапазонів (6 / 15 / 60 / 19 %);
- * - ціна — вартість машини за формулою оригіналу (`0x4f8e50`): ціна × коефіцієнт року (`nfs5.car` 0x20C) з
- *   поправками за пробіг, знос і перемоги, не менше 5 % (деталі — не враховано, *спрощення*); купівля переносить
- *   знос у гараж як є.
+ * - ціна — вартість машини за формулою оригіналу (`0x4f8e50`, покроково цілими): base = ціна × коефіцієнт року
+ *   (`nfs5.car` 0x20C, з 1948) + base × (% пробігу + % зносу + перемоги) / 100, не менше 5 % base (деталі — не
+ *   враховано, *спрощення*); купівля переносить знос у гараж як є.
  */
-import { VALUE_YEAR0, type CarRecord } from '../formats/carDb';
-import { GROUPS, overallDamage, valueFactor, type Wear } from './repair';
+import { VALUE_YEAR0, VALUE_YEARS, type CarRecord } from '../formats/carDb';
+import { GROUPS, overallDamage, type Wear } from './repair';
 
 export interface UsedCar {
   carId: number;
@@ -31,6 +33,15 @@ export interface UsedCar {
 export const MARKET_MAX = 25;
 /** Знижка за пробіг (%): до 5, 10, 15, 20 тис. і більше (`0x4f8e50`). */
 const MILEAGE_PCT: [number, number][] = [[5000, 0], [10000, -10], [15000, -15], [20000, -25], [Infinity, -30]];
+/** Знижка за загальне пошкодження (trunc, %): до 5, 10, 15, 25 і більше (`0x5b7c48`; ціла машина — теж −1 %). */
+const DAMAGE_PCT: [number, number][] = [[5, -1], [10, -6], [15, -11], [25, -16], [Infinity, -26]];
+/**
+ * Поправка X продажу за пробігом і віком (`0x4f7e90`): вік ≤ 10 / ≤ 20 / ≤ 30 / більше років — бонус за пробіг
+ * до 500, до 2000, до 5000 і межа, від якої −1 (між — 0).
+ */
+const SALE_MILEAGE: { bonus: [number, number, number]; over: number }[] = [
+  { bonus: [3, 2, 1], over: 5000 }, { bonus: [4, 3, 2], over: 10000 }, { bonus: [8, 6, 4], over: 15000 }, { bonus: [15, 10, 5], over: 20000 },
+];
 /** Поріг появи моделі за віком (роки від 0): rand%60 ≥ поріг — з'являється; старші — 5. */
 const AGE_CUT = [5, 10, 15, 20, 25, 35, 50, 70, 80, 80, 70, 50, 40, 30, 20, 10];
 /** Чотири діапазони [від, до) з імовірностями 6 / 15 / 60 / 19 %. */
@@ -54,11 +65,14 @@ function band(rand: Rand, bands: [number, number][]): number {
  * 5 % base. Перевищення пробігу на межі — «до» включно (*гіпотеза*).
  */
 export function usedValue(car: CarRecord, wear: Wear | undefined, year: number, mileage = 0, wins = 0): number {
-  const coef = car.valueByYear?.[Math.max(0, Math.min(51, year - VALUE_YEAR0))] ?? 100;
-  const base = (car.price * coef) / 100;
+  const coef = car.valueByYear?.[Math.max(0, Math.min(VALUE_YEARS - 1, year - VALUE_YEAR0))] ?? 100;
+  const base = Math.trunc((car.price * coef) / 100);
   const mPct = (MILEAGE_PCT.find(([max]) => mileage <= max) ?? MILEAGE_PCT[MILEAGE_PCT.length - 1])[1];
-  const f = valueFactor(wear) + mPct / 100 + wins / 100;
-  return Math.round(Math.max(base * 0.05, base * f));
+  const d = Math.trunc(overallDamage(wear));
+  const dPct = (DAMAGE_PCT.find(([max]) => d <= max) ?? DAMAGE_PCT[DAMAGE_PCT.length - 1])[1];
+  const v = base + Math.trunc((base * mPct) / 100) + Math.trunc((base * dPct) / 100) + Math.trunc((base * wins) / 100);
+  const min = Math.trunc(base * 0.05);
+  return v < min ? min : v;
 }
 
 export function makeUsed(car: CarRecord, year: number, rand: Rand = Math.random): UsedCar {
@@ -73,9 +87,19 @@ export function makeUsed(car: CarRecord, year: number, rand: Rand = Math.random)
   return { carId: car.id, color: 0, asking: usedValue(car, w, year, mileage, wins), mileage, wins, wear: w };
 }
 
-/** Чи продано машину з ринку до наступного заїзду. */
-function sold(u: UsedCar, rand: Rand): boolean {
-  const x = 100 - Math.trunc(overallDamage(u.wear)) + Math.floor(u.wins / 5);
+/** Поправка X продажу за пробігом (вік машини в роках). */
+function saleMileage(mileage: number, age: number): number {
+  const row = SALE_MILEAGE[age <= 10 ? 0 : age <= 20 ? 1 : age <= 30 ? 2 : 3];
+  if (mileage <= 500) return row.bonus[0];
+  if (mileage <= 2000) return row.bonus[1];
+  if (mileage <= 5000) return row.bonus[2];
+  return mileage > row.over ? -1 : 0;
+}
+
+/** Чи продано машину з ринку до наступного заїзду: V — нова вартість, A — ціна продавця, age — вік моделі. */
+function sold(u: UsedCar, rand: Rand, value: number, age: number): boolean {
+  const trend = value > 0 ? Math.trunc((100 * (value - u.asking)) / value) : 0;
+  const x = 100 - Math.trunc(overallDamage(u.wear)) + Math.floor(u.wins / 5) + saleMileage(u.mileage, age) + trend;
   if (x <= 99) return false;
   if (x >= 110) return true;
   return ri(rand, 100) < (x >= 105 ? 90 : 80);
@@ -84,10 +108,16 @@ function sold(u: UsedCar, rand: Rand): boolean {
 /** Оновити ринок після заїзду кар'єри в рік `year`. */
 export function updateMarket(market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random): UsedCar[] {
   const byId = new Map(cars.map((c) => [c.id, c]));
-  const out = market.filter((u) => byId.has(u.carId) && !sold(u, rand));
-  for (const u of out) u.asking = usedValue(byId.get(u.carId)!, u.wear, year, u.mileage, u.wins);
+  const out = market.filter((u) => {
+    const c = byId.get(u.carId);
+    if (!c) return false;
+    const v = usedValue(c, u.wear, year, u.mileage, u.wins);
+    if (sold(u, rand, v, year - c.year)) return false;
+    u.asking = v;
+    return true;
+  });
   for (const c of cars) {
-    if (c.group >= 2 || c.price <= 0 || c.year >= year - 1) continue;
+    if ((c.kind ?? 0) !== 0 || c.group >= 2 || c.price <= 0 || c.year >= year - 1) continue;
     if (ri(rand, 60) < (AGE_CUT[year - c.year] ?? 5)) continue;
     if (out.length >= MARKET_MAX) out.shift();
     out.push(makeUsed(c, year, rand));
