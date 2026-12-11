@@ -188,6 +188,14 @@ export class Car {
     return Math.max(800, this.rpm);
   }
 
+  /**
+   * Старт AI (`0x40bfe0`): перша передача з від'єднаним на `ticks` кроків двигуном (в оригіналі — випадкові 4…11 тіків).
+   */
+  launch(ticks: number): void {
+    this.shift(1);
+    this.shiftTicks = Math.max(0, Math.round(ticks));
+  }
+
   shift(gear: number): void {
     const g = Math.max(-1, Math.min(this.gearCount, gear));
     if (g === this.gear) return;

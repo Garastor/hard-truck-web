@@ -58,7 +58,7 @@ export class Race {
   /** Відстань від початку шляху до лінії старту, м. */
   private readonly s0: number;
 
-  constructor(readonly path: Path, private readonly opts: RaceOptions) {
+  constructor(readonly path: Path, private readonly opts: RaceOptions, private readonly random: () => number = Math.random) {
     this.laps = path.loop ? Math.max(1, opts.laps) : 1;
     this.s0 = path.loop ? 0 : path.dist[opts.start ?? 0];
     this.length = path.length - this.s0;
@@ -144,8 +144,12 @@ export class Race {
 
   /** Крок гонки: керування суперників, фізика всіх, зіткнення, прогрес, фініш. `player` — керування гравця вже в car.controls. */
   step(ground: Ground, walls: Walls | null, autopilot: boolean): void {
+    const wasGo = this.started;
     this.time += STEP;
     const go = this.started;
+    // Старт: суперники вмикають першу передачу з від'єднаним двигуном на випадкові 4…11 тіків оригіналу (`0x40bfe0`;
+    // тік 1/64 с — ГІПОТЕЗА, тут кроки 1/32 с — 2…6) — невелика випадкова затримка рушання.
+    if (go && !wasGo) for (const r of this.racers) if (!r.player) r.car.launch((4 + Math.floor(this.random() * 8)) / 2);
     for (const r of this.racers) {
       const c = r.car;
       if (!r.player) r.driver.rubber = this.rubber(r);
