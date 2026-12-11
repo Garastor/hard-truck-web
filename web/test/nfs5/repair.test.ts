@@ -7,8 +7,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parsePrt, PRT_RECORD } from '@nfs5/formats/prt';
 import { parseCarDb } from '@nfs5/formats/carDb';
+import { parseTrn } from '@nfs5/formats/trn';
 import {
-  addRaceWear, carParts, inflatedPrice, overallDamage, repairCost, repaired, totalCost, valueFactor, GROUPS,
+  addRaceWear, carParts, stockParts, inflatedPrice, overallDamage, repairCost, repaired, totalCost, valueFactor, GROUPS,
 } from '@nfs5/fe/repair';
 import { sellValue } from '@nfs5/fe/career';
 import { NFS5_DIR } from '../gameDirs';
@@ -40,6 +41,15 @@ describe.skipIf(!has)('NFS5 знос і ремонт', () => {
     for (const c of cars.filter((x) => x.group < 2 && x.price > 0)) {
       expect(carParts(c, parts).some((p) => p.type === 1), c.name).toBe(true);
     }
+  });
+
+  it('заводський набір деталей — із суперників подій nfs5.trn (51 машина)', () => {
+    const stock = stockParts(parseTrn(read('FEData/Data/nfs5.trn')));
+    expect(stock.size).toBe(51);
+    const c = cars.find((x) => x.id === 76)!;
+    const own = carParts(c, parts, stock);
+    expect(own.map((p) => p.id)).toEqual(stock.get(76));
+    expect(own.map((p) => p.type).sort((a, b) => a - b)).toEqual([1, 1, 1, 1, 1, 2, 3, 4, 5, 9, 10]);
   });
 
   it('ціна з інфляцією: рік деталі — без змін, далі — сума відсотків таблиці', () => {

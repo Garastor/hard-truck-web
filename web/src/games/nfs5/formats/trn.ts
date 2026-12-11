@@ -10,7 +10,8 @@
  * - 0x030 до 86 × u16 — дозволені машини (номери `nfs5.car`, 0 — кінець);
  * - 0x0DC u32 внесок за участь; 0x0EC 8 × u32 — призи за підсумкове місце в турнірі;
  * - 0x10C u16 *невідомо* (168…170 — номери гоночних машин), 0x114 u32 — кількість суперників (7);
- * - 0x118 7 × 88 Б — суперники: u16 номер водія, u16 *невідомо*, u16 кількість, далі список (*невідомо*), кольори;
+ * - 0x118 7 × 88 Б — суперники: u16 водій (номер запису `nfs5.per`, 31…37), u16 машина (`nfs5.car`), u16 n, n × u16
+ *   деталі (`nfs5.prt`: заводський набір машини), далі кольори (*не розібрано*);
  * - 0x39C u32 — кількість заїздів, з 0x3A0 — заїзди по 0xA4 Б: u16 траса (`nfs5.trk`), u16 кола (0 — не кільцева), u32 назад (1),
  *   8 × u32 призи за місце в заїзді, u32 *невідомо* (бонус?), f32 сила суперників 0.5…1.0 (*гіпотеза*).
  */
@@ -18,6 +19,8 @@
 export const TRN_RECORD = 3392;
 const RACE_BASE = 0x3a0;
 const RACE_SIZE = 0xa4;
+const RIVAL_BASE = 0x118;
+const RIVAL_SIZE = 88;
 
 export interface TrnRace {
   /** Номер траси в `nfs5.trk` (8…34). */
@@ -31,6 +34,13 @@ export interface TrnRace {
   bonus: number;
   /** Сила суперників 0.5…1.0 (*гіпотеза*). */
   skill: number;
+}
+
+/** Суперник події: водій (`nfs5.per` id), машина (`nfs5.car`) і її деталі (`nfs5.prt` id). */
+export interface TrnRival {
+  driver: number;
+  car: number;
+  parts: number[];
 }
 
 export interface TrnEvent {
@@ -50,6 +60,8 @@ export interface TrnEvent {
   /** Призи за підсумкові 1…8 місця турніру. */
   prizes: number[];
   opponents: number;
+  /** 7 суперників (у кожній події заповнені всі). */
+  rivals: TrnRival[];
   races: TrnRace[];
 }
 
@@ -79,10 +91,19 @@ export function parseTrn(d: Uint8Array): TrnEvent[] {
         skill: v.getFloat32(o + r + 0x2c, true),
       });
     }
+    const rivals: TrnRival[] = [];
+    for (let k = 0; k < 7; k++) {
+      const b = o + RIVAL_BASE + k * RIVAL_SIZE;
+      const n = Math.min(20, v.getUint16(b + 4, true));
+      rivals.push({
+        driver: v.getUint16(b, true), car: v.getUint16(b + 2, true),
+        parts: Array.from({ length: n }, (_, i) => v.getUint16(b + 6 + i * 2, true)),
+      });
+    }
     out.push({
       index, id: u32(0), era: u32(4),
       shortId: u32(0x20), nameId: u32(0x24), descId: u32(0x28), restrictionId: u32(0x2c),
-      cars, entryFee: u32(0xdc), prizes: prizes(0xec), opponents: u32(0x114), races,
+      cars, entryFee: u32(0xdc), prizes: prizes(0xec), opponents: u32(0x114), rivals, races,
     });
   }
   return out;

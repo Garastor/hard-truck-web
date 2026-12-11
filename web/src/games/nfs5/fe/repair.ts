@@ -5,11 +5,13 @@
  * - загальне — рівне середнє 9 груп; після заїзду деталь отримує середнє зон за своєю маскою × (1,5 − якість·0,005);
  * - ремонт групи коштує Σ Pinf·⌊2·D⌋/100 за її деталями, обнуляє їх; грошей замало — нічого не ремонтує;
  * - вартість машини падає за таблицею загального пошкодження (−1…−26 %).
- * Які саме деталі стоять на машині, у даних не знайдено: порт бере деталі моделі машини (`nfs5.prt`) не новіші
- * за її рік, від кожної назви — найновішу (*гіпотеза*). Пошкодження зберігається по групі, не по деталі.
+ * Деталі машини — заводський набір із суперників подій `nfs5.trn` (машина суперника + її деталі; 51 машина). Для
+ * решти порт бере деталі моделі машини не новіші за її рік, від кожної назви — найновішу (*гіпотеза*). Пошкодження
+ * зберігається по групі, не по деталі.
  */
 import type { CarRecord } from '../formats/carDb';
 import type { PartRecord } from '../formats/prt';
+import type { TrnEvent } from '../formats/trn';
 
 export const GROUPS = ['ENGINE', 'BRAKES', 'TRANSMISSION', 'SUSPENSION', 'SHOCKS', 'BODYWORK', 'SWAYBARS', 'TIRES', 'COSMETIC'] as const;
 export type Group = (typeof GROUPS)[number];
@@ -40,8 +42,24 @@ const FAMILY_MODEL: Record<string, string> = {
   '996': '911 (996)', '996T': '911 (996)', boxster: 'Boxster',
 };
 
-/** Деталі машини: модель сімейства, не новіші за рік машини, від кожної назви — найновіша (*гіпотеза*). */
-export function carParts(car: CarRecord, parts: PartRecord[]): PartRecord[] {
+/** Заводські набори деталей машин із суперників подій `nfs5.trn`: номер машини → номери деталей. */
+export function stockParts(events: TrnEvent[]): Map<number, number[]> {
+  const m = new Map<number, number[]>();
+  for (const e of events) for (const r of e.rivals ?? []) if (r.parts.length && !m.has(r.car)) m.set(r.car, r.parts);
+  return m;
+}
+
+/**
+ * Деталі машини: заводський набір з `stock` (stockParts), інакше — модель сімейства, не новіші за рік машини, від
+ * кожної назви найновіша (*гіпотеза*).
+ */
+export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number, number[]>): PartRecord[] {
+  const ids = stock?.get(car.id);
+  if (ids) {
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    const own = ids.map((i) => byId.get(i)).filter((p): p is PartRecord => !!p);
+    if (own.length) return own;
+  }
   const model = FAMILY_MODEL[car.family] ?? car.family;
   let own = parts.filter((p) => p.model === model);
   // Немає деталей своєї моделі (GT2, GT3, 928, 959) — деталі будь-якої моделі свого року.
