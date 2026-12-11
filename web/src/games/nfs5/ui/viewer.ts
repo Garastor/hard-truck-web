@@ -11,7 +11,8 @@ import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
 import { parseClr } from '../formats/clr';
-import { buildCar, buildTrack, type CarScene } from '../render/crpScene';
+import { buildCar, buildTrack, sceneObjects, type CarScene, type TrackObject } from '../render/crpScene';
+import { parseScn } from '../formats/trackData';
 import { parseCarLightMap } from '../formats/carLightMap';
 import { sunDirection, trackCarLight, type TrackCarLight } from '../render/carLight';
 import { useScreenColors } from '../render/screenColors';
@@ -172,7 +173,11 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
       if (kind === 'track') {
         const [crpRaw, fshRaw] = await Promise.all([source.read(`Track/${name}.crp`), source.read(`Track/${name}.fsh`)]);
         const crp = parseCrp(crpRaw);
-        const t = buildTrack(crp, parseFsh(fshRaw));
+        // Об'єкти сцени: `&scene=st22` — сцена події `<траса>_st22.scn`, типово — старт/фініш `<траса>_fstart.scn`.
+        const sceneName = new URLSearchParams(location.search).get('scene') ?? 'fstart';
+        const scnRaw = await source.read(`Track/${name}_${sceneName}.scn`).catch(() => null);
+        const objects: TrackObject[] = scnRaw ? sceneObjects(parseScn(new TextDecoder('latin1').decode(scnRaw))) : [];
+        const t = buildTrack(crp, parseFsh(fshRaw), objects);
         const skyNames = NFS5_SKY[name];
         atmosphere = null;
         let skyBin: SkyBin | null = null;
