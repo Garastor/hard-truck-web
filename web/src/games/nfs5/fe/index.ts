@@ -21,7 +21,7 @@ import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
 import { playerCars, type CarRecord } from '../formats/carDb';
 import { carSpecs, type CarSpecs } from '../formats/carSpecs';
-import { parseLoc } from '../formats/loc';
+import { parseLoc, type Loc } from '../formats/loc';
 import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
@@ -108,6 +108,8 @@ const DEFAULT: Saved = {
 /** Варіанти чутливості керма й розміру кнопок (опції). */
 /** Внутрішній овал `ScreenFullOval` (за картинкою; *заміряно* на знімку) і його колір. */
 const COMPARE_OVAL = { cx: 320, cy: 273, rx: 206, ry: 173 };
+/** Вітрина: зміна світлини, с (*своє*: в оригіналі — не з'ясовано). */
+const SHOWCASE_PHOTO_S = 5;
 const COMPARE_BG = 0x112222;
 
 const SENSITIVITY = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5];
@@ -334,6 +336,26 @@ export async function runFrontEnd(
   // Повтори заїздів (loadreplay.lay): список ReplayMeta (найновіші першими) і вибраний рядок.
   let replays: ReplayMeta[] = [];
   let replayIdx = 0;
+  // Вітрина (showcase.lay): машина, тексти її .loc (Showcase.Text(N)) і відкрита вкладка (назва макета панелі).
+  let showcaseCar: CarRecord | undefined;
+  let showcaseLoc: Loc | null = null;
+  let showcaseTab = 'general';
+  /**
+   * Макет вітрини: панелі в оригіналі — RADIOGROUP (`showcasetabs`) і PANEL (`general` тощо) поверх showcase.lay.
+   * Тут — один макет: кнопки вкладок (TABBUTTON → GOTOBUTTON з callback `SHOWCASETAB:<панель>`), відкрита панель і решта.
+   */
+  const showcaseLayout = async (base: Layout): Promise<Layout> => {
+    const [tabs, panel] = await Promise.all([assets.layout('showcasetabs'), assets.layout(showcaseTab)]);
+    const tabItems = tabs.items
+      .filter((i) => i.id === 'NFS5.TABBUTTON')
+      .map((i) => ({
+        ...i,
+        id: 'NFS5.GOTOBUTTON',
+        props: new Map([...i.props, ['callback', `SHOWCASETAB:${i.name.replace(/^ID_/, '').replace(/_button$/, '')}`], ['destination', '']]),
+      }));
+    const panelItems = panel.items.filter((i) => i !== panel.screen && i.id !== 'REAL.BLACK_640x480' && i.id !== 'NFS5.HEADER');
+    return { screen: base.screen, items: [...tabItems, ...panelItems, ...base.items.filter((i) => i.id !== 'NFS5.RADIOGROUP' && i.id !== 'NFS5.PANEL')] };
+  };
   ctx.setStatus(null);
 
   const s = load();
@@ -833,6 +855,8 @@ export async function runFrontEnd(
     if (fd) return factoryWatch(fd[1]);
     if (acc === 'Parts.ShoppingList(TOTAL)') return money(cartTotal());
     if (ACCESSOR_KEY[acc]) return valueText(ownedCar()?.tuning, ACCESSOR_KEY[acc]);
+    const sct = /^Showcase\.Text\((\d+)\)$/.exec(acc);
+    if (sct) return showcaseLoc?.get(Number(sct[1])) ?? '';
     if (acc === 'Account.Cash') return cs && careerScreen() ? money(cs.cash) : ''; // рік — у вкладці ери (як в оригіналі)
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
@@ -936,11 +960,11 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays';
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays' | 'showcase';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -957,10 +981,9 @@ export async function runFrontEnd(
   const soon = () => say(OWN.soon, 1400);
 
   // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
-  const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK',
-    'SHOWCASE.USEDCAR', 'TESTDRIVECHECK']);
+  const SOON_CALLBACKS = new Set(['SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK', 'TESTDRIVECHECK']);
   const SOON_DEST = new Set(['protocol', 'testdrivesquare', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay',
-    'showcase', 'testdriveoval']);
+    'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
@@ -1251,6 +1274,23 @@ export async function runFrontEnd(
       return;
     }
     if (isSoon(it)) return void soon();
+    // Вітрина: машина з екрана, звідки прийшли (гараж, салон, вживані); вкладки — панелі general/performance/….
+    if (cb === 'SHOWCASE.OWNEDCAR' || cb === 'SHOWCASE.DEALERCAR' || cb === 'SHOWCASE.USEDCAR') {
+      const c = cb === 'SHOWCASE.OWNEDCAR' ? ownedRec() : cb === 'SHOWCASE.DEALERCAR' ? dealerCar() : usedRec();
+      if (!c) return;
+      showcaseCar = c;
+      showcaseLoc = null;
+      showcaseTab = 'general';
+      void assets
+        .read('Locale', `${c.locFile}.loc`)
+        .then((d) => showcaseCar === c && (showcaseLoc = parseLoc(d)))
+        .catch(() => {});
+      return void show('showcase');
+    }
+    if (cb.startsWith('SHOWCASETAB:')) {
+      showcaseTab = cb.slice('SHOWCASETAB:'.length);
+      return void show('showcase', false);
+    }
     if ((cb === 'GOBACK' || cb === 'GOBACKMINUSONE') && !dest) return back();
     if (cb === 'QUIT') {
       if (ctx.exit) {
@@ -1560,7 +1600,8 @@ export async function runFrontEnd(
     if (name !== 'chrmovie') stopBoxMovie();
     current = name;
     const base = await assets.layout(LAYOUT[name]);
-    const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : base;
+    const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : name === 'showcase' ? await showcaseLayout(base) : base;
+    if (current !== name) return;
     menuRoom.setScreen(roomOf(base.screen.props.get('room')));
     const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
     const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
@@ -1748,6 +1789,17 @@ export async function runFrontEnd(
         if (KO_SCREENS.includes(name)) drawKnockout(g, name === 'qknockout');
         if (name === 'credits') drawCredits(g);
         if (name === 'used') drawUsed(g);
+        if (name === 'showcase') {
+          // Відкрита вкладка — бурштинова рамка навколо кнопки.
+          const tab = layout.items.find((i) => i.props.get('callback') === `SHOWCASETAB:${showcaseTab}`);
+          const p = tab && layPair(tab, 'pos');
+          if (p) {
+            g.strokeStyle = '#ffbb00';
+            g.lineWidth = 2;
+            g.strokeRect(p[0] - 1, p[1] - 2, layNum(tab, 'width', 160) - 6, 20);
+            g.lineWidth = 1;
+          }
+        }
         if (name === 'players' && !loadPlayers().list.length) {
           const t = OWN.playerNone;
           smallFont.draw(g, t, Math.round(359 - smallFont.measure(t) / 2), 226, '#202020');
@@ -2101,6 +2153,23 @@ export async function runFrontEnd(
       case 'NFS5.PANEL':
         drawSetup(g, it, x, y, hits);
         break;
+      case 'NFS5.ShowcasePicture': {
+        // Чверті світлини: 128×90 ліва верхня, 127×90 права, 128×91 ліва нижня, 127×91 права; дві світлини — по черзі.
+        const sh = showcaseCar ? getShapes(`${showcaseCar.showcase}.fsh`, 'Showcase') : null;
+        if (!sh) break;
+        const photos = Math.max(1, Math.floor(sh.count / 4));
+        const photo = Math.floor(performance.now() / 1000 / SHOWCASE_PHOTO_S) % photos;
+        const q = (x >= 400 ? 1 : 0) + (y >= 300 ? 2 : 0);
+        const im = sh.get(photo * 4 + q);
+        if (im) g.drawImage(im.canvas, x, y);
+        break;
+      }
+      case 'NFS5.ANIMSHOWCASEPICTURE': {
+        // В оригіналі — анімована назва вкладки; тут назва й машина.
+        listFont.draw(g, strings.get(layNum(it, 'stringID', 0)), x, y, '#ffffff');
+        if (showcaseCar) smallFont.draw(g, showcaseCar.name, x, y + 16, '#d8d8d8');
+        break;
+      }
       case 'NFS5.ListBox': {
         const acc = it.props.get('accessor') ?? '';
         if (acc === 'Parts.InstallList') {
