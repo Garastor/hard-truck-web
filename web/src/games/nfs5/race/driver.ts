@@ -112,6 +112,8 @@ export class SliceDriver {
   /** Множник швидкості особистості (`car+0xea0`; на старті 1) і поточний тип ділянки (−1 — ще не було). */
   skillFactor = 1;
   kind = -1;
+  /** Множник «гумової стрічки» від гонки (race/race.ts `rubber`). */
+  rubber = 1;
   constructor(readonly path: Path, readonly style: DriverStyle) {}
 
   /** Керування для машини car. */
@@ -170,6 +172,7 @@ export class SliceDriver {
       }
       vmax *= this.skillFactor;
     }
+    vmax *= this.rubber;
     vmax = Math.min(vmax, this.speedCap);
     this.target = vmax;
     const err = vmax - v;

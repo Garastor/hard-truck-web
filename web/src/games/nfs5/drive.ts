@@ -416,7 +416,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number }
   const opponents: Opponent[] = [];
   const race = (oppWanted > 0 || missionRace) && path.pts.length > 1
-    ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0 })
+    ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
     : null;
   const playerAi = aisRaw ? parseAis(aisRaw) : null;
   const difficulty = opts.difficulty ?? 1;
