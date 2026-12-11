@@ -59,6 +59,8 @@ import { COUNTDOWN, Race } from './race/race';
 import { DriveInput, type DriveCommand, type InputOptions } from './input/controls';
 import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
+import { branchRoute, buildJunctions, type BranchChoice } from './race/junctions';
+import { parseJnc } from './formats/jnc';
 
 export interface DriveOptions {
   /** Траса (NFS5_TRACKS). */
@@ -242,7 +244,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const f = known.get(p.toLowerCase());
     return f ? source.read(f).catch(() => null) : Promise.resolve(null);
   };
-  const [crpRaw, fshRaw, edgRaw, startText, mapRaw, envRaw] = await Promise.all([
+  const [crpRaw, fshRaw, edgRaw, startText, mapRaw, envRaw, jncRaw] = await Promise.all([
     source.read(`Track/${t}.crp`),
     source.read(`Track/${t}.fsh`),
     source.read(`Track/${t}.edg`).catch(() => null),
@@ -250,6 +252,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     /^(monaco|skidpad)/i.test(t) ? null : tryText(`Track/${t}_${opts.reverse ? 'b' : 'f'}start.scn`),
     source.read(`Track/${t}.map`).catch(() => null),
     source.read(`Track/${t}.env`).catch(() => null),
+    source.read(`Track/${t}.jnc`).catch(() => null),
   ]);
   const crp = parseCrp(crpRaw);
   // Випробування Factory Driver (race/mission.ts): запис nfs5.fac і сцена `<траса>_st<код>.scn`.
@@ -322,6 +325,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     ? withRunUp(buildRoute(slices, branches, start.start?.pos ?? slices[0].pos, startDir, start.finish?.pos ?? null), slices, branches)
     : { slices: [], loop: false, finished: false, start: 0 };
   const path = routePath(slices, route.slices, route.loop);
+  // Розвилки (race/junctions.ts): вузли з кінців сегментів, ваги гілок — `.jnc`; маршрут суперника — з гілками.
+  const junctions = slices.length ? buildJunctions(slices, branches, jncRaw ? parseJnc(jncRaw) : null) : null;
+  const branchChoices: BranchChoice[][] = [];
+  const opponentPath = (i: number) => {
+    if (!junctions || route.slices.length < 2) return path;
+    const ch: BranchChoice[] = [];
+    const r = branchRoute(route.slices, junctions, opts.difficulty ?? 1, Math.random, ch);
+    branchChoices[i] = ch;
+    return ch.some((c) => c.other) ? routePath(slices, r, route.loop) : path;
+  };
 
   ctx.setStatus(`Завантаження машини ${opts.car}…`);
   // Запис машини в базі меню: файл фізики й звуку (без бази — `default.sim`).
@@ -608,11 +621,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0],
         // Сила події множить SKILL (не ділене): слабша подія — повільніші суперники.
         personality: personalities[i] && { skill: personalities[i].skill.map((v) => v * oppSkill), range: personalities[i].range, norm: perNormUsed } };
-      race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(path, style));
+      race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(opponentPath(i), style));
     });
     const sp = spots[opponents.length];
     car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
     race.add(car, 'Ви', true, new SliceDriver(path, { lane: 0.3, latAcc: 7, pace: 1 }));
+    // Коло — нова зустріч з розвилками: оригінал обирає гілку щоразу (`0x40b650`).
+    race.onLap = (r) => {
+      if (!r.player && route.loop) r.driver.setPath(opponentPath(race!.racers.indexOf(r)));
+    };
   } else if (start.start && startDir) {
     const dir = v3(startDir).setY(0).normalize();
     placeAt(v3(start.start.pos).addScaledVector(dir, -6), dir);
@@ -1375,6 +1392,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     },
     carScene,
     missionPilot,
+    // Розвилки: вузли й вибір гілок суперників (race/junctions.ts).
+    junctions,
+    branchChoices,
     precip,
     rainDrops,
     trackScene,

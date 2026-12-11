@@ -114,7 +114,13 @@ export class SliceDriver {
   kind = -1;
   /** Множник «гумової стрічки» від гонки (race/race.ts `rubber`). */
   rubber = 1;
-  constructor(readonly path: Path, readonly style: DriverStyle) {}
+  constructor(public path: Path, readonly style: DriverStyle) {}
+
+  /** Змінити шлях (маршрут з іншими гілками розвилок, `race/junctions.ts`); точку шукати заново. */
+  setPath(path: Path): void {
+    this.path = path;
+    this.at = -1;
+  }
 
   /** Керування для машини car. */
   drive(car: Car, out: CarControls): void {

@@ -82,6 +82,8 @@ export const NFS5_DRIVE_FILES: string[] = [
   // Коментатор (audio/commentator.ts).
   'Speech/zzzxeng.viv',
   ...NFS5_TRACKS.map((t) => `Track/${t}.edg`),
+  // Ваги гілок розвилок (race/junctions.ts).
+  ...NFS5_TRACKS.map((t) => `Track/${t}.jnc`),
   ...NFS5_START_TRACKS.flatMap((t) => [`Track/${t}_fstart.scn`, `Track/${t}_bstart.scn`]),
   ...NFS5_SIMS.map((s) => `CarData/${s}.sim`),
   ...NFS5_AIS.map((s) => `AICarData/${s}.ais`),

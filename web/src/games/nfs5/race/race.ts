@@ -58,6 +58,9 @@ export class Race {
   /** Відстань від початку шляху до лінії старту, м. */
   private readonly s0: number;
 
+  /** Нове коло машини (суперникам — новий вибір гілок розвилок). */
+  onLap?: (r: Racer) => void;
+
   constructor(readonly path: Path, private readonly opts: RaceOptions, private readonly random: () => number = Math.random) {
     this.laps = path.loop ? Math.max(1, opts.laps) : 1;
     this.s0 = path.loop ? 0 : path.dist[opts.start ?? 0];
@@ -135,7 +138,10 @@ export class Race {
     }
     if (p.loop && prev >= 0) {
       const n = p.pts.length;
-      if (prev > n * 0.8 && r.at < n * 0.2) r.lap++;
+      if (prev > n * 0.8 && r.at < n * 0.2) {
+        r.lap++;
+        this.onLap?.(r);
+      }
       else if (prev < n * 0.2 && r.at > n * 0.8) r.lap--;
     }
     const { s } = p.project(r.at, c.pos[0], c.pos[2]);
