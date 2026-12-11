@@ -30,6 +30,7 @@ import { RESULT_KEY, type RaceResult } from './fe/career';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { parseParticleIni } from './formats/particles';
+import { Traffic } from './race/traffic';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
 import { EngineSound } from './audio/engineSound';
@@ -69,6 +70,8 @@ export interface DriveOptions {
   laps?: number;
   /** Машина всіх суперників — номер запису `nfs5.car` (меню: «Машина суперників»); без нього — як у гравця. */
   opponentCarId?: number;
+  /** Трафік (1 — увімкнено; меню: «Трафік»). Без поля — з `nfs5.fe.v1` чи `&traffic=1`. */
+  traffic?: number;
   /** Машини суперників по черзі (номери записів `nfs5.car`; i-й суперник — i-й запис, по колу) — кар'єра. */
   opponentCars?: number[];
   damage?: number;
@@ -98,7 +101,7 @@ const HUD_CSS = `
   color: #fff; font: 12px monospace; text-shadow: 0 1px 2px #000; white-space: pre; }
 `;
 
-/** Опції меню, що стосуються їзди (localStorage `nfs5.fe.v1`; немає — типові). `traffic` — поки трафіку немає. */
+/** Опції меню, що стосуються їзди (localStorage `nfs5.fe.v1`; немає — типові). */
 function readFeOptions(): InputOptions & { camera?: number; traffic?: number } {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
@@ -378,6 +381,54 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5) });
     }
   }
+  // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
+  const trafficOn = (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
+  let traffic: Traffic | null = null;
+  const trafficViews: { root: THREE.Group; light: CarLight }[] = [];
+  if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
+    const yy = Number(/^'(\d\d)/.exec(record?.name ?? '')?.[1] ?? 99);
+    const year = yy < 30 ? 2000 + yy : 1900 + yy;
+    const names = year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
+    const models = (
+      await Promise.all(
+        names.map(async (m) => {
+          try {
+            const [mc, mt, mclr] = await Promise.all([
+              source.read(`CarModel/${m}.crp`),
+              source.read(`CarModel/${m}.tpg`),
+              source.read(`CarModel/${m}.clr`).catch(() => null),
+            ]);
+            return { crp: parseCrp(mc), tpg: parseTpg(mt), colors: mclr ? parseClr(mclr) : [] };
+          } catch {
+            return null;
+          }
+        }),
+      )
+    ).filter((m): m is NonNullable<typeof m> => !!m);
+    if (models.length) {
+      const count = 10;
+      const sizes: { halfLen: number; halfWid: number }[] = [];
+      const scenes = models.map((m) => {
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null });
+        const box = new THREE.Box3().setFromObject(sc.group);
+        sizes.push({ halfLen: (box.max.z - box.min.z) / 2, halfWid: (box.max.x - box.min.x) / 2 });
+        return { m, minY: box.min.y, cz: (box.max.z + box.min.z) / 2, cx: (box.max.x + box.min.x) / 2 };
+      });
+      traffic = new Traffic(path, ground, count, sizes);
+      for (const c of traffic.cars) {
+        const { m, minY, cz, cx } = scenes[c.model];
+        const k = trafficViews.length;
+        const color = m.colors.length ? m.colors[k % m.colors.length] : null;
+        const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null });
+        for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
+        sc.group.position.set(-cx, -minY, -cz);
+        const root = new THREE.Group();
+        root.add(sc.group);
+        scene.add(root);
+        trafficViews.push({ root, light: sc.light });
+      }
+    }
+  }
   const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, atmosphere?.viewDistance ?? 5000);
 
   // Старт: середина лінії старту, назад на 6 м; без сцени — перший зріз.
@@ -534,6 +585,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let usedAutopilot = params.has('auto');
   const tick = () => {
     input.update(STEP, car.speed);
+    traffic?.step(STEP, car, opponents.map((o) => o.car));
     const c = car.controls;
     if (race) {
       if (!autopilot) {
@@ -608,6 +660,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       carLighting?.update(o.light, o.root.position);
     }
     carLighting?.update(carScene.light, carRoot.position);
+    if (traffic)
+      traffic.cars.forEach((c, i) => {
+        const v = trafficViews[i];
+        const p = c.prev;
+        v.root.position.set(p.x + (c.x - p.x) * a, p.y + (c.y - p.y) * a, p.z + (c.z - p.z) * a);
+        let dy = c.yaw - p.yaw;
+        dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+        v.root.rotation.set(0, p.yaw + dy * a, 0);
+        carLighting?.update(v.light, v.root.position);
+      });
   };
 
   const updateCamera = (dt: number) => {
@@ -836,6 +898,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camera,
     atmosphere,
     carLighting,
+    traffic,
     record,
     get sound() {
       return engineSound;

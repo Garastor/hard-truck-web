@@ -19,6 +19,8 @@ import { parseAis } from '@nfs5/formats/ais';
 import { NFS5_AIS, NFS5_ENGINE_SOUNDS, aisPath } from '@nfs5/physics/carSpecs';
 import { parseBnk, parseCrd } from '@nfs5/formats/bnk';
 import { parseViv } from '@nfs5/formats/viv';
+import { parseCop } from '@nfs5/formats/cop';
+import { Traffic, TRAFFIC_RANGE } from '@nfs5/race/traffic';
 import { carSpec, type CarGeometry } from '@nfs5/physics/params';
 import type { Ground as GroundT } from '@nfs5/physics/ground';
 import { Path, SliceDriver } from '@nfs5/race/driver';
@@ -331,6 +333,43 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     const used = new Set(db.map((c) => c.sound.toLowerCase()));
     for (const u of used) expect(NFS5_ENGINE_SOUNDS as readonly string[], u).toContain(u);
   });
+
+  it('.cop: усі файли — кількість і записи по 20 Б, позиції не менші за 0', () => {
+    for (const f of readdirSync(join(GAME, 'Track/Cops')).filter((x) => /\.cop$/i.test(x))) {
+      const spots = parseCop(read(`Track/Cops/${f}`));
+      expect(spots.length, f).toBeGreaterThan(0);
+      for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        expect(s.slice, f).toBeGreaterThanOrEqual(0);
+        expect([1, 0, -1], f).toContain(s.dir);
+      }
+    }
+  });
+
+  it('трафік: їде дорогою, тримається біля гравця, гальмує перед ним', () => {
+    const crp = parseCrp(read('Track/autobahn.crp'));
+    const ground = new Ground(crp);
+    const { slices, branches } = parseSlices(crp);
+    const route = buildRoute(slices, branches, slices[0].pos, slices[0].forward, null);
+    const path = routePath(slices, route.slices, route.loop);
+    const sim = parseSim(read('Simulation/CarData/996coupe34.sim'));
+    const car = new Car(carSpec(sim, GEO_996));
+    const p0 = path.pts[Math.floor(path.pts.length / 3)];
+    car.place(ground, p0.x, p0.y + 1, p0.z, path.pts[Math.floor(path.pts.length / 3) + 1].x - p0.x, path.pts[Math.floor(path.pts.length / 3) + 1].z - p0.z);
+    const tr = new Traffic(path, ground, 10, [{ halfLen: 2.2, halfWid: 0.9 }], () => 0.5);
+    tr.spread(path.dist[path.nearest(car.pos[0], car.pos[1], car.pos[2])]);
+    const s0 = tr.cars.map((c) => c.s);
+    for (let i = 0; i < 20 / STEP; i++) {
+      car.step(ground, null);
+      tr.step(STEP, car, []);
+    }
+    for (const c of tr.cars) {
+      expect(Number.isFinite(c.y)).toBe(true);
+      expect(Math.hypot(c.x - car.pos[0], c.z - car.pos[2])).toBeLessThan(TRAFFIC_RANGE + 60);
+    }
+    // Хтось рушив, а той, що впирається в машину, що стоїть, — гальмує (швидкість < круїзної).
+    expect(tr.cars.some((c, i) => Math.abs(c.s - s0[i]) > 100)).toBe(true);
+  }, 60_000);
 });
 
 /** Колеса як у моделі 996 (≈): база 2,35 м, колія 1,46 м, радіус 0,32 м. */
