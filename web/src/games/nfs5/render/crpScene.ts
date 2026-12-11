@@ -784,6 +784,13 @@ function mergeNodes(nodes: THREE.Object3D[], into: THREE.Object3D, target: Merge
 
 const IDENTITY = new THREE.Matrix4();
 
+/** Середина вузла за x (за вершинами сіток; бік колеса). */
+function centerX(node: THREE.Object3D): number {
+  const b = new THREE.Box3();
+  for (const m of node.children) if (m instanceof THREE.Mesh) b.union(new THREE.Box3().setFromBufferAttribute(m.geometry.getAttribute('position') as THREE.BufferAttribute));
+  return b.isEmpty() ? 0 : (b.min.x + b.max.x) / 2;
+}
+
 /** Чи всі UV у [0, 1] (тоді сторінку можна брати з атласа без повторення). */
 function inUnit(g: THREE.BufferGeometry): boolean {
   const uv = g.getAttribute('uv')?.array as Float32Array | undefined;
@@ -1024,6 +1031,17 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Водія «Їзда» ховає цілим (вид з кабіни) — його статті в один вузол, `DriverBody`.
     const body = driver.find((n) => /^DriverBody/.test(n.name.trim())) ?? driver[0];
     if (body) mergeNodes(driver.filter((n) => n.matrix.equals(IDENTITY)), body, target);
+    // Колесо разом із протектором свого боку — одна сітка з атласа (центр і обертання ті самі; габарит протектора —
+    // усередині колеса, тож радіус колеса для фізики не змінюється): 8–12 → 4 виклики на машину.
+    const treads = group.children.filter((n) => /^Tread(Front|Rear)$/.test(n.name.trim()) && n.matrix.equals(IDENTITY));
+    for (const wheel of group.children.filter((n) => /^Wheel(Front|Rear)$/.test(n.name.trim()) && n.matrix.equals(IDENTITY))) {
+      const axle = wheel.name.trim().slice(5);
+      const side = Math.sign(centerX(wheel));
+      const tread = treads.find((t) => t.name.trim() === `Tread${axle}` && Math.sign(centerX(t)) === side);
+      mergeNodes(tread ? [wheel, tread] : [wheel], wheel, target);
+    }
+    // Рухомі суглоби з кількома сторінками (кермо) — одна сітка з атласа у своєму вузлі.
+    for (const j of joints) if (j.node.children.filter((m) => m instanceof THREE.Mesh).length > 1) mergeNodes([j.node], j.node, target);
   }
   const compose = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
   // Подряпини малюються на сторінках — атлас злитих сіток переписується з них.

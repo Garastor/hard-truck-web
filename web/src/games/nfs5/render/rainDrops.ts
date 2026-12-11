@@ -17,7 +17,7 @@
  *   ±k за кадр. Зникає, коли вістря поза межами чи альфа < 15 (слот < N — нова крапля).
  * - **Малювання**: трикутник у площині скла — вістря P, основа P + d·L ± (d×N)·W; UV — половина `SPLT`
  *   (`Render/common.fsh`) по діагоналі, за парністю; колір білий з альфою краплі.
- * ГІПОТЕЗИ: альфа-змішування без запису глибини (стан 0x5379f0 не з'ясовано); швидкість — машини, а не зсуву камери.
+ * Змішування — адитивне SRCALPHA/ONE без запису глибини, текстура WRAP (реверс 0x5379f0, як опади). ГІПОТЕЗИ: швидкість — машини, а не зсуву камери.
  * Двірників в оригіналі немає.
  */
 import * as THREE from 'three';
@@ -137,15 +137,17 @@ export function buildRainDrops(points: THREE.Vector3[], splt: FshImage | null, r
   let map: THREE.Texture | null = null;
   if (splt) {
     map = fshTexture(splt);
-    map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping;
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
   }
   const mat = new THREE.MeshBasicMaterial({
     map,
     vertexColors: true,
     transparent: true,
+    blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
+    forceSinglePass: true,
     polygonOffset: true,
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,

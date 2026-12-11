@@ -171,6 +171,7 @@ function horizonMesh(bin: SkyBin, fsh: Fsh): THREE.Mesh | null {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const mesh = new THREE.Mesh(g, m);
   mesh.name = 'горизонт';
@@ -222,6 +223,8 @@ export function buildAtmosphere(files: SkyFiles, quality = 'HIGH'): TrackAtmosph
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      // Купол бачимо лише зсередини: без другого проходу three.js для прозорих двобічних (−1 виклик на шар).
+      forceSinglePass: true,
     });
     const mesh = new THREE.Mesh(g, m);
     mesh.name = `небо ${k}: ${nameA}/${nameB} × ${cloud ?? 'flat'}`;
