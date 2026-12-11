@@ -148,7 +148,15 @@ const HUD_CSS = `
 `;
 
 /** Опції меню, що стосуються їзди (localStorage `nfs5.fe.v1`; немає — типові). */
-function readFeOptions(): InputOptions & { camera?: number; traffic?: number } {
+function readFeOptions(): InputOptions & {
+  camera?: number;
+  traffic?: number;
+  /** Табло (display.lay оригіналу): одиниці швидкості, мапа, розкладка, схема пошкоджень. */
+  speedUnits?: 'kmh' | 'mph';
+  hudMap?: boolean;
+  hudLayout?: 'auto' | 'phone' | 'original';
+  hudDamage?: boolean;
+} {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
     return v && typeof v === 'object' ? v : {};
@@ -696,9 +704,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   document.body.append(style, hud, raceHud, msg, results, dbg);
   // Табло «Вигляду» (ui/hud.ts, DashHud): шкали, передача, місце, коло, час, мінікарта. Не вдалося — HTML-табло.
   let lookHud: Hud | null = null;
+  /** Схема пошкоджень на табло (`nfs5.fe.v1.hudDamage`). */
+  let hudDamage = true;
   if (gauges) {
     try {
-      lookHud = await createHud(source, { gauges, units: 'kmh', slices: trackSlices(crp), redline: sim.redline });
+      // Опції табло з меню (`nfs5.fe.v1`): одиниці, мапа, розкладка ('auto' — поле не задаємо).
+      lookHud = await createHud(source, {
+        gauges,
+        units: fe.speedUnits === 'mph' ? 'mph' : 'kmh',
+        slices: fe.hudMap === false ? null : trackSlices(crp),
+        redline: sim.redline,
+        ...(fe.hudLayout === 'phone' || fe.hudLayout === 'original' ? { layout: fe.hudLayout } : {}),
+      });
+      hudDamage = fe.hudDamage !== false;
       (ctx.overlay ?? document.body).append(lookHud.element);
       hud.hidden = true;
       raceHud.hidden = true;
@@ -1115,7 +1133,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         target: missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
           ? ((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2 }))(missionRun.course.gates[missionRun.next])
           : undefined,
-        damage: car.damage?.zones,
+        damage: hudDamage ? car.damage?.zones : undefined,
       });
     }
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
