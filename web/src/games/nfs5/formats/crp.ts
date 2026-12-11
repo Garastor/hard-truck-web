@@ -141,6 +141,36 @@ export interface CrpMesh {
   uvs: Float32Array;
   /** Колір кута RGBA (траси — освітлення запечене в кольори). */
   colors: Uint8Array | null;
+  /** Машини: повна різниця вм'ятини кута (`vt` з інфо | 0x8000, w = 0), система гри; null — деталь не мнеться. */
+  damaged?: Float32Array | null;
+  /** Машини: зона пошкоджень кута 0…9 (тег `dz`); null — немає. */
+  zones?: Uint8Array | null;
+}
+
+/**
+ * Зони вершин статті (тег `dz` рівня level): u32 кількість груп, групи по 3 × u32 (зона, кількість, початок у списку),
+ * далі u32 номери вершин частини `vt`. Повертає зону на вершину (255 — без зони) чи null.
+ */
+export function vertexZones(crp: Crp, article: CrpArticle, level: number, vertices: number): Uint8Array | null {
+  const dz = article.parts.find((p) => p.tag === 'dz' && p.info === level);
+  if (!dz) return null;
+  const v = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
+  const o = dz.offset;
+  const groups = v.getUint32(o, true);
+  const list = o + 4 + groups * 12;
+  const out = new Uint8Array(vertices).fill(255);
+  for (let g = 0; g < groups; g++) {
+    const zone = v.getUint32(o + 4 + g * 12, true);
+    const n = v.getUint32(o + 8 + g * 12, true);
+    const start = v.getUint32(o + 12 + g * 12, true);
+    for (let i = 0; i < n; i++) {
+      const at = list + (start + i) * 4;
+      if (at + 4 > o + dz.length) break;
+      const vi = v.getUint32(at, true);
+      if (vi < vertices) out[vi] = zone;
+    }
+  }
+  return out;
 }
 
 const ROW_VERTEX = 0;
@@ -217,6 +247,17 @@ export function articleMeshes(crp: Crp, article: CrpArticle, lod: number): CrpMe
       }
     };
     vec3(positions, vBase, vIdx);
+    // Пошкодження: різниці вершин (той самий рядок у `vt` з інфо | 0x8000) і зони вершин (`dz`).
+    let damaged: Float32Array | null = null;
+    let zones: Uint8Array | null = null;
+    const vtd = article.parts.find((p) => p.tag === 'vt' && p.info === (vr.level | 0x8000) && p.length === vt.length);
+    const vz = vtd ? vertexZones(crp, article, vr.level, vt.length / 16) : null;
+    if (vtd && vz) {
+      vec3((damaged = new Float32Array(m * 3)), vtd.offset + vr.offset, vIdx);
+      zones = new Uint8Array(m);
+      const first = vr.offset / 16;
+      for (let k = 0; k < m; k++) zones[k] = vz[first + vIdx[corners[k]]];
+    }
     let normals: Float32Array | null = null;
     const nr = rows.get(ROW_NORMAL);
     const nm = nr && dataPart('nm', nr.level);
@@ -247,7 +288,7 @@ export function articleMeshes(crp: Crp, article: CrpArticle, lod: number): CrpMe
         colors[k * 4 + 3] = d[p + 3];
       }
     }
-    out.push({ material, positions, normals, uvs, colors });
+    out.push({ material, positions, normals, uvs, colors, damaged, zones });
   }
   return out;
 }

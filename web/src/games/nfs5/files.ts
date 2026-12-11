@@ -52,8 +52,16 @@ export const NFS5_LOOK_FILES: string[] = [
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
   // Частинки (дим шин, бризки, іскри) і спільні текстури ефектів (тінь SHAD, сліди SKDP, відблиски HEAD/GLAR).
   'Render/particle.ini', 'Render/carpart.ini', 'Render/particle.fsh', 'Render/common.fsh',
+  // Подряпини кузова (render/crpScene.ts scratchVariant): темна (D) і світла (L) фарба; у eas3 — лише L.
+  ...[
+    '356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'cop356',
+    'cop356_german', 'cop930', 'cop930_german', 'cop993', 'cop993_german', 'eas1', 'eas2', 'eas4', 'eas5', 'eas6',
+    'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eden1', 'eden2', 'eden3', 'eden4', 'eden5', 'f901', 'f996', 'fboxster',
+    'gt1', 'gt2', 'gt3',
+  ].flatMap((c) => [`CarModel/${c}D.fsh`, `CarModel/${c}L.fsh`]),
+  'CarModel/928d.fsh', 'CarModel/928L.fsh', 'CarModel/eas3L.fsh',
   // Табло (ui/hud.ts): шкали, стрілки, підкладка, шрифти.
-  ...['tach', 'speedK', 'speedM', 'needle', 'needle2', 'circletach'].map((f) => `DashHud/${f}.fsh`),
+  ...['tach', 'speedK', 'speedM', 'needle', 'needle2', 'circletach', 'car'].map((f) => `DashHud/${f}.fsh`),
   ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
 ];
 

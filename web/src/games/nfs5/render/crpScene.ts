@@ -71,6 +71,10 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
   const col = withColors ? new Uint8Array(n * 4) : null;
   const p = new THREE.Vector3();
   const nm = matrix ? new THREE.Matrix3().getNormalMatrix(matrix) : null;
+  const lin = matrix ? new THREE.Matrix3().setFromMatrix4(matrix) : null;
+  const dent = meshes.some((m) => m.damaged && m.zones)
+    ? { base: new Float32Array(n * 3), delta: new Float32Array(n * 3), zone: new Uint8Array(n).fill(255) }
+    : null;
   let k = 0;
   for (const m of meshes) {
     const c = m.positions.length / 3;
@@ -79,6 +83,13 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
       p.set(m.positions[src * 3], m.positions[src * 3 + 1], m.positions[src * 3 + 2]);
       if (matrix) p.applyMatrix4(matrix);
       pos.set([p.x, p.y, -p.z], k * 3);
+      if (dent && m.damaged && m.zones) {
+        // Різниця — вектор: лише лінійна частина матриці.
+        p.set(m.damaged[src * 3], m.damaged[src * 3 + 1], m.damaged[src * 3 + 2]);
+        if (lin) p.applyMatrix3(lin);
+        dent.delta.set([p.x, p.y, -p.z], k * 3);
+        dent.zone[k] = m.zones[src];
+      }
       uv.set([m.uvs[src * 2], m.uvs[src * 2 + 1]], k * 2);
       if (nor && m.normals) {
         p.set(m.normals[src * 3], m.normals[src * 3 + 1], m.normals[src * 3 + 2]);
@@ -96,7 +107,75 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
   else g.computeVertexNormals();
   if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
   g.computeBoundingSphere();
+  if (dent) {
+    dent.base.set(pos);
+    g.userData.dent = dent;
+  }
   return g;
+}
+
+/** Зім'ята сітка машини: базові позиції, повна різниця вм'ятини й зона на вершину. */
+interface Dent {
+  base: Float32Array;
+  delta: Float32Array;
+  zone: Uint8Array;
+}
+
+/**
+ * Пошкодження моделі (0x43e390): вершина зони z = база + min(1, z·0,02)·різниця (`vt` | 0x8000); z — 0…100 з
+ * `Damage.zones` (physics/damage.ts). Перераховує лише сітки, у яких змінилася хоч одна зона.
+ */
+export interface CarDamage {
+  update(zones: ArrayLike<number>): void;
+  /** Кількість сіток, що мнуться (0 — модель без даних пошкоджень). */
+  readonly meshes: number;
+}
+
+function carDamage(group: THREE.Object3D, scratch: ((zones: ArrayLike<number>) => void) | null): CarDamage {
+  const list: { geometry: THREE.BufferGeometry; dent: Dent }[] = [];
+  group.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g?.userData.dent) list.push({ geometry: g, dent: g.userData.dent as Dent });
+  });
+  const last = new Float32Array(10);
+  // Подряпини залежать від цілої зони (альфа round(z·3,5) — до 73), вм'ятини — до 50: кеш на цілих значеннях.
+  const lastRaw = new Int16Array(10);
+  return {
+    meshes: list.length,
+    update(zones) {
+      const k = new Float32Array(10);
+      let changed = false;
+      for (let i = 0; i < 10; i++) {
+        const raw = Math.round(Math.min(100, Math.max(0, zones[i] ?? 0)));
+        k[i] = Math.min(1, raw * 0.02);
+        if (raw !== lastRaw[i]) changed = true;
+        lastRaw[i] = raw;
+      }
+      if (!changed) return;
+      scratch?.(lastRaw);
+      for (const { geometry, dent } of list) {
+        let touched = false;
+        for (let v = 0; v < dent.zone.length; v++) {
+          const z = dent.zone[v];
+          if (z < 10 && k[z] !== last[z]) {
+            touched = true;
+            break;
+          }
+        }
+        if (!touched) continue;
+        const attr = geometry.getAttribute('position') as THREE.BufferAttribute;
+        const pos = attr.array as Float32Array;
+        for (let v = 0; v < dent.zone.length; v++) {
+          const z = dent.zone[v];
+          const f = z < 10 ? k[z] : 0;
+          for (let c = 0; c < 3; c++) pos[v * 3 + c] = dent.base[v * 3 + c] + f * dent.delta[v * 3 + c];
+        }
+        attr.needsUpdate = true;
+        geometry.computeBoundingSphere();
+      }
+      last.set(k);
+    },
+  };
 }
 
 export interface TrackScene {
@@ -179,7 +258,118 @@ const TRACK_CELL = 500;
 /** Матеріали з меншою кількістю трикутників не ділимо: клітинки лише додали б викликів (Monaco). */
 const TRACK_CELL_MIN_TRIS = 1000;
 
-export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): TrackScene {
+/** Підсітки за клітинками TRACK_CELL (за центром), дрібні набори — одна клітинка. */
+function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
+  const cells = new Map<string, CrpMesh[]>();
+  const tris = meshes.reduce((sum, m) => sum + m.positions.length / 9, 0);
+  for (const m of meshes) {
+    let key = 'all';
+    if (tris >= TRACK_CELL_MIN_TRIS) {
+      let x = 0;
+      let z = 0;
+      const n = m.positions.length / 3;
+      for (let i = 0; i < m.positions.length; i += 3) {
+        x += m.positions[i];
+        z += m.positions[i + 2];
+      }
+      key = `${Math.floor(x / n / TRACK_CELL)},${Math.floor(z / n / TRACK_CELL)}`;
+    }
+    const list = cells.get(key);
+    if (list) list.push(m);
+    else cells.set(key, [m]);
+  }
+  return [...cells.values()];
+}
+
+/**
+ * Масиви текстур траси (див. TrackBuildOptions.layers): забирає з byMaterial матеріали, що зливаються, і додає в group
+ * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
+ */
+function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group): void {
+  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
+  const buckets = new Map<string, Bucket>();
+  const alpha = new Map<string, { cut: boolean; blend: boolean }>();
+  for (const [mi, meshes] of byMaterial) {
+    const mat = crp.materials[mi];
+    const im = mat ? fsh.get(mat.texture) : null;
+    if (!mat || !im) continue;
+    let a = alpha.get(mat.texture);
+    if (!a) alpha.set(mat.texture, (a = alphaKind(im)));
+    const mode = trackMaterialMode(mat.name, a);
+    if (mode.uvAnim) continue;
+    const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''} ${im.width}x${im.height}`;
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { key, mode, colors, w: im.width, h: im.height, images: [], meshes: [] }));
+    let layer = b.images.indexOf(im);
+    if (layer < 0) layer = b.images.push(im) - 1;
+    for (const m of meshes) b.meshes.push({ m, layer });
+  }
+  for (const b of buckets.values()) {
+    // Один матеріал — нема чого зливати: лишаємо звичайний шлях.
+    const mats = new Set<number>(b.meshes.map((x) => x.m.material));
+    if (mats.size < 2) continue;
+    for (const mi of mats) byMaterial.delete(mi);
+    const data = new Uint8Array(b.w * b.h * 4 * b.images.length);
+    b.images.forEach((im, i) => data.set(im.rgba, i * b.w * b.h * 4));
+    const tex = new THREE.DataArrayTexture(data, b.w, b.h, b.images.length);
+    tex.format = THREE.RGBAFormat;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    // Заглушка карти: вмикає USE_MAP (uv, vMapUv) у шейдері; вибірку підмінюємо.
+    const dummy = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    dummy.needsUpdate = true;
+    const material = new THREE.MeshBasicMaterial({
+      map: dummy,
+      vertexColors: b.colors,
+      alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? 0.02 : 0,
+      transparent: b.mode.blend,
+      depthWrite: !b.mode.blend,
+      side: THREE.FrontSide,
+    });
+    material.name = `шари ${b.key} (${b.images.length})`;
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.layers = { value: tex };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float layer;\nvarying float vLayer;')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\nvLayer = layer;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform highp sampler2DArray layers;\nvarying float vLayer;')
+        .replace('#include <map_fragment>', 'diffuseColor *= texture(layers, vec3(vMapUv, floor(vLayer + 0.5)));');
+    };
+    material.customProgramCacheKey = () => 'nfs5-layers';
+    const layerOf = new Map<CrpMesh, number>(b.meshes.map((x) => [x.m, x.layer]));
+    for (const list of cellsOf(b.meshes.map((x) => x.m))) {
+      const g = mergeGeometry(list, null);
+      const layers = new Float32Array(g.getAttribute('position').count);
+      let k = 0;
+      for (const m of list) {
+        const n = m.positions.length / 3;
+        layers.fill(layerOf.get(m)!, k, k + n);
+        k += n;
+      }
+      g.setAttribute('layer', new THREE.BufferAttribute(layers, 1));
+      const mesh = new THREE.Mesh(g, material);
+      mesh.name = material.name;
+      if (b.mode.blend) mesh.renderOrder = 1;
+      group.add(mesh);
+    }
+  }
+}
+
+export interface TrackBuildOptions {
+  /**
+   * Злиття матеріалів у масиви текстур (WebGL2 `DataArrayTexture`): матеріали з однаковим режимом (непрозорий /
+   * вирізання / змішування, кольори вершин) і розміром текстури — одна сітка на клітинку, шар текстури — атрибут
+   * вершини. Повтор UV зберігається (кожен шар — окрема текстура з повтором). Прокрутка UV — окремо, як раніше.
+   */
+  layers?: boolean;
+}
+
+export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts: TrackBuildOptions = {}): TrackScene {
   const byMaterial = new Map<number, CrpMesh[]>();
   const road: THREE.Vector3[] = [];
   let triangles = 0;
@@ -236,6 +426,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = []): Tra
   const textures = new Map<string, { tex: THREE.Texture; alpha: { cut: boolean; blend: boolean } }>();
   const group = new THREE.Group();
   const scrolling: THREE.Texture[] = [];
+  if (opts.layers) layeredMaterials(crp, fsh, byMaterial, group);
   for (const [mi, meshes] of byMaterial) {
     const mat = crp.materials[mi];
     let t = mat ? textures.get(mat.texture) : undefined;
@@ -309,6 +500,8 @@ export interface CarLook {
   options?: Map<number, number>;
   /** Фарба: секція `.clr` (render/carPaint.ts). */
   paint?: CarPaint | null;
+  /** Подряпини: `CarModel/<crp><scratchVariant(paint)>.fsh` — накладаються на сторінки кузова в `damage.update`. */
+  scratches?: Fsh | null;
 }
 
 /**
@@ -344,6 +537,24 @@ export function imageShown(tpg: Tpg, file: number, name: string, style: TpgStyle
  * (лише зображення, які показує `imageShown`), пофарбовані за `look.paint`; дзеркальні сторінки — віддзеркалені копії.
  */
 export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null = null, look: CarLook = {}): (THREE.Texture | null)[] {
+  return pageCanvases(crp, tpg, shared, style, look).textures;
+}
+
+interface PageCanvases {
+  canvases: HTMLCanvasElement[];
+  textures: (THREE.CanvasTexture | null)[];
+}
+
+function mirrorPage(tpg: Tpg, canvases: HTMLCanvasElement[], i: number): void {
+  const p = tpg.pages[i];
+  const g = canvases[i].getContext('2d')!;
+  g.setTransform(-1, 0, 0, 1, p.width, 0);
+  g.clearRect(0, 0, p.width, p.height);
+  g.drawImage(canvases[p.mirrorOf!], 0, 0, p.width, p.height);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null, look: CarLook): PageCanvases {
   const canvases = tpg.pages.map((p) => {
     const c = document.createElement('canvas');
     c.width = p.width;
@@ -369,13 +580,10 @@ export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: Tp
   });
   tpg.pages.forEach((p, i) => {
     if (p.mirrorOf === null || !filled[p.mirrorOf]) return;
-    const g = canvases[i].getContext('2d')!;
-    g.translate(p.width, 0);
-    g.scale(-1, 1);
-    g.drawImage(canvases[p.mirrorOf], 0, 0, p.width, p.height);
+    mirrorPage(tpg, canvases, i);
     filled[i] = true;
   });
-  return canvases.map((c, i) => {
+  const textures = canvases.map((c, i) => {
     if (!filled[i]) return null;
     const t = new THREE.CanvasTexture(c);
     t.flipY = false;
@@ -384,6 +592,70 @@ export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: Tp
     t.minFilter = THREE.LinearMipmapLinearFilter;
     return t;
   });
+  return { canvases, textures };
+}
+
+/**
+ * Котрий файл подряпин брати (0x441a10, 0x443db0): яскравість V = max(R, G, B) першого кольору фарби > 80 — світлий
+ * (`<car>L.fsh`), інакше темний (`<car>D.fsh`). Без фарби (текстура світло-сіра) — світлий.
+ */
+export function scratchVariant(paint: CarPaint | null | undefined): 'D' | 'L' {
+  const c = paint?.section.colors[0];
+  if (!c) return 'L';
+  return Math.max(c.r, c.g, c.b) > 80 ? 'L' : 'D';
+}
+
+/**
+ * Подряпини (0x448010 → 0x448110): сторінку кузова відновлюють із чистої копії й накладають шматки
+ * `<car>D|L.fsh`. Ім'я шматка `PPVZ`: показувати, коли варіант слота PP = V (`CarLook.options`), Z — зона 0…9.
+ * Поле +8 — сторінка з 0, +10 — поріг: 0 — накладати з альфою round(зона·3,5) (≤ 255), коли зона > 0; > 0 —
+ * непрозоро, коли зона > порогу. Дзеркальні сторінки (`sourcetpage`) перемальовуються з оновленої.
+ */
+function scratchComposer(tpg: Tpg, pages: PageCanvases, fsh: Fsh, look: CarLook): ((zones: ArrayLike<number>) => void) | null {
+  const byPage = new Map<number, { im: HTMLCanvasElement; x: number; y: number; zone: number; threshold: number }[]>();
+  for (const im of fsh.images) {
+    const slot = Number(im.name.slice(0, 2));
+    const variant = Number(im.name[2]);
+    const zone = Number(im.name[3]);
+    if (!Number.isFinite(slot) || !Number.isFinite(variant) || !(zone >= 0 && zone < 10)) continue;
+    if ((look.options?.get(slot) ?? 0) !== variant) continue;
+    const page = im.extra[0];
+    if (!pages.canvases[page] || !pages.textures[page]) continue;
+    const c = document.createElement('canvas');
+    c.width = im.width;
+    c.height = im.height;
+    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(im.rgba), im.width, im.height), 0, 0);
+    const list = byPage.get(page) ?? [];
+    list.push({ im: c, x: im.x, y: im.y, zone, threshold: im.extra[1] });
+    byPage.set(page, list);
+  }
+  if (!byPage.size) return null;
+  const clean = new Map<number, ImageData>();
+  for (const page of byPage.keys()) {
+    const c = pages.canvases[page];
+    clean.set(page, c.getContext('2d')!.getImageData(0, 0, c.width, c.height));
+  }
+  return (zones) => {
+    for (const [page, list] of byPage) {
+      const g = pages.canvases[page].getContext('2d')!;
+      g.putImageData(clean.get(page)!, 0, 0);
+      for (const s of list) {
+        const d = zones[s.zone] ?? 0;
+        const a = s.threshold > 0 ? (d > s.threshold ? 1 : 0) : d > 0 ? Math.min(255, Math.round(d * 3.5)) / 255 : 0;
+        if (a <= 0) continue;
+        g.globalAlpha = a;
+        g.drawImage(s.im, s.x, s.y);
+      }
+      g.globalAlpha = 1;
+      pages.textures[page]!.needsUpdate = true;
+      tpg.pages.forEach((p, i) => {
+        if (p.mirrorOf === page && pages.textures[i]) {
+          mirrorPage(tpg, pages.canvases, i);
+          pages.textures[i]!.needsUpdate = true;
+        }
+      });
+    }
+  };
 }
 
 /** Чи показувати деталь у стилі кузова: тип деталі — як у стилі для її геометрії, інакше типовий (0). */
@@ -413,6 +685,8 @@ export interface CarScene {
    * водія не видно (гіпотеза щодо механізму: камера 0/1 не малює статей водія).
    */
   driver: THREE.Object3D[];
+  /** Пошкодження моделі: `damage.update(zones)` — 10 зон 0…100 (`Damage.zones`). */
+  damage: CarDamage;
 }
 
 export interface CarJoint {
@@ -443,7 +717,8 @@ export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Pa
 
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
 export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>, look: CarLook = {}): CarScene {
-  const pages = carPages(crp, tpg, shared, style, look);
+  const pageSet = pageCanvases(crp, tpg, shared, style, look);
+  const pages = pageSet.textures;
   const group = new THREE.Group();
   const materials = new Map<number, THREE.Material>();
   const light = createCarLight();
@@ -509,5 +784,6 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     shown.push(a.name);
   }
   const driver = group.children.filter((o) => DRIVER.test(o.name.trim()));
-  return { group, light, triangles, shown, joints, driver };
+  const scratch = look.scratches ? scratchComposer(tpg, pageSet, look.scratches, look) : null;
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch) };
 }
