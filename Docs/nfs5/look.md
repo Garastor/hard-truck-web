@@ -25,6 +25,7 @@
 | Машина (статті, сторінки, злиття, атлас) | `render/crpScene.ts buildCar` | `CarModel/<car>.crp`, `.tpg`, спільні FSH |
 | Світло машини, env-відблиски | `render/carLight.ts` | `Track/<траса>.map`, `.env` |
 | Світло фар на дорозі | `render/roadLights.ts` | `Render/night.psh` |
+| Кінець ери, кімната перемоги | `render/endOfEra.ts`, `audio/eraSpeech.ts` | `FEData/Art/C1…M2.fsh`, `curves*`, `MovieOval`, `movieline`, `nfs5.trn`, `nfs5.car`, `Speech/zzzxeng.viv` |
 | Фарба, смуги, номери | `render/carPaint.ts` | `CarModel/<car>.clr`, `packages.ini`, `license.ffn`, `RaceDecal.ffn` |
 | Відблиски ламп | `render/carGlares.ts` | записи `ef` статей `Glare*`, `Render/common.fsh` |
 | Частинки | `render/particleSystem.ts`, `render/carParticles.ts` | `Render/particle.ini`/`.dat`, `carpart.*`, `particle.fsh` |
@@ -194,6 +195,43 @@ EA MAD: блоки `MADk`/`MADm` (відео, YUV 4:2:0, 15,15 к/с) і `SCxl` 
   `SHAD` на підлозі (`render/carShadow.ts`). Виклики з машиною: гараж 25, салон 26, завод 21, перемога 36.
 - Не відтворено: прапорець на картинці траси, наближення «в машину», перший прохід салону (не відбиття, §6н).
 
+## 10в. Кінець ери й кімната перемоги — `render/endOfEra.ts`, `audio/eraSpeech.ts` (§6п)
+Те, що на екранах `endofera` і `VictoryRoom` малює exe, а не макет. Меню лише кличе ці функції.
+- **Призова машина ери** (`PrizeCars.Car`): `prizeCar(trnBytes, carBytes, era)` → `{ id, crp, style, paint }`.
+  Правило: запис `nfs5.trn` ери з полем @0xE4 = 2 (призова гонка), машина — @0x10C; колір — перший запис палітри
+  машини в `nfs5.car` (кузов, S1, S2, салон), пакет смуг 0, без номера. Класична → 168 «'56 550 A Spyder»
+  (срібляста), золота → 169 «935/78 Moby Dick» (жовта), сучасна → 170 «'98 911 GT1» (синя).
+- **Фони**: `eraBackdrop(стара, нова, кадр, кадрНовоїЕри, усьогоКадрів)` → шари `{ art, alpha }`; «1» (`C1`, `G1`,
+  `M1`) — розмите фото ери, «2» — різке. Хід: розмита стара, на ній проступає різка стара (0,1…0,3 N); на межі
+  ер (0,9…1,1 N) — розмита нова під згасаючою різкою старою; далі проступає різка нова (до N + 0,4 (T − N)); після
+  флікбука — лише різка нова. Фінал гри: N = 0 (M1 → M2).
+- **Блимання** (лише поки йде флікбук): `drawFlash(g, кадр)` — 12 чвертей дуг `curves`/`curves2` навколо
+  (320, 250) і 8 ліній, бурштинові (0xFFFFB400), дві фази по кадру.
+- **Ролик**: `drawMovie(g, кадрРолика, eraMovieAlpha(с, ера))` — 416×348 у (112, 78) в овальній масці `MovieOval`,
+  поверх — дуги `movieline`. Тривалість 20/20/30 с, поява й згасання по 5 с.
+- **Мовлення**: `(await loadEraSpeech(source))?.play(ctx, закритаЕра, out)` — `Era-ClassictoGolden`,
+  `Era-GoldentoModern`, `Era-CEvoModecomplet`; один раз на вході в `endofera`, гучність — загальна («Звук»).
+
+**Рецепт «Меню».**
+```ts
+const art = await loadEndOfEraArt(source);                 // раз: фони 3 ер, дуги, маска й рамка ролика
+const speech = await loadEraSpeech(source);                // раз: null — архіву мовлення немає
+// вхід у endofera: speech?.play(audioCtx, eraShown, out)
+// кадр endofera (f — кадр флікбука, дробовий; N — перший кадр нової ери, у фіналі 0; T — усього кадрів):
+art.drawBackdrop(g, eraBackdrop(eraShown, eraNew, f, N, T));
+if (f < T) art.drawFlash(g, f);                             // далі — роки й машини (як зараз)
+if (f >= T - 10) art.drawMovie(g, movie.frame(), eraMovieAlpha(tМовлення, eraShown));
+// VictoryRoom (після «назад» з endofera): кімната ID_VICTORY, машина:
+const p = prizeCar(trnBytes, carBytes, eraShown);
+room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared, { paint: p.paint }));
+```
+- Кнопки `VictoryRoom` (з реверсу): «practice run» (TESTDRIVE) — призова гонка (тип гри 10: 1 заїзд, 5 кіл, 7
+  суперників на тій самій машині; траси 26/25/30); перемога (1-ше місце) дає машину в гараж; «decline» — просто
+  «назад», без машини й грошей; «info» → `victorymessage`. Логотип — `NFS5.CarLogo` (330, 426).
+- Де крутити: `ERA_ARCS`, `ERA_LINES`, `ERA_ARC_PHASES`, `ERA_MOVIE_SECONDS`, `ERA_FLASH_COLOR` (усе з оригіналу).
+- Гіпотези: порядок каналів палітри `nfs5.car` (A R G B — 550 срібляста з червоним, як у хроніці), пакет і номер
+  призової машини, дуги тонуються бурштиновим, рамка `MovieOval` — лише маска (у exe — запис глибини).
+
 ## 10б. Тінь машини на трасі — `render/carShadow.ts` (§6е)
 - `buildCarShadow(shadowTexture(common, 'SHAD'))` → `{ object, update({ matrix, halfWidth, halfLength, floor,
   cameraDistance, ground }) }`: прямокутник під машиною в її осях, сітка до 6×6 за відстанню до камери, вузли — на
@@ -243,6 +281,9 @@ EA MAD: блоки `MADk`/`MADm` (відео, YUV 4:2:0, 15,15 к/с) і `SCxl` 
   опади 1, частинки — по емітеру. Прозорі двобічні матеріали — `forceSinglePass`, інакше three.js малює двічі.
 - **Ролики**: `test/nfs5/lookMovie.test.ts`; еталон — `ffmpeg -i <ролик>.mad -f rawvideo -pix_fmt yuv420p`
   (PSNR ≥ 51 дБ).
+- **Кінець ери**: у вкладці dev-сервера — `loadEndOfEraArt`, на канві 640×480 кадри флікбука 3, 19, 21, 35 і
+  після кінця з `eraBackdrop(0, 1, f, 20, 51)` (фони C → G, дуги й лінії, овал ролика); `prizeCar` для ер 0…2 у
+  `buildRoom(src, 'ID_VICTORY')` → `setCar`. Мовлення — `test/nfs5/lookEraEnd.test.ts`.
 - **Фарба**: у вкладці dev-сервера — `loadPaintKit`, `loadCarPaint(src, '993', 1, {package: 2, license: 'ABC',
   raceNumber: 7})`, `buildCar(..., {paint, race: true})`, знімки збоку, спереду (смуги, «07» на капоті), ззаду
   (знак) і з салону (колір `colors[3]`). Смуги без номера — капот без «07».
