@@ -185,7 +185,11 @@ export interface TrackScene {
   road: THREE.Vector3[];
   triangles: number;
   /** Анімація в кадрі (вода, згодом — небо за камерою): викликати щокадру з часом кадру в секундах. */
-  update: (camera: THREE.Camera, dt: number) => void;
+  /**
+   * Щокадру: прокрутка UV; `viewDistance`, м (formats/viewKey.ts) — об'єкти траси, у яких (відстань до камери −
+   * радіус) ≥ дальності, не малюються (як оригінал; без неї — усі).
+   */
+  update: (camera: THREE.Camera, dt: number, viewDistance?: number) => void;
   /**
    * Світло фар гравця на дорозі вночі: `roadLights.setMap(parseNightMap(Render/night.psh))` один раз, далі щокадру
    * `roadLights.update(початок машини, уперед, угору, фари горять && нічна траса)`.
@@ -488,8 +492,21 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       group.add(mesh);
     }
   }
-  const update = (_camera: THREE.Camera, dt: number) => {
+  // Сфери сіток для відсікання за дальністю огляду (група траси — у системі світу).
+  const spheres: { mesh: THREE.Object3D; sphere: THREE.Sphere }[] = [];
+  group.updateMatrixWorld(true);
+  group.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (!(o as THREE.Mesh).isMesh || !g) return;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    spheres.push({ mesh: o, sphere: g.boundingSphere!.clone().applyMatrix4(o.matrixWorld) });
+  });
+  const camPos = new THREE.Vector3();
+  const update = (camera: THREE.Camera, dt: number, viewDistance?: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
+    if (viewDistance === undefined) return;
+    camera.getWorldPosition(camPos);
+    for (const s of spheres) s.mesh.visible = camPos.distanceTo(s.sphere.center) - s.sphere.radius < viewDistance;
   };
   // Світло фар на дорозі вночі (render/roadLights.ts) — у всіх матеріалах із запеченими кольорами вершин.
   const roadLights = createRoadLights();
