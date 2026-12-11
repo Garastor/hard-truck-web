@@ -45,6 +45,8 @@ export interface OwnedCar {
   wear?: Wear;
   /** Встановлені деталі (номери `nfs5.prt`, fe/upgrades.ts); немає — заводський набір. */
   parts?: number[];
+  /** Налаштування гаража (fe/tuning.ts); немає — заводські. */
+  tuning?: import('./tuning').Tuning;
 }
 
 /** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, очки 8 учасників (0 — гравець). */

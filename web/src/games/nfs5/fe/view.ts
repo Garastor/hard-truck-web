@@ -221,7 +221,9 @@ export class FeView {
     }
     if (!best) return null;
     const edge = Math.min(22, best.w / 4);
-    const part = best.item.id.endsWith('ComboBoxSlider') || best.item.id.endsWith('ColorBox')
+    // Повзунок налаштування (`CarSettingSlider`): частка ширини 0…1 — місце дотику.
+    const part = best.item.id.endsWith('CarSettingSlider') ? Math.max(0, Math.min(1, (x - best.x) / best.w))
+      : best.item.id.endsWith('ComboBoxSlider') || best.item.id.endsWith('ColorBox')
       ? x < best.x + edge ? -1 : x > best.x + best.w - edge ? 1 : 0
       : 0;
     return { hit: best, part };
