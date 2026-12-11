@@ -69,6 +69,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...(wearParam(o.wear) ? { wear: wearParam(o.wear)! } : {}),
         // Випробування Factory Driver — номер запису nfs5.fac (решту drive.ts бере із запису).
         ...(o.mission ? { mission: String(o.mission.index) } : {}),
+        // Тест-драйв із салону, вживаних чи налаштувань (drive.ts читає `testDrive`).
+        ...(o.testDrive ? { testDrive: o.testDrive } : {}),
       }).toString();
       location.href = url.toString();
     };
