@@ -48,7 +48,8 @@ describe.skipIf(!has)('NFS5: кузов і підвіска', () => {
     for (let i = 0; i < 0.5 / STEP; i++) car.step(g, null);
     expect(deg(car.pitch)).toBeGreaterThan(2);
     expect(deg(car.pitch)).toBeLessThan(3.5);
-    expect(car.wheels[0].compression).toBeGreaterThan(0.03);
+    // Кузов не прилипає: просвіт c (0x49a900) піднімає його, тож передні колеса йдуть в арки лише на 2–3 см.
+    expect(car.wheels[0].compression).toBeGreaterThan(0.02);
     expect(car.wheels[2].compression).toBeLessThan(-0.03);
     // Хід — у межах: стиснення до (f57 − f56)·0,9, відбій до −1,6·f57.
     for (const w of car.wheels) expect(Math.abs(w.compression)).toBeLessThan(0.11 * 1.6);

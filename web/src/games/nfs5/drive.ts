@@ -1317,22 +1317,25 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const far = camMode === 'far';
       const vf = Math.abs(car.forwardSpeed), vl = Math.abs(car.speed ** 2 - car.forwardSpeed ** 2) ** 0.5;
       const sv = Math.max(vf, vl) + 0.25 * Math.min(vf, vl);
-      const z = far ? -6 - Math.min(2, 0.05 * sv) : -3.3 - geo.size[2] / 2;
-      camWant.set(0, far ? 2 : 1.15, z).applyQuaternion(q);
+      // Близько — режим 2 (0; 1,15; −3,3), далеко — режим 3 (0; 1,35 + 0,25; −4,5), обидва мінус пів довжини машини.
+      // Режим 3 — варіант 1: схил траси піднімає камеру на Δ/3 у межах [0,25; 1] (тут — нижня межа, ГІПОТЕЗА),
+      // горизонтальне згладжування clamp(s/900; 0,02; 0,1). Записи 225753 (режим 2) і 230117 (режим 3) — до 4 см.
+      const z = (far ? -4.5 : -3.3) - geo.size[2] / 2;
+      camWant.set(0, far ? 1.35 + 0.25 : 1.15, z).applyQuaternion(q);
       const ticks = dt * 64;
       if (!camInit) {
         camOff.copy(camWant);
         camSettle = 0;
         camInit = true;
       }
-      const kxz = 1 - (1 - 0.1) ** ticks;
+      const kxz = 1 - (1 - (far && camSettle >= 50 ? Math.min(0.1, Math.max(0.02, sv / 900)) : 0.1)) ** ticks;
       const ky = 1 - (1 - (camSettle < 50 ? 0.1 : 0.05)) ** ticks;
       camSettle += ticks;
       camOff.x += (camWant.x - camOff.x) * kxz;
       camOff.z += (camWant.z - camOff.z) * kxz;
       camOff.y += (camWant.y - camOff.y) * ky;
-      // Після усталення зсув не коротший за 4,94 (близько) / 6,32 (далеко) м.
-      const minLen = far ? 6.32 : 4.94;
+      // Після усталення зсув не коротший за 4,94 м (режими 2–4).
+      const minLen = 4.94;
       const len = camOff.length();
       if (camSettle >= 50 && len > 1e-3 && len < minLen) camOff.multiplyScalar(minLen / len);
       camPos.copy(carRoot.position).add(camOff);
@@ -1341,9 +1344,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (g && camPos.y < g.y + 1) camPos.y = g.y + 1;
       camera.position.copy(camPos);
       camera.up.set(0, 1, 0);
-      // Погляд (`0x464bf0`): уперед = (машина − камера)·0,25, y += 0,325 (близько) / 0,4 (далеко); «верх» світовий.
+      // Погляд (`0x464bf0`): уперед = (машина − камера)·0,25, y += 0,325 (режими 2–4); «верх» світовий.
       camEye.copy(carRoot.position).sub(camPos).multiplyScalar(0.25);
-      camEye.y += far ? 0.4 : 0.325;
+      camEye.y += 0.325;
       camera.lookAt(camEye.add(camPos));
       camera.fov = CAM_FOV;
     } else {
