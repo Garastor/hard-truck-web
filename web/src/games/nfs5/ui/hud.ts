@@ -55,6 +55,8 @@ export interface HudInput {
   /** Машина гравця й суперники — для мінікарти (світові координати порту). */
   player?: HudCar;
   others?: HudCar[];
+  /** Ціль на мінікарті (наступні ворота випробування тощо), світові координати порту: ромб, поза картою — стрілка до неї біля краю. */
+  target?: { x: number; z: number; color?: string };
   /** 10 зон пошкоджень 0…100 (`Damage.zones`) — схема машини (HGraphicDamage); без них схеми немає. */
   damage?: ArrayLike<number>;
 }
@@ -214,6 +216,34 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       ctx.restore();
     };
     for (const o of s.others ?? []) car(o, o.color ?? '#c00');
+    if (s.target) {
+      const t = s.target;
+      const dx = t.x - p.x, dz = t.z - p.z;
+      const d = Math.hypot(dx, dz) || 1;
+      // Межа видимого кола карти (половина сторони 185 м мінус поле під значок).
+      const edge = 185 - 20 / k;
+      ctx.fillStyle = t.color ?? '#3f3';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 1.5 / k;
+      ctx.save();
+      if (d <= edge) {
+        ctx.translate(t.x, t.z);
+        ctx.rotate(-(p.heading + Math.PI));
+        const r = 7 / k;
+        ctx.beginPath();
+        ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0);
+      } else {
+        ctx.translate(p.x + (dx / d) * edge, p.z + (dz / d) * edge);
+        ctx.rotate(Math.atan2(dz, dx));
+        const r = 10 / k;
+        ctx.beginPath();
+        ctx.moveTo(r, 0); ctx.lineTo(-r * 0.7, r * 0.7); ctx.lineTo(-r * 0.3, 0); ctx.lineTo(-r * 0.7, -r * 0.7);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
     car(p, p.color ?? '#ff0');
     ctx.restore();
   };

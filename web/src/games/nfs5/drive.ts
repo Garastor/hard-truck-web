@@ -39,7 +39,7 @@ import { Traffic } from './race/traffic';
 import { Damage } from './physics/damage';
 import { hudText } from './race/hudText';
 import { Commentator, SPEECH_FILE } from './audio/commentator';
-import { MissionRun, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
+import { MissionRun, courseRoute, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
 import { EngineSound } from './audio/engineSound';
@@ -51,7 +51,7 @@ import { aisPath, pickCar, simPath } from './physics/carSpecs';
 import { parseAis } from './formats/ais';
 import { COUNTDOWN, Race } from './race/race';
 import { DriveInput, type DriveCommand, type InputOptions } from './input/controls';
-import { SliceDriver } from './race/driver';
+import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
 
 export interface DriveOptions {
@@ -666,6 +666,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   /** Автопілот (клавіша O, `run(с, 'auto')`) — той самий водій, що в суперників. */
   let autopilot = params.has('auto');
   const pilot = new SliceDriver(path, { lane: 0.3, latAcc: 7, pace: 1 });
+  // Автопілот випробування (не гонки) — через ворота, а не лінією траси (race/mission.ts courseRoute).
+  const missionRoute = missionRun && !race ? courseRoute(missionRun.course) : [];
+  const missionPilot = missionRoute.length > 1 ? new SliceDriver(new Path(missionRoute, false), { lane: 0, latAcc: 9.5, pace: 1 }) : null;
   const stuck = new Map<unknown, number>();
   /**
    * Результат заїзду для кар'єри (`nfs5.result.v1`, fe/career.ts): на фініші гравця й під час виходу з гонки.
@@ -765,11 +768,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       }
       return;
     }
-    if (autopilot && path.pts.length) {
-      pilot.drive(car, c);
+    if (autopilot && (missionPilot || path.pts.length)) {
+      if (missionPilot && missionRun && (missionRun.finished || missionRun.failed)) {
+        c.steer = 0;
+        c.throttle = 0;
+        c.brake = 1;
+        c.handbrake = false;
+      } else (missionPilot ?? pilot).drive(car, c);
       car.step(ground, walls);
       simTime += STEP;
       if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
+      if (missionRun) stepMission();
       return;
     }
     c.steer = override?.steer ?? input.steer;
@@ -948,13 +957,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         laps: race && race.path.loop ? race.laps : undefined,
         time: missionRun ? missionRun.total : race && me ? me.finish ?? race.raceTime : simTime,
         player: { x: car.pos[0], z: car.pos[2], heading: car.yaw },
-        others: [
-          ...opponents.map((o) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw })),
-          // Наступні ворота випробування — зелена позначка вздовж лінії воріт (ui/hud.ts стрілки цілі не має).
-          ...(missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
-            ? [((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2, heading: Math.atan2(g.bx - g.ax, g.bz - g.az), color: '#3f3' }))(missionRun.course.gates[missionRun.next])]
-            : []),
-        ],
+        others: opponents.map((o) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw })),
+        // Наступні ворота випробування — ціль на мінікарті (ромб, поза картою — стрілка).
+        target: missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
+          ? ((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2 }))(missionRun.course.gates[missionRun.next])
+          : undefined,
         damage: car.damage?.zones,
       });
     }
@@ -1013,12 +1020,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         said.place = place;
         said.since = r.raceTime;
       } else if (r.started && me.finish === null && place !== said.told && r.raceTime - said.since > 3) {
-        commentator.place(place);
+        commentator.place(place, st.length);
         said.told = place;
       }
       if (me.finish !== null && !said.finished) {
         said.finished = true;
-        commentator.finish(place);
+        commentator.finish(place, st.length);
       }
     }
     // Невірний шлях: рух проти маршруту понад 1,5 с (власна умова, ГІПОТЕЗА).

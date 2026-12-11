@@ -16,6 +16,7 @@
  *   доставка (прапорець 0x26 = 1 без суперників, тексти 3090…: «не подряпати») — пошкодження ввімкнено, зона ≥ 25 —
  *   провал, на дорозі трафік з міліцією.
  */
+import type { PathPoint } from './driver';
 import { FAC_RECORD, parseFac } from '../formats/fac';
 import type { ScnElement } from '../formats/trackData';
 
@@ -117,6 +118,58 @@ export function missionCourse(elements: ScnElement[]): MissionCourse {
     start.dz = gz / l;
   }
   return { start, gates, cones };
+}
+
+/**
+ * Маршрут автопілота для випробування (власний, для перевірок): старт → точки в воротах по черзі → 30 м за кінцевими,
+ * згладжено сплайном Кетмелла — Рома й поділено на точки через 6 м (крок, на який розрахований SliceDriver).
+ * Ширина «дороги» — половина воріт. y — висота старту (ворота майже пласкі; ГІПОТЕЗА для пагорбів).
+ */
+export function courseRoute(course: MissionCourse, step = 6, margin = 6.5): PathPoint[] {
+  const y = course.start?.y ?? 0;
+  const key: { x: number; z: number; half: number }[] = [];
+  if (course.start) key.push({ x: course.start.x, z: course.start.z, half: 4 });
+  for (const g of course.gates) key.push({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2, half: Math.hypot(g.bx - g.ax, g.bz - g.az) / 2 });
+  if (key.length < 2) return [];
+  // «Натягнута нитка»: точка в кожних воротах — проєкція середнього сусідів на лінію воріт з відступом margin м від
+  // країв (там конуси), повторено до збіжності. Так шлях пряміший за середини широких воріт.
+  const off = course.start ? 1 : 0;
+  for (let it = 0; it < 60; it++) {
+    course.gates.forEach((g, gi) => {
+      const i = gi + off;
+      const prev = key[i - 1], next = key[i + 1] ?? key[i];
+      if (!prev) return;
+      const mx = (prev.x + next.x) / 2, mz = (prev.z + next.z) / 2;
+      const dx = g.bx - g.ax, dz = g.bz - g.az;
+      const len = Math.hypot(dx, dz) || 1;
+      const m = Math.min(margin, len / 2) / len;
+      const t = Math.max(m, Math.min(1 - m, ((mx - g.ax) * dx + (mz - g.az) * dz) / (len * len)));
+      key[i].x = g.ax + dx * t;
+      key[i].z = g.az + dz * t;
+    });
+  }
+  const a = key[key.length - 2], b = key[key.length - 1];
+  const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  key.push({ x: b.x + ((b.x - a.x) / l) * 30, z: b.z + ((b.z - a.z) / l) * 30, half: b.half });
+  const out: { x: number; z: number; half: number }[] = [];
+  for (let i = 0; i + 1 < key.length; i++) {
+    const p0 = key[Math.max(0, i - 1)], p1 = key[i], p2 = key[i + 1], p3 = key[Math.min(key.length - 1, i + 2)];
+    const n = Math.max(1, Math.round(Math.hypot(p2.x - p1.x, p2.z - p1.z) / step));
+    for (let k = 0; k < n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t;
+      const cr = (q0: number, q1: number, q2: number, q3: number) =>
+        0.5 * (2 * q1 + (q2 - q0) * t + (2 * q0 - 5 * q1 + 4 * q2 - q3) * t2 + (3 * q1 - q0 - 3 * q2 + q3) * t3);
+      out.push({ x: cr(p0.x, p1.x, p2.x, p3.x), z: cr(p0.z, p1.z, p2.z, p3.z), half: p1.half + (p2.half - p1.half) * t });
+    }
+  }
+  out.push(key[key.length - 1]);
+  return out.map((p, i) => {
+    const q = out[Math.min(out.length - 1, i + 1)], r = out[Math.max(0, i - 1)];
+    const dx = q.x - r.x, dz = q.z - r.z;
+    const len = Math.hypot(dx, dz) || 1;
+    // Бічний вектор (знак неважливий: автопілот випробування їде серединою, lane = 0).
+    return { x: p.x, y, z: p.z, sx: -dz / len, sz: dx / len, half: p.half };
+  });
 }
 
 /** Код кону `CONE` у сцені — u32 з молодшим байтом першим ('C','O','N','E'). */
