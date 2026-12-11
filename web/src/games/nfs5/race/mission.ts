@@ -12,7 +12,8 @@
  * - `race` — є суперники (0xD0) чи немає сцени (код 0): звичайна гонка (кола з 0x22), перемога — 1-е місце й час у
  *   межах ліміту;
  * - `course` — ворота по черзі від старту до кінця за ліміт часу; збитий конус — +2 с (текст 3001: «кожен збитий додає
- *   час», скільки — невідомо); розвороти (коди 13 і 110, тексти 3045/3150) — 1 і 2 оберти на 360° до кінця;
+ *   час», скільки — невідомо); розвороти (коди 13 і 110, тексти 3045/3150) — 1 і 2 оберти на 360°: умови курсу й руху
+ *   воріт сцени (0x4704e0, `MissionGate.face/move`), окремого лічильника кута немає;
  *   доставка (прапорець 0x26 = 1 без суперників, тексти 3090…: «не подряпати») — пошкодження ввімкнено, зона ≥ 25 —
  *   провал, на дорозі трафік з міліцією.
  */
@@ -64,7 +65,17 @@ export interface MissionGate {
   bz: number;
   order: number;
   end: boolean;
+  /**
+   * Умови воріт (0x4704e0): напрямок руху (+0xBC, ліва половина рядка `тип x y z  тип x y z`) і курс носа (+0xC8,
+   * права половина) — одиничні вектори порту (x, z); null — без умови. Зараховуються, якщо скалярний добуток з
+   * напрямком швидкості / носа > GATE_DOT (рух — лише на ходу).
+   */
+  move?: { x: number; z: number } | null;
+  face?: { x: number; z: number } | null;
 }
+
+/** Поріг умов воріт: cos 60° (0x5b23f0). */
+export const GATE_DOT = 0.5;
 
 export interface MissionCone {
   x: number;
@@ -107,7 +118,17 @@ export function missionCourse(elements: ScnElement[]): MissionCourse {
       continue;
     }
     if (!line) continue;
-    gates.push({ ax: line[0], az: -line[2], bx: line[3], bz: -line[5], order: head[7] ?? 0, end: type === 1 });
+    // Рядок умов: тип і вектор руху, тип і вектор курсу (система гри; z порту — навпаки).
+    const cond = e.lines.find((l) => l.length === 8);
+    const dir = (t?: number, x?: number, z?: number) => {
+      const l = Math.hypot(x ?? 0, z ?? 0);
+      return t && l > 1e-3 ? { x: x! / l, z: -z! / l } : null;
+    };
+    gates.push({
+      ax: line[0], az: -line[2], bx: line[3], bz: -line[5], order: head[7] ?? 0, end: type === 1,
+      move: cond ? dir(cond[0], cond[1], cond[3]) : null,
+      face: cond ? dir(cond[4], cond[5], cond[7]) : null,
+    });
   }
   gates.sort((a, b) => Number(a.end) - Number(b.end) || a.order - b.order);
   // Старт без напряму — до перших воріт.
@@ -261,8 +282,6 @@ export class MissionRun {
   finished = false;
   failed = false;
   readonly knocked: boolean[];
-  private beta: number | null = null;
-  private turn = 0;
   private px = NaN;
   private pz = NaN;
 
@@ -299,28 +318,23 @@ export class MissionRun {
         ev.push('cone');
       }
     });
-    // Розвороти: кут між кузовом і рухом, накопичений без стрибків через ±π.
+    // Ворота по черзі (0x416170): лише наступні за номером і лише з виконаними умовами курсу й руху (0x4704e0);
+    // інакше нічого — ні штрафу, ні скидання, треба перетнути ще раз. Оберт на 360° (1m03, 1m10) — це ворота з курсом
+    // −z, −x, +z, +x, −z при русі −z: розворот, їзда задом, ще розворот; окремого лічильника кута в оригіналі немає.
     const v = Math.hypot(vx, vz);
-    if (v > 2) {
-      const b = yaw - Math.atan2(vx, vz);
-      if (this.beta !== null) {
-        let d = b - this.beta;
-        d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
-        this.turn += d;
-        const s = Math.floor(Math.abs(this.turn) / (2 * Math.PI));
-        if (s > this.spins) {
-          this.spins = s;
-          ev.push('spin');
-        }
-      }
-      this.beta = b;
-    }
-    // Ворота по черзі; кінець — лише коли пройдено всі попередні (і розвороти).
     const g = this.course.gates[this.next];
-    if (g && Number.isFinite(this.px) && crosses(this.px, this.pz, x, z, g)) {
+    const ok = (c: { x: number; z: number } | null | undefined, ux: number, uz: number) => !c || c.x * ux + c.z * uz > GATE_DOT;
+    if (g && Number.isFinite(this.px) && crosses(this.px, this.pz, x, z, g) && ok(g.face, fx, fz) && (!g.move || (v > 0.1 && ok(g.move, vx / v, vz / v)))) {
       if (!g.end) {
         this.next++;
         ev.push('gate');
+        // Оберт завершено: курс знову за рухом після воріт, де він був не за рухом (для табло).
+        const prev = this.course.gates[this.next - 2];
+        const along = (q: MissionGate | undefined) => !!q?.face && !!q.move && q.face.x * q.move.x + q.face.z * q.move.z > GATE_DOT;
+        if (g.face && along(g) && prev?.face && !along(prev)) {
+          this.spins++;
+          ev.push('spin');
+        }
       } else if (this.spins >= this.spinsRequired) {
         this.next++;
         this.finished = true;

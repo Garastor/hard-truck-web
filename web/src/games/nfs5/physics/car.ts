@@ -35,7 +35,7 @@ export interface CarControls {
 }
 
 export interface WheelState {
-  /** Стиснення (у цій моделі підвіски немає — 0; для вигляду). */
+  /** Хід колеса відносно кузова, м (+ — угору в арку); для вигляду (`car+0x820`). */
   compression: number;
   contact: boolean;
   /** Кутова швидкість, рад/с, і кут повороту колеса (для анімації). */
@@ -75,6 +75,16 @@ function quatFromBasis(x: number[], y: number[], z: number[]): Quat {
   }
   const l = Math.hypot(...q);
   return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+
+const clamp = (x: number, m: number): number => Math.max(-m, Math.min(m, x));
+
+/** y-складова вектора (x, y, z), поверненого кватерніоном q. */
+function rotY(q: Quat, x: number, y: number, z: number): number {
+  const [qx, qy, qz, qw] = q;
+  // t = 2·(q.xyz × v); v' = v + w·t + q.xyz × t
+  const tx = 2 * (qy * z - qz * y), tz = 2 * (qx * y - qy * x);
+  return y + qw * 2 * (qz * x - qx * z) + (qz * tx - qx * tz);
 }
 
 function mulQuat(a: Quat, b: Quat): Quat {
@@ -131,11 +141,19 @@ export class Car {
   private shiftDir = 0;
   /** Відсічка палива на обмежувачі, тіки. */
   private cut = 0;
-  /** Кінематичні тангаж і крен кузова, рад. */
-  private dc4 = 0;
-  private dc8 = 0;
+  /**
+   * Кузов (`0x499a70`): `dc4`/`dc8` — згладжені поздовжнє й бічне прискорення (`car+0xdc4`/`0xdc8`, знак оригіналу:
+   * бічне — вправо); тангаж і крен — кути відносно площини дороги, рад (+ тангаж — ніс униз, + крен — правий бік униз);
+   * кутові швидкості тангажу й крену — оберти за секунду, як у `car+0x388`.
+   */
+  dc4 = 0;
+  dc8 = 0;
   pitch = 0;
   roll = 0;
+  private pitchRate = 0;
+  private rollRate = 0;
+  /** Тангаж, крен і хід коліс (у оригіналі лише в машини гравця: суперники йдуть спрощеною `0x4998c0`). */
+  bodyMotion = true;
   /** Нормаль дороги під машиною. */
   readonly up = [0, 1, 0];
   /** Зсуви коліс від `pos` у системі машини: ліво (x), уперед (z). */
@@ -265,6 +283,8 @@ export class Car {
     this.airTime = 0;
     this.steerUnits = 0;
     this.lastLat = this.lastLong = this.dc4 = this.dc8 = 0;
+    this.pitch = this.roll = this.pitchRate = this.rollRate = 0;
+    for (const w of this.wheels) w.compression = 0;
     this.orient();
     this.prevPos.splice(0, 3, ...this.pos);
     this.prevQ = this.q;
@@ -581,9 +601,7 @@ export class Car {
     const sp1 = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
     if (sp1 > 1e-6) for (let k = 0; k < 3; k++) this.vel[k] *= sp0 / sp1;
 
-    // Кузов: тангаж від поздовжньої сили (гальмо 0,175, газ 0,125), крен — від бічної (`0x499a70`).
-    this.dc4 = 0.8 * this.dc4 + p.pitchGain * this.lastLong * (this.lastLong < 0 ? 0.175 : 0.125);
-    this.dc8 = 0.8 * this.dc8 + p.rollGain * aLat * 0.25;
+    if (this.bodyMotion) this.body(n);
     this.integrate(dt, walls);
   }
 
@@ -591,13 +609,65 @@ export class Car {
     for (let k = 0; k < 3; k++) this.pos[k] += this.vel[k] * dt;
     this.yaw += this.yawRate * dt;
     if (walls) this.collideWalls(walls);
-    // Кузов плавно (згасання f53/f54) до цілі; ГІПОТЕЗА: dc4/dc8 — радіани, межа ±0,07.
-    const lim = 0.07;
-    const tp = Math.max(-lim, Math.min(lim, -this.dc4));
-    const tr = Math.max(-lim, Math.min(lim, this.dc8));
-    this.pitch += (tp - this.pitch) * (1 - this.p.pitchDamp * 0.6);
-    this.roll += (tr - this.roll) * (1 - this.p.rollDamp * 0.6);
+    if (this.bodyMotion) {
+      // Кут — кутова швидкість в обертах за секунду на тік (`0x49b8e0`; ГІПОТЕЗА: два кроки по 1/64 на тік 1/32).
+      // Відступ порту: кути обмежено ±0,5 рад відносно площини дороги (в оригіналі кузов вільний, у повітрі крутиться далі).
+      const a = 2 * Math.PI * dt;
+      this.pitch = Math.max(-0.5, Math.min(0.5, this.pitch + this.pitchRate * a));
+      this.roll = Math.max(-0.5, Math.min(0.5, this.roll - this.rollRate * a));
+    } else this.pitch = this.roll = 0;
     this.orient();
+  }
+
+  /**
+   * Кузов без пружин (`0x499a70`): точки коліс (низ коліс у системі кузова) порівнюємо з дорогою під ними. Занурення
+   * `h` (дорога − точка) дає хід колеса для вигляду, а різниці занурень по осях і боках разом зі згладженими
+   * прискореннями `dc4`/`dc8` — прирости кутових швидкостей тангажу й крену. Рівновага: Σзадніх − Σпередніх = 8·dc4.
+   */
+  private body(n: number): void {
+    const p = this.p;
+    const lon = this.lastLong, lat = -this.lastLat; // бічне в оригіналі — уздовж «вправо»
+    this.dc4 = 0.8 * this.dc4 + p.pitchGain * lon * (lon <= 0 ? 0.175 : 0.125);
+    this.dc8 = 0.8 * this.dc8 + p.rollGain * lat * 0.25;
+    const R = p.geo.wheelRadius;
+    const q = this.q;
+    const H = [0, 0, 0, 0];
+    let air = 0;
+    for (let i = 0; i < 4; i++) {
+      const w = this.wheels[i];
+      const [ox, oz] = this.offs[i];
+      // Точка колеса, опущена на f56 (заниження), у світі: pos + q·(ox, −R − f56, oz).
+      const py = this.pos[1] + rotY(q, ox, -R - p.lowering, oz);
+      const d = this.hits[i] ? this.heights[i] - py : -1;
+      // Хід колеса: у повітрі — до −1,6·f57 зі згладженням навпіл; стиснення — до (f57 − f56)·0,9 спереду, ·0,75 ззаду.
+      const top = (p.travel - p.lowering) * (i < 2 ? 0.9 : 0.75);
+      let k = 1;
+      if (d <= 0) w.compression = (Math.max(d, -1.6 * p.travel) + w.compression) * 0.5;
+      else {
+        if (d > 2 * top) k = 1.25;
+        w.compression = Math.min(d, top);
+      }
+      // Занурення не менше −0,30625; нижче −0,2042 колесо в повітрі, і його внесок ×0,8.
+      let h = Math.max(-0.30625, d) * this.up[1];
+      if (h < -0.2042) {
+        h *= 0.8;
+        air++;
+      }
+      H[i] = k * h;
+    }
+    // Нахил дороги понад 45° чи всі колеса в повітрі: прискорення вдвічі менші, кутові швидкості не оновлюються.
+    if (!n || !this.onGround || air === 4 || this.up[1] < 0.707) {
+      if (this.up[1] < 0.707) {
+        this.dc4 *= 0.5;
+        this.dc8 *= 0.5;
+      }
+      return;
+    }
+    const D = 8;
+    const tp = clamp((H[2] + H[3] - H[0] - H[1]) / D - this.dc4, p.pitchLimit);
+    const tr = clamp((H[1] + H[3] - H[0] - H[2]) / D + (1 - this.controls.throttle * 0.2) * this.dc8, p.rollLimit);
+    this.pitchRate = clamp(p.pitchDamp * 0.925 * this.pitchRate + tp, 0.75);
+    this.rollRate = clamp(p.rollDamp * this.rollRate + tr, 0.75);
   }
 
   /** Орієнтація: площина дороги + рискання, далі тангаж (навколо осі «ліво») і крен (навколо «уперед»). */
