@@ -45,13 +45,31 @@ export interface CarDriver {
   wheelTurn(origin: THREE.Vector3, axis: THREE.Vector3): number | null;
 }
 
-/** Типи статей водія за індексом k 0…8 (0x43ae50, таблиця тіл 0x5cd5c4): геометрія → тип. */
-export function driverTypes(k: number): Map<number, number> {
+/**
+ * Режим водія: `factory` — кар'єра Factory Driver (тип гри 9, `FEGAME_TYPE`): водії в шоломі (тіла 1/6) у гравця й
+ * суперників; `normal` — решта режимів (швидкі перегони, нокаут, «Еволюція», тест-драйви, мережева гра).
+ */
+export type DriverMode = 'factory' | 'normal';
+
+/**
+ * Типи статей водія (0x43ae50, таблиця тіл 0x5cd5c4): геометрія → тип. k — портрет водія (cfg+0x150, ключ `.DRIVER`):
+ * гравця — вибраний у профілі (`ALLdrivr.fsh`: 0–3 чоловіки M01–M04, 4–7 жінки F01–F04, 8 — не вибрано), суперника —
+ * випадковий 0…7. Звичайні режими: k 0–3 → тіла 2–5, руки й ноги 2, кисті 1; 4–7 → тіла 10/8/9/7, 4, 2. Factory
+ * Driver: k 0–3 → 1/1/2, 4–7 → 6/3/1. k = 8 — 1/1/1 у будь-якому режимі. Тіла 1 і 6 — у шоломі (геометрія: кругла
+ * голова без обличчя; лише в режимі 9 і без портрета).
+ */
+export function driverTypes(k: number, mode: DriverMode = 'normal'): Map<number, number> {
   const i = Math.max(0, Math.min(8, Math.trunc(k)));
+  if (mode === 'factory' && i < 8) return new Map(i < 4 ? [[9, 1], [43, 1], [56, 2]] : [[9, 6], [43, 3], [56, 1]]);
   const body = [2, 3, 4, 5, 10, 8, 9, 7, 1][i];
   const arms = i < 4 ? 2 : i < 8 ? 4 : 1;
   const hands = i < 4 ? 1 : i < 8 ? 2 : 1;
   return new Map([[9, body], [43, arms], [56, hands]]);
+}
+
+/** Випадковий портрет суперника (0x4eeda0: `rand() & 7`). */
+export function randomDriver(): number {
+  return Math.floor(Math.random() * 8);
 }
 
 /** Статті водія, які малюються (без `LODDriver*`). */

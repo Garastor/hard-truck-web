@@ -14,7 +14,7 @@ import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
 import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixels, raceDecalColor, raceNumberText, type CarPaint } from './carPaint';
 import { carLodIndex, carScreenSize } from './carLod';
-import { buildCarDriver, driverTypes, type CarDriver } from './carDriver';
+import { buildCarDriver, driverTypes, type CarDriver, type DriverMode } from './carDriver';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
 import type { FlareDef } from '../formats/flareDat';
@@ -625,11 +625,12 @@ export interface CarLook {
    */
   lod?: boolean | 0 | 1 | 2;
   /**
-   * Водій (render/carDriver.ts): індекс k 0…8 вибирає варіант тіла, рук і кистей, як в оригіналі (0x43ae50); типово
-   * 8 — тіло, руки й кисті типу 1, як у стилях `.tpg` (який k у гравця — ГІПОТЕЗА); null — без водія (трафік
-   * оригіналу).
+   * Водій (render/carDriver.ts): портрет k 0…8 вибирає варіант тіла, рук і кистей, як в оригіналі (0x43ae50): гравцю —
+   * `picture` профілю меню (8 — не вибрано, водій у шоломі), суперникам — `randomDriver()`; null — без водія (трафік).
    */
   driver?: number | null;
+  /** Режим водія (`driverTypes`): `factory` — кар'єра Factory Driver (шоломи), інакше `normal`. */
+  driverMode?: DriverMode;
 }
 
 /**
@@ -855,14 +856,18 @@ export interface CarScene {
    */
   driverRig: CarDriver | null;
   /**
-   * Кут керма салону при повному повороті (кермо гри ±1), радіани — з кадрів кистей водія (`CarDriver.wheelTurn`):
-   * кермо повертається разом із кистями, які тримають обід. null — кистей чи керма немає (тоді `STEER_TURN`).
+   * Кут, на який кисті водія ходять по ободу між крайніми кадрами (`CarDriver.wheelTurn`, радіани; 993 — 57,8°,
+   * 356a — 59°) — для перевірки; кермо крутиться на `STEER_TURN`, як оригінал. null — кистей чи керма немає.
    */
   steerTurn: number | null;
 }
 
-/** Кут керма салону при повному повороті без кистей водія (ГІПОТЕЗА; з кистями — `CarScene.steerTurn`). */
-export const STEER_TURN = 2.36;
+/**
+ * Кут керма салону при повному повороті (кермо гри ±1 = крайні кадри кистей 0/9), радіани: суглоб 5 = clamp(сума
+ * поворотів передніх коліс, ±4,5/23) **обертів** навколо локальної z статті (0x438440, 0x43c830 → 0x5326c0: кут ×2π)
+ * → ±70,43°. Кисті в даних ходять по ободу на ≈ 58–59° — у оригіналі кермо випереджає їх на ≈ 11° на краю.
+ */
+export const STEER_TURN = (4.5 / 23) * 2 * Math.PI;
 
 export interface CarJoint {
   /** Номер суглоба з `Base` (+0x4B): 5 — кермо, 11/12 — стрілки. */
@@ -881,10 +886,10 @@ const jointRot = new THREE.Matrix4();
 
 /**
  * Повернути суглоби салону: кермо й стрілки (за номером суглоба), кути — радіани. `steerInput` (−1…1, як
- * `steerUnits / 127`) — кермо разом із кистями водія (`car.steerTurn`); `steer` — кут напряму.
+ * `steerUnits / 127`; ±1 — крайні кадри кистей водія) — кермо на ±`STEER_TURN`, як оригінал; `steer` — кут напряму.
  */
 export function setCockpit(car: CarScene, angles: { steer?: number; steerInput?: number; needles?: Partial<Record<11 | 12, number>> }): void {
-  const steer = angles.steerInput !== undefined ? angles.steerInput * (car.steerTurn ?? STEER_TURN) : angles.steer;
+  const steer = angles.steerInput !== undefined ? angles.steerInput * STEER_TURN : angles.steer;
   for (const j of car.joints) {
     const a = j.joint === 5 ? steer : angles.needles?.[j.joint as 11 | 12];
     if (a === undefined) continue;
@@ -1260,7 +1265,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   // Водій: варіант тіла (9), рук і ніг (43), кистей (56) — за індексом водія, поверх стилю (0x43ae50).
   const rigOn = !look.room;
   if (rigOn) {
-    const types = look.driver === null ? new Map([[9, 0], [43, 0], [56, 0]]) : driverTypes(look.driver ?? 8);
+    const types = look.driver === null ? new Map([[9, 0], [43, 0], [56, 0]]) : driverTypes(look.driver ?? 8, look.driverMode);
     style = { ...(style ?? { name: '' }), types: new Map([...(style?.types ?? []), ...types]) };
   }
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
