@@ -42,6 +42,9 @@ const FAMILY_MODEL: Record<string, string> = {
   '996': '911 (996)', '996T': '911 (996)', boxster: 'Boxster',
 };
 
+/** Модель деталей `nfs5.prt` для машини (сімейство `nfs5.car` → назва моделі). */
+export const modelOf = (car: CarRecord) => FAMILY_MODEL[car.family] ?? car.family;
+
 /** Заводські набори деталей машин із суперників подій `nfs5.trn`: номер машини → номери деталей. */
 export function stockParts(events: TrnEvent[]): Map<number, number[]> {
   const m = new Map<number, number[]>();
@@ -50,8 +53,8 @@ export function stockParts(events: TrnEvent[]): Map<number, number[]> {
 }
 
 /**
- * Деталі машини: заводський набір з `stock` (stockParts), інакше — модель сімейства, не новіші за рік машини, від
- * кожної назви найновіша (*гіпотеза*).
+ * Деталі машини: заводський набір з `stock` (stockParts), інакше — набір суперника тієї ж моделі, найближчий за
+ * роком, інакше — модель сімейства, не новіші за рік машини, від кожної назви найновіша (усе — *гіпотези*).
  */
 export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number, number[]>): PartRecord[] {
   const ids = stock?.get(car.id);
@@ -60,7 +63,22 @@ export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number
     const own = ids.map((i) => byId.get(i)).filter((p): p is PartRecord => !!p);
     if (own.length) return own;
   }
-  const model = FAMILY_MODEL[car.family] ?? car.family;
+  const model = modelOf(car);
+  // Немає свого набору — набір суперника тієї ж моделі (за моделлю серійного двигуна), найближчий за роком
+  // (*гіпотеза*): найновіша деталь кожної назви — це вже покращення (двигун «Engine» підміняє криву моменту).
+  if (stock) {
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    let best: PartRecord[] | null = null;
+    let bestD = Infinity;
+    for (const ids of stock.values()) {
+      const set = ids.map((i) => byId.get(i)).filter((p): p is PartRecord => !!p);
+      const eng = set.find((p) => p.type === 1 && p.name === 'Engine (Standard)');
+      if (!eng || eng.model !== model) continue;
+      const d = Math.abs(eng.year - car.year);
+      if (d < bestD) [best, bestD] = [set, d];
+    }
+    if (best) return best;
+  }
   let own = parts.filter((p) => p.model === model);
   // Немає деталей своєї моделі (GT2, GT3, 928, 959) — деталі будь-якої моделі свого року.
   if (!own.length) own = parts;

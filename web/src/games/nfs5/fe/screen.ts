@@ -11,7 +11,7 @@
  *   `disabledcolor`) з білим текстом ліворуч, тінь `dropshadow`, «ніжки» `stemleftheight`/`stemrightheight` — тонкі
  *   темні лінії вниз від країв смуги (звірено зі знімками оригіналу; колір тексту під пальцем — *гіпотеза*);
  * - `HEADER` — назва екрана вгорі ліворуч, білим (знімки оригіналу);
- * - `ComboBoxSlider`/`ColorBox` — смуга, як у кнопки: підпис білим ліворуч, значення темно-червоним праворуч; торкання — список варіантів (`selectionboxmaxheight`), краї —
+ * - `ComboBoxSlider`/`ColorBox` — смуга, як у кнопки: підпис білим ліворуч, значення праворуч світлим (в оригіналі темно-червоне — на телефоні не прочитати); торкання — список варіантів (`selectionboxmaxheight`), краї —
  *   ±1;
  * - `GOURAUDBOX` — кути `cUL/cUR/cBL/cBR` (ARGB), `GLINTYLINE`, `Rectangle`, `OutlineRectangle`, `GlintyRectangle`;
  * - `BOTTOMBARBUTTON` — значок з кадрів (`startframe…endframe`, під пальцем — `hoverstartframe…`), `posx/posy`,
@@ -459,7 +459,7 @@ export class ScreenPainter {
     const vx = (sw ? right - 30 : right) - big.measure(shown);
     const ty = y + Math.round((h - big.height) / 2);
     if (maxW > 4) {
-      big.draw(g, shown, vx, ty, hot ? '#402000' : '#5a0000');
+      big.draw(g, shown, vx, ty, hot ? '#402000' : '#ffd8d8');
     }
     // Стрілки ±1 по краях.
     const arrow = hot ? '#402000' : '#ffffff';

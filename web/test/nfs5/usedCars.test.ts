@@ -1,0 +1,52 @@
+/**
+ * Ринок вживаних машин (fe/usedCars.ts, career.ts buyUsed): оновлення після заїзду, межа 25, купівля зі зносом.
+ */
+import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseCarDb } from '@nfs5/formats/carDb';
+import { MARKET_MAX, makeUsed, updateMarket, usedValue } from '@nfs5/fe/usedCars';
+import { buyUsed, type CareerState } from '@nfs5/fe/career';
+import { NFS5_DIR } from '../gameDirs';
+
+const has = existsSync(join(NFS5_DIR, 'FEData'));
+const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
+
+/** Детермінований генератор (LCG) для відтворюваних перевірок. */
+function lcg(seed: number) {
+  let x = seed >>> 0;
+  return () => ((x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+}
+
+describe.skipIf(!has)('NFS5 вживані машини', () => {
+  const cars = has ? parseCarDb(read('FEData/Data/nfs5.car')) : [];
+
+  it('ринок — лише машини гравця, старші за рік кар\'єри на 2+ роки; не більше 25', () => {
+    const rand = lcg(7);
+    let m = updateMarket([], cars, 1956, rand);
+    expect(m.length).toBeGreaterThan(0);
+    for (let k = 0; k < 20; k++) m = updateMarket(m, cars, 1975, rand);
+    expect(m.length).toBeLessThanOrEqual(MARKET_MAX);
+    for (const u of m) {
+      const c = cars.find((x) => x.id === u.carId)!;
+      expect(c.group).toBeLessThan(2);
+      expect(c.year).toBeLessThan(1975 - 1);
+      expect(u.asking).toBe(usedValue(c, u.wear));
+    }
+  });
+
+  it('у 1950 ринок порожній (машин, старших на 2 роки, ще немає)', () => {
+    expect(updateMarket([], cars, 1950, lcg(1))).toEqual([]);
+  });
+
+  it('купівля: гроші, гараж і знос', () => {
+    const c = cars.find((x) => x.id === 76)!;
+    const u = { ...makeUsed(c, lcg(3)), wear: { ENGINE: 30 } };
+    const s = { cash: u.asking + 5, garage: [], current: -1, market: [u] } as unknown as CareerState;
+    expect(buyUsed(s, 0)).toBe(true);
+    expect(s.cash).toBe(5);
+    expect(s.market).toEqual([]);
+    expect(s.garage[0]).toMatchObject({ carId: 76, paid: u.asking, wear: { ENGINE: 30 } });
+    expect(buyUsed(s, 0)).toBe(false);
+  });
+});

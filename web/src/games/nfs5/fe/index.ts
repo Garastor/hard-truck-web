@@ -31,10 +31,13 @@ import { clearRecords, formatTime, loadRecords } from './records';
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILY, CHRON_WIDTH, chronIcon, chronItems, composeChron, type ChronItem } from './chronicle';
 import {
-  buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
-  saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
+  ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
 } from './career';
-import { carParts, driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
+import { driveParts, installedParts, install, partLabel, shopParts, slotOf } from './upgrades';
+import { inflatedPrice } from './repair';
+import type { PartRecord } from '../formats/prt';
+import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
 import { parseFac, type FacMission } from '../formats/fac';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
@@ -72,6 +75,15 @@ interface Saved {
   soundVolume: number;
   /** Камера на старті: 0 ззаду, 1 ззаду далеко, 2 з капота, 3 з кабіни (порядок CAMERAS у drive.ts). */
   camera: number;
+  // Сторінка «екран» опцій (поля `display.lay` оригіналу: Display.SpeedUnits, Map, ScreenLayout, Damage; читає їзда).
+  /** Одиниці швидкості на табло. */
+  speedUnits: 'kmh' | 'mph';
+  /** Мінікарта траси на табло. */
+  hudMap: boolean;
+  /** Розташування табло: за екраном, шкали внизу (телефон) чи як в оригіналі (`HudOptions.layout`). */
+  hudLayout: 'auto' | 'phone' | 'original';
+  /** Схема пошкоджень машини на табло. */
+  hudDamage: boolean;
   /** Друга машина на екрані порівняння (id з nfs5.car; 0 — наступна після вибраної). */
   compareCar: number;
   /** Суперників у нокауті (1…7). */
@@ -81,7 +93,8 @@ interface Saved {
 const DEFAULT: Saved = {
   car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
   transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
-  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, musicVolume: 0.6, soundVolume: 1, camera: 0, compareCar: 0, koOpponents: 3,
+  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, musicVolume: 0.6, soundVolume: 1, camera: 0,
+  speedUnits: 'kmh', hudMap: true, hudLayout: 'auto', hudDamage: true, compareCar: 0, koOpponents: 3,
 };
 
 /** Варіанти чутливості керма й розміру кнопок (опції). */
@@ -107,11 +120,55 @@ const OPTION_FIELDS: Record<string, { accessor: string; label: keyof typeof OWN;
   'Own.Music': { accessor: 'Opt.Music', label: 'optMusic', help: 'optMusicHelp' },
   'Own.Sound': { accessor: 'Opt.Sound', label: 'optSound', help: 'optSoundHelp' },
 };
+/**
+ * Сторінка «екран» опцій — на тому ж `settings.lay`: чотири поля з `display.lay` оригіналу (назви — festrings
+ * 11924, 11928, 11903, 11900), п'яте поле макета сховано.
+ */
+const DISPLAY_FIELDS: Record<string, { accessor: string; label: keyof typeof OWN; help: keyof typeof OWN }> = {
+  'Car.Transmission': { accessor: 'Opt.Units', label: 'optUnits', help: 'optUnitsHelp' },
+  'Car.ABS': { accessor: 'Opt.Map', label: 'optMap', help: 'optMapHelp' },
+  'Car.Traction': { accessor: 'Opt.HudLayout', label: 'optHudLayout', help: 'optHudLayoutHelp' },
+  'Car.Roof': { accessor: 'Opt.HudDamage', label: 'optHudDamage', help: 'optHudDamageHelp' },
+};
+const HUD_LAYOUTS = ['auto', 'phone', 'original'] as const;
+/** Кнопка переходу між сторінками опцій (поряд із «назад» макета, 280,407). */
+const OPT_PAGE: LayItem = {
+  index: 905, id: 'NFS5.GOTOBUTTON', name: 'ID_OWN_OPTPAGE',
+  props: new Map([['pos', '366,407'], ['width', '110'], ['height', '18'], ['stringID', '0'], ['destination', 'display'],
+    ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00'], ['dropshadow', '1']]),
+};
+
 /** Гучність: 0…100 % кроком 10. */
 const VOLUME = Array.from({ length: 11 }, (_, i) => i / 10);
 
-function optionsLayout(settings: Layout): Layout {
+function displayLayout(settings: Layout): Layout {
   const items: LayItem[] = [];
+  for (const it of settings.items) {
+    if (it.id === 'NFS5.CarLogo') continue;
+    const acc = it.props.get('accessor') ?? '';
+    if (it.id === 'NFS5.ComboBoxSlider' && !DISPLAY_FIELDS[acc]) continue;
+    const f = DISPLAY_FIELDS[acc];
+    if (!f) {
+      items.push(it);
+      continue;
+    }
+    const props = new Map(it.props);
+    props.set('accessor', f.accessor);
+    props.set('stringID', '0');
+    props.set('helptext', '0');
+    // Чотири поля рівно по панелі (200…365) кроком 35.
+    props.set('pos', `${(it.props.get('pos') ?? '239,0').split(',')[0]},${208 + 35 * Object.keys(DISPLAY_FIELDS).indexOf(acc)}`);
+    items.push({ ...it, name: `ID_OWN_${f.label}`, props });
+  }
+  const page = { ...OPT_PAGE, props: new Map(OPT_PAGE.props) };
+  page.props.set('destination', 'options');
+  items.unshift(page);
+  items.push({ index: 901, id: 'NFS5.HEADER', name: 'ID_OWN_OPTIONSHEADER', props: new Map() });
+  return { screen: settings.screen, items };
+}
+
+function optionsLayout(settings: Layout): Layout {
+  const items: LayItem[] = [OPT_PAGE];
   for (const it of settings.items) {
     if (it.id === 'NFS5.CarLogo') continue;
     const f = OPTION_FIELDS[it.props.get('accessor') ?? ''];
@@ -227,6 +284,34 @@ export async function runFrontEnd(
   const strings = new FeStrings(assets.loc);
   const listFont = await assets.font(FONT_BUTTON);
   const smallFont = await assets.font(FONT_SMALL);
+  /**
+   * Вкладки епох над овалом на екранах кар'єри (знімки оригіналу: «CLASSIC ERA / 1950»): `careertabs.fsh` — три
+   * бурштинові (255,187,0, α 0,2) трапеції-підсвітки, світиться ера кар'єри; підписи — festrings 521…523, рік — під
+   * поточною. Положення — стик у стик над центром (за непрозорими краями картинок), *заміряно* на знімку.
+   */
+  const careerTabs = await assets.shapes('careertabs.fsh').catch(() => null);
+  const TAB_X = [159, 263, 351];
+  const TAB_TEXT_X = [213, 320, 427];
+  const drawEraTabs = (g: CanvasRenderingContext2D) => {
+    if (!cs || !careerTabs) return;
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, 640, 44);
+    g.clip();
+    const tab = careerTabs.get(Math.min(2, cs.era));
+    if (tab) g.drawImage(tab.canvas, TAB_X[Math.min(2, cs.era)], 0);
+    g.restore();
+    ERAS.forEach((id, k) => {
+      const t = strings.get(id);
+      const on = k === cs!.era;
+      smallFont.draw(g, t, Math.round(TAB_TEXT_X[k] - smallFont.measure(t) / 2), 5, on ? '#e8e8e8' : 'rgba(200,200,200,0.45)');
+      if (on) {
+        const y = String(careerYear(cs!, events, assets.cars));
+        listFont.draw(g, y, Math.round(TAB_TEXT_X[k] - listFont.measure(y) / 2) + 1, 17, 'rgba(0,0,0,0.7)');
+        listFont.draw(g, y, Math.round(TAB_TEXT_X[k] - listFont.measure(y) / 2), 16, '#e8c060');
+      }
+    });
+  };
   const view = new FeView(ctx.overlay, () => listFont);
   const car3d = new Car3d(ctx.renderer, source);
   const car3dB = new Car3d(ctx.renderer, source);
@@ -293,10 +378,31 @@ export async function runFrontEnd(
   // Знос і ремонт (fe/repair.ts): прапорці QUICKFIX.<група> екрана ремонту, деталі й рік для цін.
   const quickfix = new Set<Group | 'OVERALL'>();
   const stock = stockParts(events);
+  // Деталі для фізики їзди (`DriveOptions.parts`, `opponentParts`; «Їзда», physics/parts.ts): увесь встановлений набір.
+  // Поле з'являється в DriveOptions гілки «Їзди» — тут об'єкт без типу поля, щоб збиралося й до злиття.
+  const partsOption = (c: CarRecord, ids?: number[]): { parts?: number[] } => {
+    const l = driveParts(c, ids, assets.parts, stock);
+    return l.length ? { parts: l } : {};
+  };
+  // Набір k-го суперника — лише коли його машина та сама, що в записі події (підмінена випадковою — без деталей).
+  const opponentPartsOption = (e: TrnEvent, cars: number[]): { opponentParts?: number[][] } => {
+    const l = cars.map((id, k) => (e.rivals[k]?.car === id ? e.rivals[k].parts.slice(0, 20) : []));
+    return l.some((x) => x.length) ? { opponentParts: l } : {};
+  };
   const ownedParts = () => {
     const c = ownedRec();
-    return c ? carParts(c, assets.parts, stock) : [];
+    return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
   };
+  // Покращення (parts.lay, fe/upgrades.ts): вибрана деталь крамниці, кошик і вибраний рядок кошика.
+  let partSel = -1;
+  let cart: PartRecord[] = [];
+  let cartSel = -1;
+  const partShop = () => {
+    const c = ownedRec();
+    return c ? shopParts(c, assets.parts, repairYear()) : [];
+  };
+  const partPrice = (p: PartRecord) => inflatedPrice(p, repairYear());
+  const cartTotal = () => cart.reduce((t, p) => t + partPrice(p), 0);
   const repairYear = () => (cs ? careerYear(cs, events, assets.cars) : 1950);
   /** `OwnedCars.Car(<ГРУПА>DAMAGE[COST])`: стан 0…100 чи ціна ремонту. */
   const damageWatch = (acc: string): { cond: number; cost: number } | null => {
@@ -314,6 +420,14 @@ export async function runFrontEnd(
   const viewRace = (e: TrnEvent) =>
     raceView >= 0 && raceView < e.races.length ? raceView : cs?.active?.event === e.index ? cs.active.race : 0;
   let dealerIdx = 0;
+  // Вживані машини (usedcars.lay, fe/usedCars.ts): вибрана машина ринку.
+  let usedIdx = 0;
+  const usedList = () => cs?.market ?? [];
+  const usedCar = () => usedList()[Math.min(usedIdx, usedList().length - 1)];
+  const usedRec = () => {
+    const u = usedCar();
+    return u ? carById(u.carId) : undefined;
+  };
   let dealerColor = 0;
   const dealerList = () => (cs ? dealerCars(cs, events, cars) : []);
   const dealerCar = () => {
@@ -470,6 +584,11 @@ export async function runFrontEnd(
         return cs?.garage.length
           ? { labels: cs.garage.map((o) => carById(o.carId)?.name ?? '?'), index: Math.max(0, cs.current) }
           : { labels: [OWN.careerEmptyGarage], index: 0 };
+      case 'UsedCar.Car': {
+        const l = usedList();
+        if (!l.length) return null;
+        return { labels: l.map((u) => carById(u.carId)?.name ?? String(u.carId)), index: Math.min(usedIdx, l.length - 1) };
+      }
       case 'DealerCar.Car': {
         const l = dealerList();
         return { labels: l.map((c) => `${c.name} — ${money(c.price)}`), index: Math.min(dealerIdx, l.length - 1) };
@@ -490,6 +609,14 @@ export async function runFrontEnd(
         return { labels: OWN.optSizeValues, index: nearest(BUTTON_SCALE, s.buttonScale) };
       case 'Opt.Camera':
         return { labels: OWN.optCameraValues, index: s.camera };
+      case 'Opt.Units':
+        return { labels: OWN.optUnitsValues, index: s.speedUnits === 'mph' ? 1 : 0 };
+      case 'Opt.Map':
+        return { labels: OWN.optOnOff, index: s.hudMap ? 1 : 0 };
+      case 'Opt.HudLayout':
+        return { labels: OWN.optHudLayoutValues, index: Math.max(0, HUD_LAYOUTS.indexOf(s.hudLayout)) };
+      case 'Opt.HudDamage':
+        return { labels: OWN.optOnOff, index: s.hudDamage ? 1 : 0 };
       case 'Opt.Music':
         return { labels: VOLUME.map((v) => `${Math.round(v * 100)}%`), index: nearest(VOLUME, s.musicVolume) };
       case 'Opt.Sound':
@@ -604,6 +731,9 @@ export async function runFrontEnd(
       case 'OwnedCars.Car':
         if (cs?.garage[i]) cs.current = i;
         break;
+      case 'UsedCar.Car':
+        usedIdx = i;
+        break;
       case 'DealerCar.Car':
         dealerIdx = i;
         dealerColor = 0;
@@ -630,6 +760,18 @@ export async function runFrontEnd(
       case 'Opt.Camera':
         s.camera = i;
         break;
+      case 'Opt.Units':
+        s.speedUnits = i === 1 ? 'mph' : 'kmh';
+        break;
+      case 'Opt.Map':
+        s.hudMap = i === 1;
+        break;
+      case 'Opt.HudLayout':
+        s.hudLayout = HUD_LAYOUTS[i] ?? 'auto';
+        break;
+      case 'Opt.HudDamage':
+        s.hudDamage = i === 1;
+        break;
       case 'Opt.Music':
         s.musicVolume = VOLUME[i] ?? 0.6;
         setMusicVolume(s.musicVolume);
@@ -645,7 +787,8 @@ export async function runFrontEnd(
   const watch = (acc: string): string => {
     const fd = /^Factory\.Data\((\w+)\)$/.exec(acc);
     if (fd) return factoryWatch(fd[1]);
-    if (acc === 'Account.Cash') return cs && careerScreen() ? `${money(cs.cash)}    ${careerYear(cs, events, cars)} р.` : '';
+    if (acc === 'Parts.ShoppingList(TOTAL)') return money(cartTotal());
+    if (acc === 'Account.Cash') return cs && careerScreen() ? money(cs.cash) : ''; // рік — у вкладці ери (як в оригіналі)
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
     if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
@@ -653,6 +796,7 @@ export async function runFrontEnd(
     if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
     const dw = damageWatch(acc);
     if (dw) return acc.endsWith('COST)') ? money(dw.cost) : String(Math.round(dw.cond));
+    if (acc === 'UsedCar.Car(CLASSLISTING)') return usedRec() ? String(usedRec()!.year) : '';
     if (acc === 'DealerCar.Car') return dealerCar()?.name ?? '';
     if (acc === 'DealerCar.Car(CLASSLISTING)') return dealerCar() ? String(dealerCar()!.year) : '';
     if (acc === 'Tournament.Data(DEALERCARPRICE)') return dealerCar() ? money(dealerCar()!.price) : '';
@@ -747,11 +891,11 @@ export async function runFrontEnd(
   type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
-    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair';
-  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair'];
+    | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used';
+  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -767,8 +911,10 @@ export async function runFrontEnd(
   const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
   const soon = () => say(OWN.soon, 1400);
 
-  const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER']);
-  const SOON_DEST = new Set(['loadreplay', 'protocol', 'usedcars', 'advancedrepair', 'carsetup', 'parts',
+  // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
+  const SOON_CALLBACKS = new Set(['SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK',
+    'SHOWCASE.USEDCAR']);
+  const SOON_DEST = new Set(['loadreplay', 'protocol', 'testdrivesquare', 'advancedrepair', 'carsetup', 'partsdesc.lay',
     'paintshop', 'showcase', 'testdriveoval']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -911,6 +1057,8 @@ export async function runFrontEnd(
       ...(oppCars.length ? { opponentCars: oppCars } : {}),
       ...(oppCars.length ? { opponentDrivers: e.rivals.slice(0, e.opponents).map((r) => r.driver) } : {}),
       ...(o.wear && overallDamage(o.wear) > 0 ? { wear: driveWear(o.wear) } : {}),
+      ...partsOption(c, o.parts),
+      ...(oppCars.length ? opponentPartsOption(e, oppCars) : {}),
     });
   };
 
@@ -1062,7 +1210,7 @@ export async function runFrontEnd(
       }
       return;
     }
-    if (cb === 'OPTIONS') return void (current !== 'options' && show('options'));
+    if (cb === 'OPTIONS') return void (current !== 'options' && current !== 'display' && show('options'));
     if (cb === 'PLAYGAME')
       return careerScreen() ? playCareer() : FACTORY_SCREENS.includes(current) ? playMission() : KO_SCREENS.includes(current) ? playKnockout() : play();
     if (cb === 'SETTYPECAREERMODE') return needPlayer(openCareer);
@@ -1163,6 +1311,44 @@ export async function runFrontEnd(
       quickfix.clear();
       return void show('repair');
     }
+    if (dest === 'parts') {
+      if (!ownedCar()) return void say(OWN.careerEmptyGarage);
+      partSel = -1;
+      cart = [];
+      cartSel = -1;
+      return void show('parts');
+    }
+    if (cb === 'BUYPARTCALLBACK') {
+      const p = partShop()[partSel];
+      if (!p) return void say(OWN.partsPick);
+      if (ownedParts().some((q) => q.id === p.id)) return void say(OWN.partsInstalled);
+      // У кошику одна деталь на слот: нова заміняє попередню того ж слоту.
+      cart = [...cart.filter((q) => slotOf(q) !== slotOf(p)), p];
+      cartSel = cart.length - 1;
+      return;
+    }
+    if (cb === 'REMOVEITEMCALLBACK') {
+      if (cartSel >= 0) cart.splice(cartSel, 1);
+      cartSel = Math.min(cartSel, cart.length - 1);
+      return;
+    }
+    if (cb === 'CLEARLISTCALLBACK') {
+      cart = [];
+      cartSel = -1;
+      return;
+    }
+    if (cb === 'PURCHASECALLBACK' && cs) {
+      const o = ownedCar();
+      if (!o || !cart.length) return;
+      const total = cartTotal();
+      if (cs.cash < total) return void say(OWN.careerNoCash, 2400);
+      cs.cash -= total;
+      o.parts = install(ownedParts(), cart);
+      cart = [];
+      cartSel = -1;
+      saveCareer(cs);
+      return void say(`${OWN.partsBought}: ${money(total)}`);
+    }
     if (cb === 'QUICKFIX' && cs) {
       const o = ownedCar();
       if (!o || !quickfix.size) return;
@@ -1181,6 +1367,19 @@ export async function runFrontEnd(
       const n = dealerList().length;
       if (n) select('DealerCar.Car', (dealerIdx + (cb === 'DEALERCARINC' ? 1 : n - 1)) % n);
       return;
+    }
+    if (dest === 'usedcars') {
+      if (!cs) return;
+      usedIdx = 0;
+      return void show('used');
+    }
+    if (cb === 'BUYCAR' && cs && current === 'used') {
+      const rec = usedRec();
+      if (!rec) return void say(OWN.usedEmpty);
+      if (!buyUsed(cs, Math.min(usedIdx, usedList().length - 1))) return void say(OWN.careerNoCash);
+      usedIdx = Math.max(0, Math.min(usedIdx, usedList().length - 1));
+      saveCareer(cs);
+      return void say(`${OWN.careerBought}: ${rec.name}`);
     }
     if (cb === 'BUYCAR' && cs) {
       const c = dealerCar();
@@ -1221,8 +1420,10 @@ export async function runFrontEnd(
     }
     const target: Record<string, ScreenName> = {
       singleplayer: 'single', quickrace: 'quick', location: 'location', locationQK: 'location', settings: 'settings',
-      locationsetup: 'location',
+      locationsetup: 'location', display: 'display', options: 'options',
     };
+    // Сторінки опцій — одна одну заміняють (без кроку в історії: «назад» веде туди, звідки відкрили опції).
+    if ((dest === 'display' && current === 'options') || (dest === 'options' && current === 'display')) return void show(target[dest], false);
     const next = target[dest];
     if (next) void show(next);
   };
@@ -1238,7 +1439,7 @@ export async function runFrontEnd(
         // canplaygame=2 — екрани кар'єри (старт наступного заїзду події).
         return layout.screen.props.get('canplaygame') === '1' || (layout.screen.props.get('canplaygame') === '2' && careerScreen());
       case 'ID_OPTIONSBUTTON':
-        return current !== 'options';
+        return current !== 'options' && current !== 'display';
       case 'ID_EXITBUTTON':
         return current === 'main' && !!ctx.exit;
       case 'ID_CASHBKGD':
@@ -1255,7 +1456,9 @@ export async function runFrontEnd(
     if (name !== 'chrmovie') stopBoxMovie();
     current = name;
     const base = await assets.layout(LAYOUT[name]);
-    const layout = name === 'options' ? optionsLayout(base) : base;
+    const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : base;
+    const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
+    const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
     const prep = await prepare(assets, layout, ['bottombar']);
     if (current !== name) return;
     const bottom = prep.layouts[prep.layouts.length - 1];
@@ -1318,13 +1521,14 @@ export async function runFrontEnd(
           const row = [10702, 10701, 10700, 10706, 10705].indexOf(layNum(it, 'stringID', 0));
           if (row >= 0) return OWN.compareRows[row];
         }
-        const f = name === 'options' ? Object.values(OPTION_FIELDS).find((o) => `ID_OWN_${o.label}` === it.name) : null;
+        if (it.name === 'ID_OWN_OPTPAGE') return name === 'display' ? OWN.optPageControls : OWN.optPageDisplay;
+        const f = optField(it);
         return f ? (OWN[f.label] as string) : null;
       },
       helpText: (it) => {
         if (it === FREE) return OWN.freeRideHelp;
         if (it === MISSION_PICK) return OWN.factNoDrive;
-        const f = name === 'options' ? Object.values(OPTION_FIELDS).find((o) => `ID_OWN_${o.label}` === it.name) : null;
+        const f = optField(it);
         return f ? (OWN[f.help] as string) : null;
       },
       // «гараж...» (ID_MERGEDLISTCARSETUP) — у кар'єрі на місці кольору; у швидких перегонах — колір.
@@ -1334,6 +1538,8 @@ export async function runFrontEnd(
           : (it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON') &&
             // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
             it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
+            // Вживані: панелі «деталі»/«пошкодження» оригіналу перемикаються цими кнопками — у порту одна панель стану.
+            it.name !== 'ID_SHOWPARTSBUTTON' && it.name !== 'ID_SHOWDAMAGEBUTTON' &&
             // Заїзди події: «вийти з події» — лише коли подія триває.
             (it.name !== 'ID_FORFEITBUTTON' || cs?.active?.event === selEvent()?.index) &&
             // Нокаут: «нова серія» — лише коли серія триває.
@@ -1403,13 +1609,16 @@ export async function runFrontEnd(
         // у налаштуваннях смуга симетрична відносно x 320, тож там логотип по центру (гіпотеза).
         // У порівнянні два логотипи: accessor=GenericCar2.Car — друга машина від x, othersource=CarCompare1 —
         // перша, align=2 — правим краєм до x.
+        if (careerScreen()) drawEraTabs(g);
         for (const it of layout.items) {
           if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
           const [lw, lh] = layPair(it, 'size') ?? [100, 30];
           const fc = name === 'fprize' ? prizeCar() : name === 'factory' ? carById(mission()?.car ?? -1) : undefined;
           if (FACTORY_SCREENS.includes(name) && !fc) continue;
-          const which = fc ?? (it.props.get('accessor') === 'GenericCar2.Car' ? car2() : car());
+          const la = it.props.get('accessor');
+          const which = fc ?? (la === 'GenericCar2.Car' ? car2() : la === 'UsedCar.Car' ? usedRec() : car());
+          if (!which) continue;
           const align = name === 'settings' ? 'center' : layNum(it, 'align', 0) === 2 ? 'right' : 'left';
           drawLogo(g, which, lx, ly, lw, Math.min(lh, 30), align);
         }
@@ -1423,6 +1632,7 @@ export async function runFrontEnd(
         if (name === 'flicense' || name === 'fbadge') drawRank(g);
         if (KO_SCREENS.includes(name)) drawKnockout(g, name === 'qknockout');
         if (name === 'credits') drawCredits(g);
+        if (name === 'used') drawUsed(g);
         if (name === 'players' && !loadPlayers().list.length) {
           const t = OWN.playerNone;
           smallFont.draw(g, t, Math.round(359 - smallFont.measure(t) / 2), 226, '#202020');
@@ -1432,10 +1642,10 @@ export async function runFrontEnd(
           const t = e && trackById(e.races[viewRace(e)].track);
           if (t) drawTrackArt(g, t);
         }
-        if (name === 'options') {
+        if (name === 'options' || name === 'display') {
           // Смуга над полями (у налаштуваннях там логотип машини).
           const f = listFont;
-          const t = OWN.optTitle;
+          const t = name === 'display' ? OWN.optDisplayTitle : OWN.optTitle;
           f.draw(g, t, Math.round(320 - f.measure(t) / 2), 168, '#d8d8d8');
         }
         if (toast && performance.now() < toast.until) {
@@ -1543,6 +1753,94 @@ export async function runFrontEnd(
   };
 
   /** Віджети, яких ScreenPainter не знає: портрети, ліцензія, карта завдання, список гравців, поле імені. */
+  /**
+   * Списки екрана покращень: крамниця (`Parts.AllParts`) і кошик (`Parts.ShoppingList`). Рядок — назва деталі,
+   * якість (%), ціна праворуч; темним по світлій панелі, як список гравців; встановлені — сірим. Вікно рядків іде за вибраним (дотик до крайнього — прокрутка).
+   */
+  const listTop = new Map<string, number>();
+  const drawPartList = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], shop: boolean) => {
+    const rows = shop ? partShop() : cart;
+    const sel = shop ? partSel : cartSel;
+    const bw = layNum(it, 'width', 438);
+    const row = 13;
+    const vis = Math.max(1, Math.floor(layNum(it, 'selectionboxmaxheight', 100) / row));
+    const key = shop ? 'shop' : 'cart';
+    let top = listTop.get(key) ?? 0;
+    if (sel >= 0 && (sel < top + 1 || sel > top + vis - 2)) top = sel - Math.floor(vis / 2);
+    top = Math.max(0, Math.min(top, rows.length - vis));
+    listTop.set(key, top);
+    const own = new Set(ownedParts().map((p) => p.id));
+    rows.slice(top, top + vis).forEach((p, k) => {
+      const i = top + k;
+      const ry = y + 1 + k * row;
+      const on = i === sel;
+      if (on) {
+        g.fillStyle = 'rgba(255,187,0,0.45)';
+        g.fillRect(x, ry - 1, bw, row);
+      }
+      const installed = own.has(p.id);
+      const inCart = shop && cart.some((q) => q.id === p.id);
+      const color = installed ? '#7a7a7a' : on ? '#a00000' : '#101010';
+      const tag = installed ? `  (${OWN.partsInstalled})` : inCart ? `  (${OWN.partsInCart})` : '';
+      smallFont.draw(g, `${partLabel(p)}${tag}`, x + 6, ry + 1, color);
+      const q = `${p.quality}%`;
+      smallFont.draw(g, q, Math.round(x + bw * 0.72 - smallFont.measure(q)), ry + 1, color);
+      const pr = money(partPrice(p));
+      smallFont.draw(g, pr, Math.round(x + bw - 8 - smallFont.measure(pr)), ry + 1, color);
+      hits.push({
+        x, y: ry - 1, w: bw, h: row, item: it, help: '',
+        run: () => {
+          if (shop) partSel = i;
+          else cartSel = i;
+        },
+      });
+    });
+  };
+
+  /**
+   * Стан вибраної вживаної машини на місці панелі `usedcardamage` (39,182, 282×181): групи — стан % і ціна ремонту,
+   * загалом, пробіг, перемоги, ціна продавця. Підписи — festrings 16402…16424 (українською).
+   */
+  const drawUsed = (g: CanvasRenderingContext2D) => {
+    const u = usedCar();
+    const c = usedRec();
+    const f = smallFont;
+    if (!u || !c) {
+      const t = OWN.usedEmpty;
+      listFont.draw(g, t, Math.round(320 - listFont.measure(t) / 2), 250, '#e8e8e8');
+      return;
+    }
+    const x0 = 120;
+    let y = 184;
+    g.fillStyle = 'rgba(0,0,0,0.75)';
+    g.fillRect(x0 - 12, y - 5, 424, 196);
+    listFont.draw(g, c.name, x0, y, '#ffffff');
+    y += 18;
+    const year = repairYear();
+    const own = installedParts(c, undefined, assets.parts, stock);
+    const row = (label: string, a: string, b: string, color = '#e0e0e0') => {
+      f.draw(g, label, x0, y, color);
+      f.draw(g, a, Math.round(x0 + 210 - f.measure(a)), y, color);
+      f.draw(g, b, Math.round(x0 + 300 - f.measure(b)), y, color);
+      y += 11;
+    };
+    row(strings.get(16414), '%', strings.get(16412), '#ffbb00');
+    for (const gName of GROUPS) {
+      if (gName === 'COSMETIC') continue;
+      row(USED_GROUP[gName], String(100 - Math.round(groupDamage(u.wear, gName))), money(repairCost(u.wear, gName, own, year)));
+    }
+    row(strings.get(16402), String(100 - Math.round(overallDamage(u.wear))), money(totalCost(u.wear, ['OVERALL'], own, year)), '#ffffff');
+    y += 3;
+    row(strings.get(16404), u.mileage.toLocaleString('uk-UA'), '');
+    row(OWN.usedWins, String(u.wins), '');
+    row(OWN.usedAsking, '', money(u.asking), '#ffbb00');
+  };
+  const USED_GROUP: Record<Group, string> = {
+    ENGINE: strings.get(16423), BRAKES: strings.get(16420), TRANSMISSION: strings.get(16422), SUSPENSION: strings.get(16421),
+    SHOCKS: strings.get(16424), BODYWORK: strings.get(16418), SWAYBARS: strings.get(16417), TIRES: strings.get(16419),
+    COSMETIC: strings.get(16416),
+  };
+
   const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[]) => {
     const [w, h] = layPair(it, 'size') ?? [0, 0];
     const prof = profile();
@@ -1583,7 +1881,12 @@ export async function runFrontEnd(
       case 'NFS5.MINIPLAYERPICTURE':
         break; // портрет уже у міні-ліцензії
       case 'NFS5.ListBox': {
-        if (it.props.get('accessor') !== 'UserList.UserList') break;
+        const acc = it.props.get('accessor') ?? '';
+        if (acc === 'Parts.AllParts' || acc === 'Parts.ShoppingList') {
+          drawPartList(g, it, x, y, hits, acc === 'Parts.AllParts');
+          break;
+        }
+        if (acc !== 'UserList.UserList') break;
         const pl = loadPlayers();
         const bw = layNum(it, 'width', 152);
         const row = 14;
