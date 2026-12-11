@@ -1,0 +1,67 @@
+/**
+ * Правила кар'єри «Еволюція» (fe/career.ts) на справжніх подіях `nfs5.trn` і машинах `nfs5.car`: порядок відкриття
+ * подій, салон, внесок, призи, підсумок і перехід ери. Без гри — пропускаються.
+ */
+import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseTrn } from '@nfs5/formats/trn';
+import { parseCarDb } from '@nfs5/formats/carDb';
+import {
+  applyResult, buyCar, cannotEnter, careerYear, dealerCars, enter, eraEvents, isOpen, newCareer, START_CASH,
+} from '@nfs5/fe/career';
+import { NFS5_DIR } from '../gameDirs';
+
+const has = existsSync(join(NFS5_DIR, 'FEData/Data/nfs5.trn'));
+const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
+
+describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
+  const events = parseTrn(read('FEData/Data/nfs5.trn'));
+  const cars = parseCarDb(read('FEData/Data/nfs5.car'));
+  const name = (f: string) => f;
+
+  it('нова кар\'єра: 1950 рік, салон з машинами 1950 р., відкрита лише перша подія', () => {
+    const s = newCareer();
+    expect(careerYear(s, events, cars)).toBe(1950);
+    const dealer = dealerCars(s, events, cars);
+    expect(dealer.length).toBeGreaterThan(0);
+    expect(dealer.every((c) => c.year === 1950)).toBe(true);
+    const main = eraEvents(events, 0);
+    expect(main.length).toBe(5);
+    expect(main.map((e) => isOpen(s, events, e))).toEqual([true, false, false, false, false]);
+    expect(cannotEnter(s, events, main[0])).toBe('nocar');
+  });
+
+  it('купівля, заїзди, підсумок: призи, «пройдено», наступна подія й рік', () => {
+    const s = newCareer();
+    const c = dealerCars(s, events, cars).find((x) => x.name.includes('356'))!;
+    expect(buyCar(s, c, 0)).toBe(true);
+    expect(s.cash).toBe(START_CASH - c.price);
+    const e = eraEvents(events, 0)[0];
+    expect(cannotEnter(s, events, e)).toBeNull();
+    for (let k = 0; k < e.races.length; k++) {
+      enter(s, e);
+      applyResult(s, events, { ts: 1, track: 't', reverse: false, finished: true, place: 1 }, cars, name);
+    }
+    expect(s.active).toBeNull();
+    expect(s.completed[e.index]).toBe(1);
+    const prizes = e.races.reduce((a, r) => a + r.prizes[0], 0) + e.prizes[0];
+    expect(s.cash).toBe(START_CASH - c.price - e.entryFee + prizes);
+    expect(isOpen(s, events, eraEvents(events, 0)[1])).toBe(true);
+    expect(careerYear(s, events, cars)).toBe(1956);
+  });
+
+  it('незавершений заїзд не рахується; уся ера — відкриває наступну', () => {
+    const s = newCareer();
+    s.cash = 1e7;
+    for (const e of eraEvents(events, 0)) {
+      s.garage.push({ carId: e.cars[0], color: 0, paid: 0 });
+      s.current = s.garage.length - 1;
+      enter(s, e);
+      applyResult(s, events, { ts: 1, track: 't', reverse: false, finished: false, place: 8 }, cars, name);
+      expect(s.active?.race).toBe(0);
+      while (s.active) applyResult(s, events, { ts: 2, track: 't', reverse: false, finished: true, place: 1 }, cars, name);
+    }
+    expect(s.era).toBe(1);
+  });
+});

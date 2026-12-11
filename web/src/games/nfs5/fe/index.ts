@@ -5,7 +5,8 @@
  *
  * Перехід екранів: головне меню (`GameSetup`) → одиночна гра (`singleplayer`) → швидкі перегони (`QuickRace`) →
  * траса (`locationQK`), налаштування машини (`settings`). «Вільна їзда» — власна кнопка на екрані одиночної гри
- * (швидкі перегони без суперників). Кар'єра, Factory Driver, мережа, хроніка — «скоро».
+ * (швидкі перегони без суперників). Кар'єра «Еволюція» (fe/career.ts): `tournament` — події ер, `garage`, салон
+ * `dealership`, заїзди події `prerace`. Factory Driver, мережа, хроніка — «скоро».
  * Останній вибір — localStorage `nfs5.fe.v1`. Налагодження: `&screen=quick|single|location|settings`.
  */
 import type { GameContext } from '@shared/gameContext';
@@ -24,6 +25,11 @@ import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Ch
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
+import { parseTrn, type TrnEvent } from '../formats/trn';
+import {
+  buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState,
+} from './career';
 
 const KEY = 'nfs5.fe.v1';
 
@@ -168,6 +174,51 @@ export async function runFrontEnd(
   const car = () => cars[carIndex()];
   const trackIndex = () => Math.max(0, tracks.findIndex((t) => t.file === s.track));
   const trackName = (t: TrackRecord) => strings.get(t.nameId);
+  const trackByFile = (f: string) => assets.tracks.find((t) => t.file === f.toLowerCase());
+  const trackById = (id: number) => assets.tracks.find((t) => t.id === id);
+  const trackLabel = (f: string) => {
+    const t = trackByFile(f);
+    return t ? trackName(t) : f;
+  };
+
+  // Кар'єра «Еволюція»: події nfs5.trn і стан nfs5.career.v1 (fe/career.ts).
+  const events: TrnEvent[] = parseTrn(await assets.read('Data', 'nfs5.trn'));
+  let cs: CareerState | null = loadCareer();
+  // Повернення з заїзду кар'єри — зарахувати результат і одразу відкрити «Еволюцію».
+  const backFromRace = !!cs && settlePending(cs, events, assets.cars, trackLabel);
+  if (cs) saveCareer(cs);
+  /** Тип списку подій: 0 — турніри ер, 1 — клубні події. */
+  let evType = cs && CLUBS.includes(events[cs.selected]?.era as 524) ? 1 : 0;
+  const eventList = () => (cs ? visibleEvents(cs, events).filter((e) => (CLUBS.includes(e.era as 524) ? 1 : 0) === evType) : []);
+  const selEvent = (): TrnEvent | null => {
+    const list = eventList();
+    return list.find((e) => e.index === cs?.selected) ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
+  };
+  const carById = (id: number) => assets.cars.find((c) => c.id === id);
+  const ownedCar = () => (cs && cs.current >= 0 ? cs.garage[cs.current] : undefined);
+  const ownedRec = () => {
+    const o = ownedCar();
+    return o ? carById(o.carId) : undefined;
+  };
+  /** Заїзд, який показує екран «заїзди події» (-1 — поточний заїзд активної події чи перший). */
+  let raceView = -1;
+  const viewRace = (e: TrnEvent) =>
+    raceView >= 0 && raceView < e.races.length ? raceView : cs?.active?.event === e.index ? cs.active.race : 0;
+  let dealerIdx = 0;
+  let dealerColor = 0;
+  const dealerList = () => (cs ? dealerCars(cs, events, cars) : []);
+  const dealerCar = () => {
+    const l = dealerList();
+    return l[Math.min(dealerIdx, l.length - 1)];
+  };
+  /** Складність події за силою суперників заїздів (*гіпотеза*: 0.5…1.0 → 0…3). */
+  const eventSkill = (e: TrnEvent) => e.races.reduce((a, r) => a + r.skill, 0) / e.races.length;
+  const skillLevel = (k: number) => (k < 0.65 ? 0 : k < 0.8 ? 1 : k < 0.95 ? 2 : 3);
+  const raceLabel = (e: TrnEvent, k: number) => {
+    const r = e.races[k];
+    const t = trackById(r.track);
+    return `${k + 1}. ${t ? trackName(t) : r.track}${r.reverse ? `, ${OWN.backward}` : ''}${r.laps ? `, ${r.laps} кола` : ''}`;
+  };
   const carLabel = (c: CarRecord) => c.name;
   /** Друга машина порівняння. */
   const car2 = () => cars.find((c) => c.id === s.compareCar) ?? cars[(carIndex() + 1) % cars.length];
@@ -219,6 +270,17 @@ export async function runFrontEnd(
     if (s.color >= currentPaints.length) s.color = 0;
   };
   await refreshPaints();
+  let dealerPaints: Paint[] = [];
+  const refreshDealerPaints = async () => {
+    const c = dealerCar();
+    dealerPaints = c ? await carPaints(c.crp) : [];
+    if (dealerColor >= dealerPaints.length) dealerColor = 0;
+  };
+  const ownedPaints = new Map<string, Paint[]>();
+  const selEventFresh = () => {
+    if (cs) cs.selected = -1;
+    return selEvent();
+  };
 
   // Фон овалу (замість відео `demoloop`): картинка ери вибраної машини, варіант 1 чи 2.
   const variant = 1 + Math.floor(Math.random() * 2);
@@ -258,6 +320,30 @@ export async function runFrontEnd(
         return { labels: cars.map(carLabel), index: carIndex() };
       case 'GenericCar2.Car':
         return { labels: cars.map(carLabel), index: Math.max(0, cars.indexOf(car2())) };
+      case 'Tournament.EventType':
+        return { labels: [strings.get(470), OWN.careerClub], index: evType };
+      case 'Tournament.Tournament': {
+        const l = eventList();
+        const e = selEvent();
+        return {
+          labels: l.map((x) => `${strings.get(x.nameId)}${cs && !isOpen(cs, events, x) ? ` (${OWN.careerLockedShort})` : cs && cs.completed[x.index] ? ' +' : ''}`),
+          index: Math.max(0, e ? l.indexOf(e) : 0),
+        };
+      }
+      case 'OwnedCars.Car':
+        return cs?.garage.length
+          ? { labels: cs.garage.map((o) => carById(o.carId)?.name ?? '?'), index: Math.max(0, cs.current) }
+          : { labels: [OWN.careerEmptyGarage], index: 0 };
+      case 'DealerCar.Car': {
+        const l = dealerList();
+        return { labels: l.map((c) => `${c.name} — ${money(c.price)}`), index: Math.min(dealerIdx, l.length - 1) };
+      }
+      case 'DealerCar.Colour':
+        return { labels: dealerPaints.map((_, i) => `${strings.get(15008)} ${i + 1}`), index: dealerColor, swatches: dealerPaints.map((p) => p.main) };
+      case 'Tournament.RemainingTracks': {
+        const e = selEvent();
+        return e ? { labels: e.races.map((_, k) => raceLabel(e, k)), index: viewRace(e) } : null;
+      }
       case 'Opt.Pedals':
         return { labels: OWN.optPedalsValues, index: s.pedalsLeft ? 1 : 0 };
       case 'Opt.Steer':
@@ -352,6 +438,27 @@ export async function runFrontEnd(
       case 'GenericCar2.Car':
         s.compareCar = cars[i]?.id ?? s.compareCar;
         break;
+      case 'Tournament.EventType':
+        evType = i;
+        if (cs) cs.selected = selEventFresh()?.index ?? cs.selected;
+        break;
+      case 'Tournament.Tournament':
+        if (cs) cs.selected = eventList()[i]?.index ?? cs.selected;
+        break;
+      case 'OwnedCars.Car':
+        if (cs?.garage[i]) cs.current = i;
+        break;
+      case 'DealerCar.Car':
+        dealerIdx = i;
+        dealerColor = 0;
+        void refreshDealerPaints();
+        break;
+      case 'DealerCar.Colour':
+        dealerColor = i;
+        break;
+      case 'Tournament.RemainingTracks':
+        raceView = i;
+        break;
       case 'Opt.Pedals':
         s.pedalsLeft = i === 1;
         break;
@@ -369,9 +476,19 @@ export async function runFrontEnd(
         break;
     }
     save(s);
+    if (cs) saveCareer(cs);
   };
 
   const watch = (acc: string): string => {
+    if (acc === 'Account.Cash') return cs && careerScreen() ? `${money(cs.cash)}    ${careerYear(cs, events, cars)} р.` : '';
+    const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
+    if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
+    if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
+    if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
+    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
+    if (acc === 'DealerCar.Car') return dealerCar()?.name ?? '';
+    if (acc === 'DealerCar.Car(CLASSLISTING)') return dealerCar() ? String(dealerCar()!.year) : '';
+    if (acc === 'Tournament.Data(DEALERCARPRICE)') return dealerCar() ? money(dealerCar()!.price) : '';
     if (/^(LoopedTrack|Track1)\.Track$/.test(acc)) return trackName(tracks[trackIndex()]);
     if (/\(DIFFICULTY\)$/.test(acc)) return OWN.difficulty[s.difficulty] ?? '';
     if (/\(RECORDTIME\)$/.test(acc)) {
@@ -387,19 +504,64 @@ export async function runFrontEnd(
     return '';
   };
 
+  /** Поля події для AccessorWatch `Tournament.Tournament(…)` (tournament.lay, prerace.lay). */
+  function tournamentWatch(field: string): string {
+    const e = selEvent();
+    if (!e || !cs) return '';
+    const active = cs.active?.event === e.index ? cs.active : null;
+    switch (field) {
+      case '':
+        return `${strings.get(e.nameId)} — ${strings.get(e.era)}`;
+      case 'SHORT':
+        return strings.get(e.shortId);
+      case 'DESCRIPTION':
+        return strings.get(e.descId);
+      case 'CARRESTRICTION':
+        return strings.get(e.restrictionId);
+      case 'ENTRYFEE':
+        return money(e.entryFee);
+      case 'PRIZEMONEY':
+        return isBonus(e) ? carById(e.cars[0])?.name ?? '' : money(e.prizes[0]);
+      case 'DIFFICULTY':
+        return OWN.careerSkill[skillLevel(eventSkill(e))];
+      case 'TIMESCOMPLETED':
+        return active
+          ? `${OWN.careerInProgress}: ${OWN.careerRaceOf} ${active.race + 1}/${e.races.length}, ${OWN.careerPoints} ${active.points[0]}`
+          : cs.completed[e.index] ? `${cs.completed[e.index]} ${OWN.careerTimes}` : OWN.careerNever;
+      case 'LOCATION': {
+        const k = viewRace(e);
+        return e.races[k] ? raceLabel(e, k).replace(/^\d+\. /, '') : '';
+      }
+      case 'RECORDTIME': {
+        const r = e.races[viewRace(e)];
+        const t = r && trackById(r.track);
+        const best = t ? loadRecords(t.file, r.reverse)[0] : undefined;
+        return best ? formatTime(best.time) : OWN.none;
+      }
+      default:
+        return '';
+    }
+  }
+
   // Екрани.
-  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records';
+  type ScreenName = 'main' | 'single' | 'quick' | 'location' | 'settings' | 'options' | 'compare' | 'records'
+    | 'career' | 'garage' | 'dealer' | 'prerace';
+  const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace'];
+  const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
     main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', compare: 'carcompare', records: 'trackrecords',
+    career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
   };
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
   let toast: { text: string; until: number } | null = null;
-  const soon = () => (toast = { text: OWN.soon, until: performance.now() + 1400 });
+  const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
+  const soon = () => say(OWN.soon, 1400);
 
-  const SOON_CALLBACKS = new Set(['SETTYPECAREERMODE', 'SETTYPEFACTORYDRIVER', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
+  const SOON_CALLBACKS = new Set(['SETTYPEFACTORYDRIVER', 'GOTOQUICKFIX', 'SHOWCASE.OWNEDCAR', 'SHOWCASE.DEALERCAR', 'SETTYPEMULTIPLAYER', 'LOADGAMEBUTTON',
     'SETTYPEKNOCKOUT', 'SETTYPEQUICKKNOCKOUT']);
-  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'garage', 'protocol',
+  const SOON_DEST = new Set(['chronicle', 'credits', 'loadreplay', 'protocol', 'usedcars', 'repair', 'carsetup', 'parts',
+    'paintshop', 'showcase', 'testdriveoval',
     'selectname', 'knockout', 'quickknockout']);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
@@ -416,6 +578,53 @@ export async function runFrontEnd(
     car3d.destroy();
     car3dB.destroy();
     start(opts);
+  };
+
+  /** Заїзд кар'єри: внесок (перший заїзд), наступний заїзд активної події, машина з гаража. */
+  const playCareer = () => {
+    const e = selEvent();
+    if (!cs || !e) return;
+    const why = cannotEnter(cs, events, e);
+    if (why) return void say({ locked: OWN.careerLocked, nocar: OWN.careerNoCar, car: OWN.careerWrongCar, cash: OWN.careerNoCash }[why]);
+    if (cs.active && cs.active.event !== e.index) {
+      // Інша подія вже триває — спершу її треба завершити чи покинути (екран «заїзди...»).
+      return void say(`${OWN.careerInProgress}: ${strings.get(events[cs.active.event].nameId)}`);
+    }
+    const race = enter(cs, e);
+    const o = cs.garage[cs.active!.car];
+    const c = carById(o.carId)!;
+    const t = trackById(race.track);
+    if (!t) return;
+    cs.pending = { event: e.index, race: cs.active!.race, ts: Date.now() };
+    saveCareer(cs);
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    start({
+      track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
+      opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
+      difficulty: Math.min(2, skillLevel(race.skill)), damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
+    });
+  };
+
+  /** «Тренування» на екрані заїздів: показаний заїзд без суперників і без зарахування (машина з гаража). */
+  const practice = () => {
+    const e = selEvent();
+    const o = ownedCar();
+    const c = ownedRec();
+    const r = e?.races[viewRace(e)];
+    const t = r && trackById(r.track);
+    if (!o || !c) return void say(OWN.careerNoCar);
+    if (!t) return;
+    save(s);
+    view.destroy();
+    car3d.destroy();
+    car3dB.destroy();
+    start({
+      track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: r.reverse, opponents: 0,
+      carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction, difficulty: s.difficulty, damage: s.damage,
+    });
   };
 
   const back = () => {
@@ -451,7 +660,46 @@ export async function runFrontEnd(
       return;
     }
     if (cb === 'OPTIONS') return void (current !== 'options' && show('options'));
-    if (cb === 'PLAYGAME') return play();
+    if (cb === 'PLAYGAME') return careerScreen() ? playCareer() : play();
+    if (cb === 'SETTYPECAREERMODE') {
+      if (!cs) {
+        cs = newCareer();
+        saveCareer(cs);
+      }
+      return void show(cs.garage.length ? 'career' : 'dealer');
+    }
+    if (dest === 'garage') return void show('garage');
+    if (dest === 'dealership') return void show('dealer');
+    if (dest === 'prerace') return void show('prerace');
+    if (cb === 'DEALERCARINC' || cb === 'DEALERCARDEC') {
+      const n = dealerList().length;
+      if (n) select('DealerCar.Car', (dealerIdx + (cb === 'DEALERCARINC' ? 1 : n - 1)) % n);
+      return;
+    }
+    if (cb === 'BUYCAR' && cs) {
+      const c = dealerCar();
+      if (!c) return;
+      if (!buyCar(cs, c, dealerColor)) return void say(OWN.careerNoCash);
+      saveCareer(cs);
+      say(`${OWN.careerBought}: ${c.name}`);
+      return;
+    }
+    if (cb === 'SELLCAR' && cs) {
+      if (!sellCar(cs, cs.current)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
+      saveCareer(cs);
+      return void say(OWN.careerSold);
+    }
+    if (cb === 'TOURNREMAININC' || cb === 'TOURNREMAINDEC') {
+      const e = selEvent();
+      if (e) raceView = (viewRace(e) + (cb === 'TOURNREMAININC' ? 1 : e.races.length - 1)) % e.races.length;
+      return;
+    }
+    if (cb === 'TESTDRIVE') return practice();
+    if (cb === 'FORFEITTOURNY' && cs) {
+      forfeit(cs);
+      saveCareer(cs);
+      return back();
+    }
     if (cb === 'CARCOMPARE.MERGEDCAR' || dest === 'carcompare') return void show('compare');
     if (dest === 'trackrecords') return void show('records');
     if (cb === 'RESETRECORDS') return clearRecords(s.track, s.reverse);
@@ -478,14 +726,15 @@ export async function runFrontEnd(
       case 'ID_BACKBUTTON':
         return current !== 'main';
       case 'ID_PLAYGAMEBUTTON':
-        return layout.screen.props.get('canplaygame') === '1';
+        // canplaygame=2 — екрани кар'єри (старт наступного заїзду події).
+        return layout.screen.props.get('canplaygame') === '1' || (layout.screen.props.get('canplaygame') === '2' && careerScreen());
       case 'ID_OPTIONSBUTTON':
         return current !== 'options';
       case 'ID_EXITBUTTON':
         return current === 'main' && !!ctx.exit;
       case 'ID_CASHBKGD':
       case 'ID_ACCOUNTTHINGY':
-        return false;
+        return careerScreen() && !!cs;
       default:
         return true;
     }
@@ -501,7 +750,9 @@ export async function runFrontEnd(
     const bottom = prep.layouts[prep.layouts.length - 1];
     if (name === 'single') layout.items.push(FREE);
     if (name === 'compare') void loadSpecs();
+    if (name === 'dealer') await refreshDealerPaints();
     if (name === 'location') getShapes(`${tracks[trackIndex()].art}.fsh`, 'TrackArt');
+    if (name === 'prerace') raceView = -1;
     const bind: Bindings = {
       choice,
       select,
@@ -525,7 +776,14 @@ export async function runFrontEnd(
         return f ? (OWN[f.help] as string) : null;
       },
       // «гараж...» (ID_MERGEDLISTCARSETUP) — у кар'єрі на місці кольору; у швидких перегонах — колір.
-      visible: (it) => (bottom.items.includes(it) ? bottomVisible(layout, it) : it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON'),
+      visible: (it) =>
+        bottom.items.includes(it)
+          ? bottomVisible(layout, it)
+          : (it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON') &&
+            // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
+            it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
+            // Заїзди події: «вийти з події» — лише коли подія триває.
+            (it.name !== 'ID_FORFEITBUTTON' || cs?.active?.event === selEvent()?.index),
       underlay: (g, it, x, y, w, h) => {
         if (it.id === 'NFS5.3DCAR') {
           // Машину малює рендерер під прозорим меню. У порівнянні внутрішній овал FullOval непрозорий (в оригіналі
@@ -568,6 +826,12 @@ export async function runFrontEnd(
         }
         if (name === 'location') drawTrackArt(g);
         if (name === 'records') drawRecords(g, layout);
+        if (name === 'career') drawRaces(g);
+        if (name === 'prerace') {
+          const e = selEvent();
+          const t = e && trackById(e.races[viewRace(e)].track);
+          if (t) drawTrackArt(g, t);
+        }
         if (name === 'options') {
           // Смуга над полями (у налаштуваннях там логотип машини).
           const f = listFont;
@@ -575,13 +839,18 @@ export async function runFrontEnd(
           f.draw(g, t, Math.round(320 - f.measure(t) / 2), 168, '#d8d8d8');
         }
         if (toast && performance.now() < toast.until) {
+          // Повідомлення; « · » — новий рядок (підсумки заїздів кар'єри).
           const f = listFont;
-          const tw = f.measure(toast.text);
-          g.fillStyle = 'rgba(0,0,0,0.75)';
-          g.fillRect(320 - tw / 2 - 10, 224, tw + 20, f.height + 8);
+          const lines = toast.text.split(' · ');
+          const tw = Math.max(...lines.map((l) => f.measure(l)));
+          const lh = f.height + 3;
+          const th = lines.length * lh + 5;
+          const ty = Math.round(240 - th / 2);
+          g.fillStyle = 'rgba(0,0,0,0.8)';
+          g.fillRect(320 - tw / 2 - 10, ty, tw + 20, th);
           g.strokeStyle = '#ffbb00';
-          g.strokeRect(320 - tw / 2 - 9.5, 224.5, tw + 19, f.height + 7);
-          f.draw(g, toast.text, Math.round(320 - tw / 2), 228, '#ffbb00');
+          g.strokeRect(320 - tw / 2 - 9.5, ty + 0.5, tw + 19, th - 1);
+          lines.forEach((l, k) => f.draw(g, l, Math.round(320 - f.measure(l) / 2), ty + 4 + k * lh, '#ffbb00'));
         }
       },
     };
@@ -594,6 +863,20 @@ export async function runFrontEnd(
       .map((item, k) => ({ item, view3d: k === 0 ? car3d : car3dB, second: item.props.get('accessor') === 'GenericCar2.Car' }));
     const second2Paint = { crp: '', paint: null as Paint | null };
     const showSlot = (sl: (typeof slots)[number]) => {
+      const acc = sl.item.props.get('accessor');
+      if (acc === 'OwnedCars.Car') {
+        const o = ownedCar();
+        const c = ownedRec();
+        if (!o || !c) return sl.view3d.hide();
+        const p = ownedPaints.get(c.crp.toLowerCase());
+        if (!p) void carPaints(c.crp).then((x) => ownedPaints.set(c.crp.toLowerCase(), x));
+        return void sl.view3d.show(c.crp, c.style, p?.[o.color]?.section ?? null);
+      }
+      if (acc === 'DealerCar.Car') {
+        const c = dealerCar();
+        if (!c) return sl.view3d.hide();
+        return void sl.view3d.show(c.crp, c.style, dealerPaints[dealerColor]?.section ?? null);
+      }
       if (!sl.second) return void sl.view3d.show(car().crp, car().style, currentPaints[s.color]?.section ?? null);
       const c = car2();
       if (second2Paint.crp !== c.crp) {
@@ -661,6 +944,24 @@ export async function runFrontEnd(
     });
   };
 
+  /**
+   * Заїзди вибраної події на місці 2D-карти траси (`TrackSmall2dSpline` 140,280 342×152 у tournament.lay; карту
+   * не малюємо — відступ): номер, траса, напрямок, кола; зіграні — з місцем гравця.
+   */
+  const drawRaces = (g: CanvasRenderingContext2D) => {
+    const e = selEvent();
+    if (!e || !cs) return;
+    const f = smallFont;
+    const active = cs.active?.event === e.index ? cs.active : null;
+    const step = Math.min(14, Math.floor(150 / e.races.length));
+    e.races.forEach((_, k) => {
+      const played = active && k < active.race ? `  — ${active.places[k]}-е місце` : '';
+      const t = raceLabel(e, k) + played;
+      const color = active && k === active.race ? '#ffbb00' : played ? '#909090' : '#d8d8d8';
+      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 284 + k * step, color);
+    });
+  };
+
   /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
   const drawLogo = (
     g: CanvasRenderingContext2D, c: CarRecord, x: number, y: number, w: number, h: number,
@@ -681,8 +982,7 @@ export async function runFrontEnd(
   };
 
   /** Карта траси (`TrackArt/<…>Sp.fsh`, шматок 0) у центрі екрана вибору траси (у оригіналі — 3D-кімната `ID_TRACK`). */
-  const drawTrackArt = (g: CanvasRenderingContext2D) => {
-    const t = tracks[trackIndex()];
+  const drawTrackArt = (g: CanvasRenderingContext2D, t: TrackRecord = tracks[trackIndex()]) => {
     const sh = getShapes(`${t.art}.fsh`, 'TrackArt');
     const map = sh?.get(0);
     if (!map) return;
@@ -696,6 +996,12 @@ export async function runFrontEnd(
   };
 
   await show('main', false);
+  if (backFromRace && cs) {
+    await show('career');
+    if (cs.news.length) say(cs.news.join(' · '), 6000);
+    cs.news = [];
+    saveCareer(cs);
+  }
   // Налагодження: `?mode=fe&screen=quick` — одразу на екран (назад веде в головне меню).
   const first = new URLSearchParams(location.search).get('screen') as ScreenName | null;
   if (first && first in LAYOUT && first !== 'main') await show(first);

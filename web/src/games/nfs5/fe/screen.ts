@@ -244,6 +244,31 @@ export class ScreenPainter {
         f.draw(g, t, tx, y, it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff');
         break;
       }
+      case 'NFS5.WORDWRAPACCESSORWATCH': {
+        // Текст з переносом слів у полі `size` (опис події в tournament.lay); align 1 — рядки по центру поля.
+        const f = this.font(it.props.get('fontPathName'), FONT_SMALL);
+        const t = this.bind.watch?.(it.props.get('accessor') ?? '') ?? '';
+        const [w, h] = layPair(it, 'size') ?? [300, 60];
+        const lines: string[] = [];
+        for (const word of t.split(/\s+/).filter(Boolean)) {
+          const last = lines[lines.length - 1];
+          if (last !== undefined && f.measure(`${last} ${word}`) <= w) lines[lines.length - 1] = `${last} ${word}`;
+          else lines.push(word);
+        }
+        const step = f.height + 1;
+        const color = it.props.has('foreColor') ? argbCss(layNum(it, 'foreColor') >>> 0) : '#ffffff';
+        lines.slice(0, Math.max(1, Math.floor(h / step))).forEach((ln, k) => {
+          const tx = layNum(it, 'align', 0) === 1 ? x + (w - f.measure(ln)) / 2 : x;
+          f.draw(g, ln, Math.round(tx), y + k * step, color);
+        });
+        break;
+      }
+      case 'NFS5.ACCOUNTTHING': {
+        // Рахунок гравця в нижній панелі (кар'єра): значення — `watch('Account.Cash')`, праворуч від підпису.
+        const t = this.bind.watch?.('Account.Cash') ?? '';
+        if (t) this.font(FONT_SMALL).draw(g, t, x, y + 5, '#ffbb00');
+        break;
+      }
       case 'NFS5.GouraudIndicatorBar': {
         // Смужка-показник (carcompare): градієнт c0 → c50 → c100 уздовж смуги, заповнена частка — значення
         // `othersource`; goingleft=1 — росте від правого краю.
