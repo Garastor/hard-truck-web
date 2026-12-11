@@ -1,0 +1,69 @@
+/** Музика й мовлення NFS5: EA ASF (`Music/zzzymus.viv`) і банки мовлення (`Speech/zzzxeng.viv`). */
+import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseViv } from '@nfs5/formats/viv';
+import { asfInfo, decodeAsf } from '@nfs5/formats/asf';
+import { parseBnk } from '@nfs5/formats/bnk';
+import { NFS5_DIR } from '../gameDirs';
+
+const MUSIC = join(NFS5_DIR, 'GameData/Music/zzzymus.viv');
+const SPEECH = join(NFS5_DIR, 'GameData/Speech/zzzxeng.viv');
+
+describe.skipIf(!existsSync(MUSIC))('NFS5: музика й мовлення', () => {
+  it('ASF: усі 28 треків — стерео 32 кГц, EA-XA R1, довжина як у заголовку, без перевантажень', () => {
+    const raw = new Uint8Array(readFileSync(MUSIC));
+    const viv = parseViv(raw);
+    const kinds = viv.entries.map((e) => e.name.split(/\d/)[0]);
+    expect(kinds.filter((k) => k === 'game').length).toBe(14);
+    expect(kinds.filter((k) => k === 'menu').length).toBe(5);
+    expect(kinds.filter((k) => k === 'win').length).toBe(4);
+    expect(kinds.filter((k) => k === 'lose').length).toBe(4);
+    expect(kinds.filter((k) => k === 'vic').length).toBe(1);
+    let total = 0;
+    for (const e of viv.entries) {
+      const d = viv.get(e.name)!;
+      const info = asfInfo(d);
+      expect(info).toMatchObject({ rate: 32000, channels: 2, version: 1, compression: -1 });
+      const { data } = decodeAsf(d);
+      // Правильно декодований звук гладкий: середній крок між сусідніми відліками — ~0.1…0.5 від RMS (vic01 — 0.5) у кожному
+      // каналі (шум чи збитий декодер — ~1.1); канали однакові за рівнем. Кореляція каналів не годиться: у
+      // частини електронних треків широке стерео (game07 — ≈0).
+      for (const ch of data) {
+        let peak = 0;
+        let sum = 0;
+        let diff = 0;
+        for (let i = 1; i < ch.length; i++) {
+          peak = Math.max(peak, Math.abs(ch[i]));
+          sum += ch[i] * ch[i];
+          diff += Math.abs(ch[i] - ch[i - 1]);
+        }
+        const rms = Math.sqrt(sum / ch.length);
+        expect(peak).toBeLessThanOrEqual(1);
+        expect(rms).toBeGreaterThan(0.1);
+        expect(diff / ch.length / rms).toBeLessThan(0.6);
+      }
+      total += info.samples;
+    }
+    // 28 треків ≈ 56 хв при 32 кГц.
+    expect(Math.round(total / 32000 / 60)).toBe(56);
+  });
+
+  it('Мовлення: 157 банків BNKl (моно 11025 Гц) і таблиця фраз oneshots.txt', () => {
+    const viv = parseViv(new Uint8Array(readFileSync(SPEECH)));
+    const banks = viv.entries.filter((e) => e.name.endsWith('.bnk'));
+    expect(banks.length).toBe(157);
+    for (const e of banks) {
+      const b = parseBnk(viv.get(e.name)!);
+      const s = b.sounds.filter((x) => x !== null);
+      expect(s.length).toBeGreaterThan(0);
+      for (const x of s) {
+        expect(x!.rate).toBe(11025);
+        expect(b.decode(x!).length).toBe(x!.samples);
+      }
+    }
+    const txt = new TextDecoder().decode(viv.get('oneshots.txt')!);
+    expect(txt).toContain('#Phrase_kCountdown');
+    expect((txt.match(/^#Phrase_/gm) ?? []).length).toBeGreaterThan(10);
+  });
+});

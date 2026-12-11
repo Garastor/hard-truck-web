@@ -167,6 +167,8 @@ export const NFS5_MENU_FILES: string[] = [
     'gt2', 'gt3', 'f901', 'f996', 'fboxster'].map((c) => `CarModel/${c}.clr`),
   ...NFS5_CAR_LOCALE.map((f) => `FEData/Locale/${f}.loc`),
   ...NFS5_CHRON.map((f) => `FEData/Chron/${f}.fsh`),
+  // Музика меню й перегонів (fe/music.ts; 117 МБ — 28 потоків EA ASF).
+  'Music/zzzymus.viv',
 ];
 
 /** Усі потрібні файли (списки сесій можуть перетинатися — напр., `.clr` у вигляду й меню, тож без повторів). */
