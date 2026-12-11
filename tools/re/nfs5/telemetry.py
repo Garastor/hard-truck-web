@@ -21,7 +21,15 @@ import procmem  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-EXE = b"porsche.exe"
+# Оригінал (Porsche.exe, 2012) і nfs5.exe сучасного патча 3.5 (config.exe, nfs5.ini) — та сама розкладка памʼяті:
+# усі адреси нижче трапляються в обох образах однакову кількість разів.
+EXES = (b"porsche.exe", b"nfs5.exe")
+
+
+def running_exe():
+    return next((e for e in EXES if procmem.find_pid(e)), None)
+
+
 CARS = 0x5E8E2C
 PLAYER = 0x65741C
 TICK = 0x606AC4
@@ -57,7 +65,7 @@ COLUMNS = ["t", "tick", "throttle", "brake"] + [f[0] for f in FIELDS] + [
 
 class Proc(procmem.Proc):
     def __init__(self):
-        super().__init__(EXE, "Porsche.exe")
+        super().__init__(running_exe() or EXES[0], "Porsche.exe / nfs5.exe")
 
     def u32(self, addr):
         b = self.read(addr, 4)
@@ -146,12 +154,12 @@ def cmd_auto(folder=None, hz=32):
     p = None
     while True:
         if p is None:
-            if not procmem.find_pid(EXE):
+            if not running_exe():
                 time.sleep(1)
                 continue
             p = Proc()
             print(f"гра знайдена, PID {p.pid}; чекаю заїзд")
-        if not procmem.find_pid(EXE):
+        if not running_exe():
             print("гра закрита")
             return
         car = p.player_car()
