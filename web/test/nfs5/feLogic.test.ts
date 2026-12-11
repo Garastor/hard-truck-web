@@ -38,6 +38,6 @@ describe('NFS5: набір файлів', () => {
     expect(NFS5_FILES.required).not.toContain('Music/zzzymus.viv');
     expect(NFS5_FILES.extras).toEqual(NFS5_EXTRAS);
     expect(NFS5_FILES.canonical('Need For Speed/GameData/Music/ZZZYMUS.VIV')).toBe('Music/zzzymus.viv');
-    expect(NFS5_FILES.canonical('GameData/Speech/zzzxeng.viv')).toBeNull();
+    expect(NFS5_FILES.canonical('GameData/Speech/vssver.scc')).toBeNull();
   });
 });
