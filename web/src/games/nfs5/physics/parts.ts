@@ -153,8 +153,9 @@ export interface DriveTuning {
   tireF?: number;
   tireR?: number;
   /**
-   * Додатки до передавальних чисел, крок 0,05: [0] — головна пара (Gear0, ±0,5), [1…6] — передачі 1…6 (±0,5, ±0,45,
-   * −0,4…0,405, ±0,35, ±0,3, ±0,25), [7] — задня (Gear7, ±0,5; ГІПОТЕЗА — що це задня).
+   * Додатки до передавальних чисел (GearN), крок 0,05: [0] — задня (Gear0, ±0,5), [1…6] — передачі 1…6 (±0,5, ±0,45,
+   * −0,4…0,405, ±0,35, ±0,3, ±0,25), [7] — головна пара (Gear7, ±0,5). Призначення — за підписами `carsetup.lay`
+   * (Gear0 навпроти «REVERSE», Gear7 — «FINAL»).
    */
   gears?: number[];
 }
@@ -197,9 +198,9 @@ export function applyTuning<T extends SimData>(sim: T, t: DriveTuning): T {
     const x = g[i];
     return typeof x === 'number' && Number.isFinite(x) ? Math.max(GEAR_RANGE[i][0], Math.min(GEAR_RANGE[i][1], x)) : 0;
   };
-  s.finalDrive += add(0);
+  s.finalDrive += add(7);
   for (let i = 1; i <= 6; i++) if (s.gears.length > i + 1) s.gears[i + 1] += add(i);
-  if (s.gears.length) s.gears[0] += add(7);
+  if (s.gears.length) s.gears[0] += add(0);
   // Баланс гальм: частка перед += (x/100 − 0,5)/2.
   s.brakeFront += (v('brakeBias') - 50) * 0.5;
   // Сходження.

@@ -81,7 +81,7 @@ describe.skipIf(!has)('NFS5: налаштування гаража', () => {
     expect(s.weightFront).toBeCloseTo(sim.weightFront, 5);
     expect(s.grip).toBeCloseTo(sim.grip * (sim.stiffness + 9) * 0.1, 5);
     expect(s.lowering).toBe(sim.lowering);
-    const t = applyTuning(sim, { downforceF: 100, downforceR: 100, brakeBias: 70, tireF: 45, tireR: 25, rideHeight: -20, gears: [0.5, 0.1] });
+    const t = applyTuning(sim, { downforceF: 100, downforceR: 100, brakeBias: 70, tireF: 45, tireR: 25, rideHeight: -20, gears: [0, 0.1, 0, 0, 0, 0, 0, 0.5] });
     expect(t.downforceFront).toBeCloseTo(sim.downforceFront * 1.5, 5);
     expect(t.topSpeedMph).toBeCloseTo(sim.topSpeedMph / 1.2, 3);
     expect(t.brakeFront).toBeCloseTo(sim.brakeFront + 10, 5);
