@@ -218,11 +218,10 @@ export async function runFrontEnd(
     }),
   );
   /**
-   * Поля кар'єри, які «Їзда» додає до DriveOptions (погоджено координацією): `wear` — знос машини гравця на старт
-   * (група → 0…100, ключі малими: engine, brakes…), `opponentDrivers` — водії суперників (`id` записів `nfs5.per`).
-   * Поки «Їзда» їх не читає — ігноруються.
+   * Поле кар'єри, яке «Їзда» додає до DriveOptions (погоджено координацією): `opponentSkill` — сила суперників заїзду
+   * події (`TrnRace.skill`, 0,5…1,0). Поки «Їзда» його не читає — ігнорується.
    */
-  type CareerExtras = { wear?: Partial<Record<Lowercase<Group>, number>>; opponentDrivers?: number[] };
+  type CareerExtras = { opponentSkill?: number };
   const start = (opts: Omit<DriveOptions, 'onExit'> & CareerExtras) => {
     stopMusic();
     stopOvalMovie();
@@ -911,7 +910,9 @@ export async function runFrontEnd(
     start({
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse,
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
-      difficulty: Math.min(2, skillLevel(race.skill)), damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
+      // Складність — події, не гравця: в оригіналі кар'єра не має вибору складності (лише Tournament(DIFFICULTY) події).
+      difficulty: Math.min(2, skillLevel(race.skill)), opponentSkill: race.skill,
+      damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
       ...(oppCars.length ? { opponentCars: oppCars } : {}),
       ...(oppCars.length ? { opponentDrivers: e.rivals.slice(0, e.opponents).map((r) => r.driver) } : {}),
       ...(o.wear && overallDamage(o.wear) > 0 ? { wear: driveWear(o.wear) } : {}),
