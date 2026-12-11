@@ -27,6 +27,7 @@ import { buildAtmosphere, type TrackAtmosphere } from '../render/sky';
 import { parseCarDb } from '../formats/carDb';
 import { parseCarGauges } from '../formats/carGauges';
 import { createHud } from './hud';
+import { gameUrl } from '../driveUrl';
 
 const STYLE = `
 .nfs5-hud { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px;
@@ -80,9 +81,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   back.textContent = '← Вихід';
   // Вихід — у меню гри (`/nfs5/` без параметрів), як з їзди.
   back.addEventListener('click', () => {
-    const url = new URL(location.href);
-    url.search = '?nointro';
-    location.href = url.toString();
+    location.href = gameUrl('?nointro');
   });
   const pick = document.createElement('select');
   const tracks = document.createElement('optgroup');

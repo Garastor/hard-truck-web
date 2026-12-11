@@ -8,7 +8,7 @@ import { cachedSource } from '@shared/gameStore';
 import type { GameContext } from '@shared/gameContext';
 import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
-import { parseIdList, parseWear, wearParam } from './driveUrl';
+import { gameUrl, parseIdList, parseWear, wearParam } from './driveUrl';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill'] as const;
@@ -19,10 +19,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
   const mode = params.get('mode') ?? (params.has('track') || params.has('car') ? 'view' : 'fe');
   if (mode === 'view') return (await import('./ui/viewer')).runViewer(ctx, source);
   const toMenu = () => {
-    const url = new URL(location.href);
     // Вступ оригінал показує лише на старті гри — повернення з їзди чи переглядача йде без нього.
-    url.search = '?nointro';
-    location.href = url.toString();
+    location.href = gameUrl('?nointro');
   };
   if (mode === 'drive') {
     const opts: DriveOptions = {
@@ -52,8 +50,7 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
   }
   if (mode === 'fe') {
     const start = (o: Omit<DriveOptions, 'onExit'>) => {
-      const url = new URL(location.href);
-      url.search = new URLSearchParams({
+      const search = new URLSearchParams({
         mode: 'drive', track: o.track, car: o.car, style: String(o.style), color: String(o.color),
         reverse: o.reverse ? '1' : '0', opponents: String(o.opponents),
         ...Object.fromEntries(OPTIONAL.filter((k) => o[k] !== undefined).map((k) => [k, String(o[k])])),
@@ -76,7 +73,7 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         // Тест-драйв із салону, вживаних чи налаштувань (drive.ts читає `testDrive`).
         ...(o.testDrive ? { testDrive: o.testDrive } : {}),
       }).toString();
-      location.href = url.toString();
+      location.href = gameUrl(search);
     };
     return (await import('./fe/index')).runFrontEnd(ctx, source, start);
   }

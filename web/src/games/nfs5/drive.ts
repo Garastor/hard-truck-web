@@ -25,6 +25,7 @@ import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
 import { parseCrp } from './formats/crp';
 import { parseFsh, type Fsh } from './formats/fsh';
+import { parseFlareDat } from './formats/flareDat';
 import { parseTpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
@@ -485,6 +486,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     source.read('Render/night.psh').catch(() => null),
   ]);
   const commonFsh = commonRaw ? parseFsh(commonRaw) : null;
+  // Ліхтарі траси (`Render/flare.dat`, «Вигляд»: render/trackFlares.ts, Docs/nfs5/look.md §10г).
+  const flareRaw = await source.read('Render/flare.dat').catch(() => null);
+  if (flareRaw && commonFsh) trackScene.flares.setArt(parseFlareDat(flareRaw), commonFsh);
   const partSystems = carpartRaw ? parseParticleIni(carpartRaw) : null;
   const partFsh = particleRaw ? parseFsh(particleRaw) : null;
   // Світло фар на дорозі (render/roadLights.ts: карта `nght`) і опади (render/precipitation.ts) — «Вигляд».

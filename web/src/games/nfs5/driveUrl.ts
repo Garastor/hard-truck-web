@@ -74,3 +74,16 @@ export const TEST_DRIVE_KINDS: TestDriveKind[] = ['new', 'used', 'setup'];
 export function testDriveKind(s: string | null | undefined): TestDriveKind | undefined {
   return TEST_DRIVE_KINDS.find((k) => k === s);
 }
+
+/**
+ * Адреса гри з параметрами `search`, завжди в теці-вході `/nfs5/`. Із головної сторінки (плитка вибору гри) NFS5
+ * запускається на `/`, і перехід лише зміною параметрів вів назад у вибір гри (оболонка впізнає гру за теку,
+ * `app/registry.ts` `gameFromLocation`). Основа сайту (GitHub Pages — `/hard-truck-web/`) зберігається.
+ */
+export function gameUrl(search: string, loc: Location = location): string {
+  const url = new URL(loc.href);
+  url.pathname = url.pathname.replace(/(nfs5\/)?(index\.html)?$/i, '') + 'nfs5/';
+  url.search = search;
+  url.hash = '';
+  return url.toString();
+}

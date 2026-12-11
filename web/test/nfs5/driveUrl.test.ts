@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseIdList, parseWear, wearParam } from '@nfs5/driveUrl';
+import { gameUrl, parseIdList, parseWear, wearParam } from '@nfs5/driveUrl';
 
 describe('NFS5: поля їзди в адресі (driveUrl.ts)', () => {
   it('знос: JSON туди й назад через URLSearchParams', () => {
@@ -44,5 +44,15 @@ describe('NFS5: тест-драйв у адресі', () => {
     expect(testDriveKind('setup')).toBe('setup');
     expect(testDriveKind('1')).toBeUndefined();
     expect(testDriveKind(null)).toBeUndefined();
+  });
+});
+
+describe('gameUrl', () => {
+  const at = (href: string) => ({ href } as Location);
+  it('веде в теку-вхід /nfs5/ з будь-якої адреси гри, зберігаючи основу сайту', () => {
+    expect(gameUrl('?nointro', at('http://localhost:5180/?x=1'))).toBe('http://localhost:5180/nfs5/?nointro');
+    expect(gameUrl('mode=drive', at('http://localhost:5180/nfs5/?nointro'))).toBe('http://localhost:5180/nfs5/?mode=drive');
+    expect(gameUrl('a=1', at('https://h.github.io/hard-truck-web/index.html#z'))).toBe('https://h.github.io/hard-truck-web/nfs5/?a=1');
+    expect(gameUrl('a=1', at('https://h.github.io/hard-truck-web/nfs5/index.html'))).toBe('https://h.github.io/hard-truck-web/nfs5/?a=1');
   });
 });
