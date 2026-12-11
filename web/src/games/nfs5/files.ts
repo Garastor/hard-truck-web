@@ -40,6 +40,17 @@ export const NFS5_SKY: Record<string, { txt: string; fsh: string; bin: string }>
  * Файли вигляду (небо, фарба `.clr`, розстановка об'єктів…) — список сесії «Вигляд» (гілка nfs5-look). Шляхи від
  * `GameData/`. Окремі списки — щоб паралельні гілки не правили ті самі рядки.
  */
+/** 3D-кімнати меню й картинки щита зали трас (render/feRoom.ts). */
+export const FE_ROOM_FILES = [
+  ...['dealer2a', 'dealer2b', 'dealer2c', 'factory', 'garage', 'track', 'trackwall', 'victory'].flatMap((n) => [
+    `FEData/Models/${n}.crp`,
+    `FEData/Models/${n}.tpg`,
+  ]),
+  ...['Monaco1', 'Monaco2', 'Monaco3', 'Monaco4', 'Monaco5', 'alps', 'autobahn', 'cany', 'castle', 'coastal', 'farm',
+    'foothi', 'forest'].map((t) => `FEData/TrackArt/${t}Sp.fsh`),
+  'FEData/TrackArt/industsp.fsh',
+];
+
 export const NFS5_LOOK_FILES: string[] = [
   // Фарба (`.clr` є не в усіх машин: без нього — текстура як є).
   ...[
@@ -66,6 +77,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
   // Дальність огляду за зрізами (formats/viewKey.ts).
   ...VIEW_KEY_FILES,
+  // 3D-кімнати меню й картинки щита зали трас (render/feRoom.ts).
+  ...FE_ROOM_FILES,
 ];
 
 /** Траси з точкою старту (`Track/<траса>_fstart.scn`, `_bstart.scn`); кола Монако й skidpad — без них. */
