@@ -15,6 +15,8 @@
  * - **Рух хмар**: вітер (сила > 0,25) зсуває UV на speed·0,00025 за тік уздовж кута −dir/360 оберта; паралакс за
  *   позицією камери (move ratio > 1).
  *
+ * - **Блискавки** (`lightning.ts`): за «грозою» доріжки атмосфери — спалахи в кольорах вершин купола кожного шару.
+ *
  * Гіпотези (не перевірено реверсом): відповідність пікселя карти (стовпець, рядок) вершині (a, b); напрям
  * обертання кутів; тік = 1/60 с; warp (викривлення UV) і дзеркальний купол у воді (`*water`) не відтворено.
  */
@@ -24,6 +26,7 @@ import { atmosphereAt, weatherAt, type Atmosphere, type SkyBin } from '../format
 import { skyLevel, type SkyLevel, type SkyRegion } from '../formats/skyTxt';
 import { nearestSlice } from '../formats/slices';
 import { fshTexture } from './crpScene';
+import { LIGHTNING_CALLS, LightningPainter, Storm, ltmpLimits } from './lightning';
 
 /** Дальність виду світу в оригіналі (основний вид; дзеркало заднього виду — 200). */
 export const VIEW_DISTANCE = 400;
@@ -62,8 +65,13 @@ export interface TrackAtmosphere {
   fog: THREE.FogExp2;
   /** Стан у поточному кадрі (налагодження). */
   state: { slice: number; w: number; atmosphere: Atmosphere; background: THREE.Color };
-  /** Щокадру перед `render`: слайс камери, туман, кольори неба, рух хмар. */
-  update(camera: THREE.PerspectiveCamera, dt: number): void;
+  /**
+   * Щокадру перед `render`: слайс камери, туман, кольори неба, рух хмар; `lightning` (типово true) — блискавки за
+   * «грозою» доріжки атмосфери (false — без них).
+   */
+  update(camera: THREE.PerspectiveCamera, dt: number, lightning?: boolean): void;
+  /** Гроза (налагодження: `storm.flash`, рівень, точка удару). */
+  storm: Storm;
   /** Повний кадр: тло, прохід неба, очищення глибини, світ. */
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera): void;
 }
@@ -76,6 +84,9 @@ interface Layer {
   mapB: FshImage | null;
   index: number;
   wind: THREE.Vector2;
+  painter: LightningPainter;
+  /** Кольори вершин 0…255 (змішані A/B, з блискавкою). */
+  raw: Float32Array;
 }
 
 const rgb = (c: [number, number, number]) => new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255);
@@ -184,6 +195,9 @@ export function buildAtmosphere(files: SkyFiles, quality = 'HIGH'): TrackAtmosph
   const regions: SkyRegion[] = level?.regions ?? [];
   const nLayers = level ? Math.max(...regions.map((r) => r.maps.length), 0) : 0;
   const additive = level?.type === 'ADDITIVE';
+  const limits = ltmpLimits(fsh.get('ltmp') ?? null);
+  const storm = new Storm();
+  let lightningAcc = 0;
   for (let k = 0; k < nLayers; k++) {
     const ra = regions[0];
     const rb = regions[1] ?? ra;
@@ -214,7 +228,10 @@ export function buildAtmosphere(files: SkyFiles, quality = 'HIGH'): TrackAtmosph
     mesh.renderOrder = k;
     mesh.frustumCulled = false;
     skyScene.add(mesh);
-    layers.push({ mesh, colors, uvs, mapA: mapA ?? mapB, mapB: mapB ?? mapA, index: k, wind: new THREE.Vector2() });
+    layers.push({
+      mesh, colors, uvs, mapA: mapA ?? mapB, mapB: mapB ?? mapA, index: k, wind: new THREE.Vector2(),
+      painter: new LightningPainter(limits), raw: new Float32Array(GRID * GRID * 4),
+    });
   }
   const horizon = horizonMesh(bin, fsh);
   if (horizon) skyScene.add(horizon);
@@ -239,7 +256,7 @@ export function buildAtmosphere(files: SkyFiles, quality = 'HIGH'): TrackAtmosph
     return a + (b - a) * w;
   };
 
-  const update = (camera: THREE.PerspectiveCamera, dt: number) => {
+  const update = (camera: THREE.PerspectiveCamera, dt: number, lightning = true) => {
     const p = camera.getWorldPosition(new THREE.Vector3());
     // Система гри: z дзеркально.
     const gx = p.x;
@@ -256,18 +273,34 @@ export function buildAtmosphere(files: SkyFiles, quality = 'HIGH'): TrackAtmosph
     const ticks = Math.min((dt * TICKS) / 2, 64);
     const M = moveRatio(w);
     const rot = bin.dome.rotation * TURN;
+    // Блискавки: виклики з частотою LIGHTNING_CALLS, крок = тіки/2 за виклик.
+    let calls = 0;
+    if (lightning) {
+      lightningAcc = Math.min(lightningAcc + dt * LIGHTNING_CALLS, 4);
+      calls = Math.floor(lightningAcc);
+      lightningAcc -= calls;
+    }
+    const callDt = TICKS / 2 / LIGHTNING_CALLS;
+    for (let c = 0; c < calls; c++) storm.step(callDt, atm.storm);
     for (const L of layers) {
       // Кольори вершин: пікселі карт A і B (стовпець i, рядок j — гіпотеза), змішані вагою w.
-      const ca = L.colors.array as Float32Array;
-      for (let n = 0; n < GRID * GRID; n++) {
-        const a = L.mapA;
-        const b = L.mapB;
-        for (let c = 0; c < 4; c++) {
-          const va = a ? a.rgba[n * 4 + c] : 0;
-          const vb = b ? b.rgba[n * 4 + c] : va;
-          ca[n * 4 + c] = (va + (vb - va) * w) / 255;
+      const raw = L.raw;
+      const blend = () => {
+        for (let n = 0; n < GRID * GRID; n++) {
+          const a = L.mapA;
+          const b = L.mapB;
+          for (let c = 0; c < 4; c++) {
+            const va = a ? a.rgba[n * 4 + c] : 0;
+            const vb = b ? b.rgba[n * 4 + c] : va;
+            raw[n * 4 + c] = va + (vb - va) * w;
+          }
         }
-      }
+      };
+      // Під час спалаху карта береться зі знімка малювальника (змішування погоди заморожене).
+      if (!L.painter.active) blend();
+      for (let c = 0; c < calls; c++) L.painter.call(storm, raw, callDt);
+      const ca = L.colors.array as Float32Array;
+      for (let n = 0; n < ca.length; n++) ca[n] = raw[n] / 255;
       L.colors.needsUpdate = true;
       const Xs = lerpRegion('scaleX', L.index, w) || 1;
       const Ys = lerpRegion('scaleY', L.index, w) || 1;
@@ -317,5 +350,5 @@ export function buildAtmosphere(files: SkyFiles, quality = 'HIGH'): TrackAtmosph
     renderer.autoClear = auto;
   };
 
-  return { viewDistance: VIEW_DISTANCE, fog, state, update, render };
+  return { viewDistance: VIEW_DISTANCE, fog, state, update, render, storm };
 }
