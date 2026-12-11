@@ -232,6 +232,27 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
 - Гіпотези: порядок каналів палітри `nfs5.car` (A R G B — 550 срібляста з червоним, як у хроніці), пакет і номер
   призової машини, дуги тонуються бурштиновим, рамка `MovieOval` — лише маска (у exe — запис глибини).
 
+## 10г. Ліхтарі траси — `render/trackFlares.ts`, `formats/flareDat.ts` (§6р)
+- Дані: частини `ef` типу 2 (44 Б) у статтях CRP траси — позиція (у системі статті, матриця `tr`), «напрям»
+  (майже завжди вгору), ідентифікатор запису `Render/flare.dat` (39 записів по 0x8C: дві текстури з `common.fsh`,
+  колір і розмір кожного шару, блимання). Autobahn — 463 точки (stry 153, tuno 198, helw 74, wrna 31, стрілки
+  arw*); Monaco — strg, lamp, lmpy, stry…
+- `buildTrack` сам збирає точки (`trackScene.flares.points`, без шаблонів-«смекаблів» і дублікатів LOD) і кладе
+  групу в `trackScene.group`; малювати почне після `trackScene.flares.setArt(parseFlareDat(flare.dat),
+  common.fsh)` — один виклик після завантаження (`files.ts` уже вантажить `Render/flare.dat`).
+- Малювання: на текстуру — один інстансований виклик (Autobahn — 895 квадів, 3–4 виклики); кожен шар — квад
+  лицем до камери, сторона = розмір·0,1, колір вершин — ARGB шару, адитивно (SRCALPHA/ONE), без запису глибини.
+  Кут, обертів = дробова частина (f·120 + d·3,6) — на ходу квад крутиться (мерехтить). За туману світу (`scene.fog`)
+  туман на квадах вимкнено, альфа × (1 − d/300), < 0,1 — шар не малюється. Блимання — тік 64 Гц (гіпотеза).
+- Дня й ночі код оригіналу не перевіряє — ліхтарі горять завжди.
+- Мокрих смуг від ліхтарів на дорозі в оригіналі **немає**: відблиск 0x451d60 — лише від ламп машини (§6г).
+- Перевірка: Autobahn у дощ, зріз ≈ 176 (`teleport(176)`, `run(4, 'auto')`) — плафони з білим ядром, помаранчевим
+  ореолом і променями, як на знімках оригіналу (`re/telemetry/nfs5/shots/…215605…`). Тест —
+  `test/nfs5/lookFlares.test.ts`.
+- Під'єднання в їзді («Їзда», `drive.ts` після `commonFsh`): `const flareRaw = await
+  source.read('Render/flare.dat').catch(() => null); if (flareRaw && commonFsh)
+  trackScene.flares.setArt(parseFlareDat(flareRaw), commonFsh);`. У переглядачі (`?mode=view&track=…`) — уже.
+
 ## 10б. Тінь машини на трасі — `render/carShadow.ts` (§6е)
 - `buildCarShadow(shadowTexture(common, 'SHAD'))` → `{ object, update({ matrix, halfWidth, halfLength, floor,
   cameraDistance, ground }) }`: прямокутник під машиною в її осях, сітка до 6×6 за відстанню до камери, вузли — на
@@ -266,6 +287,7 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
 | Наздоганяння роликів | `movie.ts MAX_CATCHUP` |
 | Кімнати меню | `feRoom.ts ROOMS`, `ROOM_CAR_LIGHT`, `ROOM_LAMPS`, `DEALER_STEP`, `PANEL_PERIOD` (з оригіналу) |
 | Тінь машини | `carShadow.ts SHADOW_MAX_CELLS`, `PROBE_UP`, `MAX_DEVIATION` (з оригіналу), `LIFT` (порт) |
+| Ліхтарі траси | `trackFlares.ts FLARE_FADE` (300, з оригіналу), `TICK_HZ` (64, гіпотеза); кольори й розміри — `flare.dat` |
 
 ## 12. Як перевірити
 - **Переглядач**: `/nfs5/?mode=view&car=993` (машина), `&track=alps` (траса); `&damage=N|z0,…,z9` — вм'ятини й
@@ -302,6 +324,11 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
   (оригінал — усі картинки з `tint` ≠ 0, але тоді вбудована `shadow.fsh` машин `eas*` ставала б непрозорою);
   перехідні відтінки номера (`raceDecalColor`) — лінійне змішування; зсув копії дзеркальної сторінки.
 - Звірка з відео оригіналу (YouTube, ПК): посилання, висновки й таблиця розбіжностей — `re/notes/nfs5/look.md` §6л.
+- Звірка зі знімками вікна оригіналу (телеметрія 2026-12-11, Autobahn у дощ, Coastal у сутінках) — таблиця в
+  §6л нотаток. Відкрите: фари й габарити — правило оригіналу (нічна траса = шари 0x8002/0x8003/0x8011 у CRP,
+  інакше лише клавіша Lights) у «Їзді» ще не замінило евристику «темне небо»; фарба й смуги машини в їзді
+  (`loadCarPaint`) — не під'єднано; заднє скло в оригіналі світліше (відбиває небо; механізм не знайдено);
+  кадр оригіналу 4:3 з полями — машина менша в кадрі.
 - Графічні опції оригіналу (ViewDistance, SpecialFX, CarDetail, SkyRendering…) і що кожна змінює — нотатки §2а;
   у порту рівень деталізації опадів і частинок відповідає **SpecialFX**, неба — **SkyRendering**. Дальня площина
   основного виду в оригіналі не знайдена (400 — з поля +0x120, гіпотеза).
