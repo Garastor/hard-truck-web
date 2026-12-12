@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { articleMeshes, parseCrp, type CrpMesh } from '@nfs5/formats/crp';
+import { articleMeshes, articleTransform, parseCrp, type CrpMesh } from '@nfs5/formats/crp';
 import { buildCarDriver, driverTypes } from '@nfs5/render/carDriver';
+import { STEER_TURN } from '@nfs5/render/crpScene';
 import { NFS5_DIR } from '../gameDirs';
 
 const CARS = join(NFS5_DIR, 'GameData/CarModel');
@@ -39,6 +40,10 @@ describe('NFS5: водій', () => {
     expect([...driverTypes(8)]).toEqual([[9, 1], [43, 1], [56, 1]]);
     expect([...driverTypes(0)]).toEqual([[9, 2], [43, 2], [56, 1]]);
     expect([...driverTypes(5)]).toEqual([[9, 8], [43, 4], [56, 2]]);
+    // Factory Driver (тип гри 9): шоломи — тіла 1/6; без портрета (8) — тип 1 у будь-якому режимі.
+    expect([...driverTypes(2, 'factory')]).toEqual([[9, 1], [43, 1], [56, 2]]);
+    expect([...driverTypes(6, 'factory')]).toEqual([[9, 6], [43, 3], [56, 1]]);
+    expect([...driverTypes(8, 'factory')]).toEqual([[9, 1], [43, 1], [56, 1]]);
   });
 
   it.skipIf(!has)('кадри морфінгу рівня 1: тіло 9, ліва рука й кисть 10, права 20', () => {
@@ -70,5 +75,21 @@ describe('NFS5: водій', () => {
     rig.shift(0.5);
     rig.update({ steer: 0 }, 0.5, 'cockpit');
     expect(rig.channels().right).toBe(15);
+  });
+
+  it.skipIf(!has)('кисті ходять по ободу на ≈ 58–59° (кермо оригіналу — ±70,43°, STEER_TURN)', () => {
+    for (const [car, deg] of [['993', 57.8], ['356a', 59]] as const) {
+      const crp = parseCrp(new Uint8Array(readFileSync(join(CARS, `${car}.crp`))));
+      const types = driverTypes(8);
+      const list = crp.articles.filter((a) => !a.base || ![9, 43, 56].includes(a.base.geometry) || a.base.type === types.get(a.base.geometry));
+      const rig = buildCarDriver(crp, list, merge, () => new THREE.MeshBasicMaterial());
+      const steer = crp.articles.find((a) => a.name.trim() === 'Steer')!;
+      const tr = articleTransform(crp, steer, 0) ?? articleTransform(crp, steer, 1)!;
+      const m = new THREE.Matrix4().fromArray(tr);
+      const turn = rig.wheelTurn(new THREE.Vector3().setFromMatrixPosition(m), new THREE.Vector3(0, 0, 1).transformDirection(m))!;
+      // Без дзеркалення z знак протилежний; величина — та сама.
+      expect(Math.abs((turn * 180) / Math.PI)).toBeCloseTo(deg, 0);
+    }
+    expect((STEER_TURN * 180) / Math.PI).toBeCloseTo(70.43, 2);
   });
 });

@@ -37,6 +37,33 @@ export const NFS5_SKY: Record<string, { txt: string; fsh: string; bin: string }>
 );
 
 /**
+ * Справжнє небо траси, якщо воно лежить поруч під іншою назвою. Farmland: `Farmland.*` у встановленій грі — копія неба
+ * Canyon (md5 збігаються; заміна, бо небо Нормандії не працювало на сучасних системах), а оригінальне небо
+ * (`MULTINORMAL`, карти st1a/sc1a) лежить як `1Farmland – копія.*` (тире U+2013, кирилиця). Файли гри не змінюються —
+ * лише читаються; немає цього файла — `NFS5_SKY`.
+ */
+export const NFS5_SKY_ORIGINAL: Record<string, { txt: string; fsh: string; bin: string }> = {
+  farmland: { txt: '1Farmland \u2013 копія.txt', fsh: '1Farmland \u2013 копія.fsh', bin: '1Farmland \u2013 копія.bin' },
+};
+
+/** Прочитати небо траси: спершу `NFS5_SKY_ORIGINAL`, інакше `NFS5_SKY`; null — неба немає. */
+export async function readSkyFiles(
+  source: { read(path: string): Promise<Uint8Array> },
+  track: string,
+): Promise<{ txt: Uint8Array; fsh: Uint8Array; bin: Uint8Array } | null> {
+  for (const n of [NFS5_SKY_ORIGINAL[track], NFS5_SKY[track]]) {
+    if (!n) continue;
+    try {
+      const [txt, fsh, bin] = await Promise.all([n.txt, n.fsh, n.bin].map((f) => source.read(`Track/Sky/${f}`)));
+      return { txt, fsh, bin };
+    } catch {
+      // немає файла — наступний варіант
+    }
+  }
+  return null;
+}
+
+/**
  * Файли вигляду (небо, фарба `.clr`, розстановка об'єктів…) — список сесії «Вигляд» (гілка nfs5-look). Шляхи від
  * `GameData/`. Окремі списки — щоб паралельні гілки не правили ті самі рядки.
  */
@@ -59,7 +86,7 @@ export const NFS5_LOOK_FILES: string[] = [
     'gt3', 'postship',
   ].map((c) => `CarModel/${c}.clr`),
   // Небо (Track/Sky): опис шарів, текстури, налаштування атмосфери.
-  ...Object.values(NFS5_SKY).flatMap((n) => [`Track/Sky/${n.txt}`, `Track/Sky/${n.fsh}`, `Track/Sky/${n.bin}`]),
+  ...[...Object.values(NFS5_SKY), ...Object.values(NFS5_SKY_ORIGINAL)].flatMap((n) => [`Track/Sky/${n.txt}`, `Track/Sky/${n.fsh}`, `Track/Sky/${n.bin}`]),
   // Світло машини на трасі (`.map`) і текстури відблисків на кузові (`.env`).
   ...NFS5_TRACKS.flatMap((t) => [`Track/${t}.map`, `Track/${t}.env`]),
   // Частинки (дим шин, бризки, іскри) і спільні текстури ефектів (тінь SHAD, сліди SKDP, відблиски HEAD/GLAR).
