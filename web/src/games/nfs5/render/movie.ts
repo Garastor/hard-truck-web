@@ -48,6 +48,23 @@ function audio(): AudioContext | null {
   return audioCtx;
 }
 
+/**
+ * Годинник сторінки без часу, коли вкладка була схована (застосунок згорнуто): ролик стоїть на паузі й іде далі з
+ * того ж місця, а не перескакує вперед (кадри тоді не малюються й не декодуються — rAF стоїть).
+ */
+let hiddenTotal = 0;
+let hiddenSince = 0;
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hiddenSince = performance.now();
+    else if (hiddenSince) {
+      hiddenTotal += performance.now() - hiddenSince;
+      hiddenSince = 0;
+    }
+  });
+}
+export const pageNow = (): number => performance.now() - hiddenTotal - (hiddenSince ? performance.now() - hiddenSince : 0);
+
 /** Кеш прочитаних файлів (ролик ери в овалі перезапускається часто); великі файли не кешуються. */
 const files = new Map<string, Promise<Uint8Array>>();
 const CACHE_LIMIT = 5 << 20;
@@ -93,10 +110,13 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
         const ctx = opts.muted ? null : audio();
         const stream = ctx ? madAudio(data, mad) : null;
         if (ctx && stream) {
-          const { info, data: pcm } = decodeAsf(stream);
-          const buffer = ctx.createBuffer(info.channels, Math.max(1, pcm[0].length), info.rate);
-          pcm.forEach((ch, i) => buffer.getChannelData(i).set(ch));
-          sound = { buffer, node: null, at: 0 };
+          // Одразу в канали буфера, без проміжної копії.
+          let buffer: AudioBuffer | null = null;
+          decodeAsf(stream, (info) => {
+            buffer = ctx.createBuffer(info.channels, Math.max(1, info.samples), info.rate);
+            return Array.from({ length: info.channels }, (_, i) => buffer!.getChannelData(i));
+          });
+          if (buffer) sound = { buffer, node: null, at: 0 };
         }
       } catch (e) {
         console.warn(`NFS5: звук ролика ${path} вимкнено`, e);
@@ -110,7 +130,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
 
   /** Час ролика, с. Звук запускається, щойно контекст працює, — з поточного місця. */
   const clock = (): number => {
-    const wall = (performance.now() - wallStart) / 1000;
+    const wall = (pageNow() - wallStart) / 1000;
     if (!sound || !audioCtx) return wall;
     if (!sound.node) {
       if (audioCtx.state !== 'running') return wall;
@@ -135,7 +155,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
   const restart = () => {
     dec?.rewind();
     shown = -1;
-    wallStart = performance.now();
+    wallStart = pageNow();
     if (sound) {
       try {
         sound.node?.stop();
@@ -149,7 +169,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
   return {
     frame() {
       if (stopped || !dec || !canvas || !draw || !image) return canvas;
-      if (!wallStart) wallStart = performance.now();
+      if (!wallStart) wallStart = pageNow();
       const mad = dec.mad;
       let want = Math.floor(clock() / mad.frameTime);
       if (want >= mad.frames.length) {
@@ -157,7 +177,11 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
           restart();
           want = 0;
         } else {
+          // Ролик скінчився: лишити останній кадр, а декодер (з файлом), буфер кадру й звук — звільнити одразу.
           ended = true;
+          dec = null;
+          image = null;
+          sound = null;
           return canvas;
         }
       }

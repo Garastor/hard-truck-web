@@ -128,7 +128,7 @@ export interface FeRoom {
   /** Кадр у вʼюпорт рендерера (уже виставлений викликачем). */
   render(renderer: THREE.WebGLRenderer): void;
   /**
-   * Гараж: курсор над точкою макета (x, y — 640×480; віджет машини — увесь макет, ГІПОТЕЗА) — дверцята, кришка, лупа;
+   * Гараж: курсор над точкою макета (x, y — 640×480; межі зон — поле `widget`) — дверцята, кришка, лупа;
    * null — нічого (інші кімнати — завжди null).
    */
   hover(x: number, y: number): DoorCursor | null;
@@ -145,6 +145,8 @@ export interface FeRoom {
   /** Звук події (слот `fesfx.bnk`): дах, дверцята, капот, багажник. */
   onSound: ((slot: number) => void) | null;
   /** Параметр меню `Car.Roof` (дах кабріолета складено): стан на старті й перемикання кліком по даху. */
+  /** Поле 3D-машини в макеті 640×480 (`NFS5.3DCAR`, гараж — 110,230 420×180); null — увесь макет. */
+  widget: { x: number; y: number; w: number; h: number } | null;
   roof: { get(): boolean; set(down: boolean): void } | null;
   dispose(): void;
 }
@@ -245,16 +247,23 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
 }
 
 /**
- * Габарит машини за видимими сітками без рухомих деталей. `SkinnedMesh` рухомих деталей (дверцята, капот — злиття
- * `#moving`) до першого кадру має кістки в початку моделі, і їхній габарит сягав y = 0 — машина висіла на 0,36 м над
- * рейками підйомника. Самі рухомі деталі всередині габариту кузова, тож без них низ — низ коліс.
+ * Габарит машини за видимими сітками (без відблисків фар); рухомі деталі — за вершинами геометрії, не за кістками.
  */
-function carBox(group: THREE.Object3D): THREE.Box3 {
+export function carBox(group: THREE.Object3D): THREE.Box3 {
   const box = new THREE.Box3();
   const visit = (o: THREE.Object3D) => {
     // Відблиски фар (`glares`) — білборди, що повертаються до камери: після іншої кімнати їхні вершини стоять
     // деінде й роздували габарит (машина ставала вбік від центру).
-    if (!o.visible || o instanceof THREE.SkinnedMesh || o.name === 'glares') return;
+    if (!o.visible || o.name === 'glares') return;
+    if (o instanceof THREE.SkinnedMesh) {
+      // Рухомі деталі (`#moving`): Box3 рахує їх за кістками, а до першого кадру кістки в початку моделі (машина
+      // висіла на 0,36 м). Вершини геометрії вже на місці, тож габарит — за ними. Пропускати не можна: у 550 Spider
+      // колеса лише серед рухомих, і низ кузова (0,15 м) садив машину в рейки підйомника.
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      const b = o.geometry.boundingBox;
+      if (b && !b.isEmpty()) box.union(b.clone().applyMatrix4(o.matrixWorld));
+      return;
+    }
     if (o instanceof THREE.Mesh) box.expandByObject(o, false);
     else for (const ch of o.children) visit(ch);
   };
@@ -352,6 +361,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     release: () => {},
     onSound: null,
     roof: null,
+    widget: null,
     render(renderer) {
       roomAmbient.setRGB(params.ambient[0] / 255, params.ambient[1] / 255, params.ambient[2] / 255).multiplyScalar(room.fade);
       for (const l of lights) setLight(l, roomAmbient, (room.fade * params.sun) / 255, sunDir);
@@ -600,8 +610,13 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     if (id === 'ID_GARAGE') {
       // Зона — за кутом повороту оригіналу: у порту (дзеркальна z) за тим самим кутом машина стоїть до камери іншим
       // кінцем, тож кут зсунуто на пів оберта (перевірено проєкцією суглобів: за f оригіналу 0 — багажник, 0,75 — суглоб 6).
-      // Дах (зона 0, 0x4c0d10) — лише з морфом каналу 1 і y ≤ T + 5·(B − T)/16 віджета (віджет — увесь макет, ГІПОТЕЗА).
-      const zone = (x: number, y: number) => (garage?.hasRoof && y <= (WIDGET_H * 5) / 16 ? 0 : garageZone(yRot() + 0.5, x, 0, WIDGET_W));
+      // Дах (зона 0, 0x4c0d10) — лише з морфом каналу 1 і y ≤ T + 5·(B − T)/16 віджета. Віджет — поле `NFS5.3DCAR`
+      // макета (у гаражі 110,230 420×180): з віджетом на весь макет капот і багажник (крайні шості) лягали поза машиною,
+      // а дах — лише високо над нею (y ≤ 150); тепер дах — уся смуга над машиною до верху тенту.
+      const zone = (x: number, y: number) => {
+        const w = room.widget ?? { x: 0, y: 0, w: WIDGET_W, h: WIDGET_H };
+        return garage?.hasRoof && y <= w.y + (w.h * 5) / 16 ? 0 : garageZone(yRot() + 0.5, x, w.x, w.x + w.w);
+      };
       room.hover = (x, y) => (garage ? garage.cursor(zone(x, y)) : null);
       room.tap = (x, y) => garage?.click(zone(x, y), ticks);
     }

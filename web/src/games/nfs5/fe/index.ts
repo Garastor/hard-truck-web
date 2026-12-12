@@ -330,15 +330,24 @@ export async function runFrontEnd(
   const preload = (path: string) => {
     if (!early.has(path)) early.set(path, source.read(path));
   };
-  setMoviePlayer(
-    moviePlayer({
-      read: (path) => {
-        const p = early.get(path);
-        early.delete(path);
-        return p ?? source.read(path);
-      },
-    }),
-  );
+  // Кадри меню малюються лише коли щось рухається (fe/view.ts): живий ролик — рух. `view` з'являється нижче.
+  let animate: () => void = () => {};
+  const playMad = moviePlayer({
+    read: (path) => {
+      const p = early.get(path);
+      early.delete(path);
+      return p ?? source.read(path);
+    },
+  });
+  setMoviePlayer((path, opts) => {
+    const h = playMad(path, opts);
+    const frame = h.frame.bind(h);
+    h.frame = () => {
+      if (!h.ended) animate();
+      return frame();
+    };
+    return h;
+  });
   const start = (opts: Omit<DriveOptions, 'onExit'>) => {
     playSfx(SFX.start());
     stopMusic();
@@ -381,6 +390,7 @@ export async function runFrontEnd(
     });
   };
   const view = new FeView(ctx.overlay, () => listFont);
+  animate = view.animate;
   // Кольори «як Direct3D» і в меню (кімнати, машина): без цього 3D проходило через sRGB і вицвітало (render/screenColors.ts).
   useScreenColors(ctx.renderer);
   const car3d = new Car3d(ctx.renderer, source);
@@ -391,10 +401,12 @@ export async function runFrontEnd(
   // Гараж: дверцята, капот, багажник і лупа салону — курсори й натискання поза кнопками (look.md §10ж).
   attachGarage(view, menuRoom, source);
   // Налагодження: window.nfs5menu.room — кімната (id, frameMs, render), view.rect — прямокутник сцени.
-  (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect, view };
+  (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect, view, stats: () => assets.stats() };
   // Кімната меню — на весь екран (як заїзд); макет лишається 4:3 по центру.
   view.fullBleed = () => menuRoom.id !== null && !intro;
   // Бічні кнопки телефона — лише в меню: під час вступних роликів їх немає (з'являються після заставки).
+  // Вступ (ролики на весь екран) — оголошено тут: кадр меню може прийти раніше, ніж код нижче дійде до вступу.
+  let intro: ReturnType<typeof fullscreenMovies> = null;
   const railsWanted = view.railsWanted;
   view.railsWanted = () => !intro && railsWanted();
   // Вступні ролики — на весь екран у власних пропорціях (view.cover), не в сцену 640×480.
@@ -520,7 +532,6 @@ export async function runFrontEnd(
   let ko: KnockoutState | null = loadKnockout();
   // Повернення з заїзду, запущеного з меню, — зарахувати результат і відкрити екран режиму.
   let backTo: 'career' | 'factory' | 'knockout' | null = null;
-  let intro: ReturnType<typeof fullscreenMovies> = null;
   if (ko && settleKnockout(ko, trackLabel)) backTo = 'knockout';
   else if (fs && settleMission(fs, missions, formatTime)) backTo = 'factory';
   else if (cs && settlePending(cs, events, assets.cars, trackLabel, assets.parts)) backTo = 'career';
@@ -1377,6 +1388,20 @@ export async function runFrontEnd(
   /** Клітинки таблиці: 5 колонок × (фото, преса) — синтетичні пункти для підсвітки й натиску. */
   const chrCells = Array.from({ length: 10 }, (_, k): LayItem => ({ index: 950 + k, id: 'NFS5.ChronicleCell', name: `ID_OWN_CHRCELL_${k}`, props: new Map() }));
   const chrComposed = new Map<string, HTMLCanvasElement>();
+  /**
+   * Пам'ять хроніки (сотні FSH, фото ≈ 2,8 МБ з канвами й складеною картинкою): тримати лише файли клітинки, яку
+   * дивляться (`keep`), і значки сімейств; решту забути — і FSH, і складені картинки.
+   */
+  const chrRelease = (keep: readonly string[]) => {
+    const kept = new Set(keep.map((f) => `chron/${f}.fsh`.toLowerCase()));
+    const icons = new Set(CHRON_FAMILIES.map((f) => `chron/${f.icons}.fsh`.toLowerCase()));
+    for (const key of [...logos.keys()]) {
+      if (!key.startsWith('chron/') || kept.has(key) || icons.has(key)) continue;
+      logos.delete(key);
+      assets.forgetShapes(key.slice('chron/'.length), 'Chron');
+    }
+    for (const file of [...chrComposed.keys()]) if (!kept.has(`chron/${file}.fsh`.toLowerCase())) chrComposed.delete(file);
+  };
   const chrPicture = (file: string) => {
     const hit = chrComposed.get(file);
     if (hit) return hit;
@@ -1390,6 +1415,7 @@ export async function runFrontEnd(
   const chrOpenCell = (kind: 'p' | 'M', year: number, variant: number) => {
     const files = chronCellFiles(NFS5_CHRON, kind, chrFamily().letter, year, variant);
     if (!files.length) return;
+    chrRelease(files);
     chrOpenFiles = files;
     chrOpenAt = 0;
     void show(kind === 'p' ? 'chrphoto' : 'chrpress');
@@ -2157,6 +2183,8 @@ export async function runFrontEnd(
     if (push && name !== current) stack.push(current);
     if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
     if (name !== 'chronicle') stopStripMovie();
+    // Пішли з хроніки — її картинки більше не потрібні.
+    if (!['chronicle', 'chrphoto', 'chrpress', 'chrmovie'].includes(name)) chrRelease([]);
     if (name !== 'endofera') eraT0 = 0;
     current = name;
     const base = await assets.layout(LAYOUT[name]);
@@ -2377,6 +2405,7 @@ export async function runFrontEnd(
           f.draw(g, t, Math.round(320 - f.measure(t) / 2), 168, '#d8d8d8');
         }
         if (toast && performance.now() < toast.until) {
+          view.animate();
           // Повідомлення; « · » — новий рядок (підсумки заїздів кар'єри).
           const f = listFont;
           const lines = toast.text.split(' · ');
@@ -2457,6 +2486,11 @@ export async function runFrontEnd(
       // 3D-кімната: машина поля NFS5.3DCAR — у кімнату; зала трас — картинки й поворот на вибрану трасу.
       if (menuRoom.id) {
         const cs3 = car3d.carScene;
+        // Поле 3D-машини в макеті — межі зон гаража (дах — верхні 5/16, капот і багажник — крайні шості частини).
+        const it3 = slots[0]?.item;
+        const p3 = it3 && layPair(it3, 'pos');
+        const s3 = it3 && layPair(it3, 'size');
+        menuRoom.widget = p3 && s3 ? { x: p3[0], y: p3[1], w: s3[0], h: s3[1] } : null;
         const di = name === 'dealer' ? dealerIdx : 0;
         const dir = name === 'dealer' && roomDealerIdx >= 0 ? (Math.sign(di - roomDealerIdx) as -1 | 0 | 1) : 0;
         menuRoom.setCar(cs3, cs3, { index: di, dir });
@@ -2468,9 +2502,13 @@ export async function runFrontEnd(
           if (tr) menuRoom.setTrack(tr.art, tracks.indexOf(tr));
         }
       }
-      if (menuRoom.render(t, r)) return;
+      if (menuRoom.render(t, r)) {
+        if (menuRoom.moving) view.animate();
+        return;
+      }
       car3d.render(t);
       car3dB.render(t, false);
+      if (car3d.spinning || car3dB.spinning) view.animate();
     };
   }
 
@@ -2940,6 +2978,7 @@ export async function runFrontEnd(
   const ERA_SPAN: [number, number][] = [[1950, 1989], [1970, 2000], [1950, 2000]];
   const eraFont = await assets.font('Univers20b.ffn').catch(() => listFont);
   const drawEndOfEra = (g: CanvasRenderingContext2D) => {
+    view.animate();
     const now = performance.now();
     if (!eraT0) eraT0 = now;
     const t = (now - eraT0) / 1000;
@@ -3006,6 +3045,7 @@ export async function runFrontEnd(
 
   /** Титри (`festrings` 6000…6467) у овалі: `!` — роль, `#` — розділ, `*` — примітка; прокрутка за часом. */
   const drawCredits = (g: CanvasRenderingContext2D) => {
+    view.animate();
     const now = performance.now();
     if (!credT) credT = now;
     credY += (Math.min(1000, now - credT) / 1000) * credSpeed; // після паузи вкладки — не більше секунди за кадр

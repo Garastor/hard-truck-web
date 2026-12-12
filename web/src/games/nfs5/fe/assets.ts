@@ -43,6 +43,14 @@ export class FeShapes {
     }
     return { image, canvas };
   }
+  /** Пам'ять (налагодження): декодовані пікселі FSH і канви, байти. */
+  bytes(): { rgba: number; canvases: number } {
+    let rgba = 0;
+    for (const im of this.fsh.images) rgba += im.rgba.byteLength;
+    let canvases = 0;
+    for (const c of this.canvases.values()) canvases += c.width * c.height * 4;
+    return { rgba, canvases };
+  }
 }
 
 export function imageCanvas(im: FshImage): HTMLCanvasElement {
@@ -90,7 +98,34 @@ export class FeAssets {
   }
 
   shapes(name: string, dir = 'Art'): Promise<FeShapes> {
-    return this.once(`fsh:${dir}/${name.toLowerCase()}`, async () => new FeShapes(parseFsh(await this.read(dir, name))));
+    const key = `fsh:${dir}/${name.toLowerCase()}`;
+    return this.once(key, async () => {
+      const sh = new FeShapes(parseFsh(await this.read(dir, name)));
+      this.loaded.set(key, sh);
+      return sh;
+    });
+  }
+
+  /** Забути FSH (пікселі й канви звільнить збирач сміття, коли більше ніхто не тримає): хроніка — сотні файлів. */
+  forgetShapes(name: string, dir = 'Art'): void {
+    const key = `fsh:${dir}/${name.toLowerCase()}`;
+    this.cache.delete(key);
+    this.loaded.delete(key);
+  }
+
+  /** Завантажені FSH (для заміру пам'яті). */
+  private loaded = new Map<string, FeShapes>();
+
+  /** Пам'ять FSH (налагодження, `window.nfs5menu.stats()`): файлів, МБ пікселів і канв. */
+  stats(): { fsh: number; rgbaMB: number; canvasMB: number } {
+    let rgba = 0;
+    let canvases = 0;
+    for (const sh of this.loaded.values()) {
+      const b = sh.bytes();
+      rgba += b.rgba;
+      canvases += b.canvases;
+    }
+    return { fsh: this.loaded.size, rgbaMB: +(rgba / 2 ** 20).toFixed(1), canvasMB: +(canvases / 2 ** 20).toFixed(1) };
   }
 
   font(name: string): Promise<FeFont> {

@@ -28,9 +28,23 @@ interface ListState {
   pick(i: number): void;
 }
 
+/** Дотиковий екран — запит створено раз (виклик `matchMedia` щокадру — пастка, Docs/play-on-phone.md). */
+const coarse = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null;
+/** Телефон: дотиковий екран чи низьке вікно (ландшафт телефона). */
+export const phoneLike = (): boolean => !!coarse?.matches || innerHeight < 500;
 /** Висота рядка списку: 16 — як у меню на ПК; на телефоні (грубий вказівник чи низький екран) — під палець. */
-const rowHeight = (): number =>
-  matchMedia('(pointer: coarse)').matches || innerHeight < 500 ? 24 : 16;
+const rowHeight = (): number => (phoneLike() ? 24 : 16);
+/**
+ * Частота кадрів меню (оптимізація для телефона, Docs/nfs5/menus.md «Ресурси»): не вище `FPS_PHONE`/`FPS_PC`, а коли
+ * нічого не рухається — лише `IDLE_FPS` (страховка: так з'являється й те, що довантажилось без явного сигналу).
+ */
+export const FPS_PHONE = 30;
+export const FPS_PC = 60;
+export const IDLE_FPS = 4;
+/** Лише повільна анімація (відблиск, що біжить рамкою, ≈125 px/с) — частіше не треба. */
+export const SLOW_FPS = 20;
+/** Після дотику, руху миші, клавіші — стільки мс кадри йдуть з повною частотою (підсвітка, натиск). */
+const INPUT_HOT_MS = 400;
 const LIST = { x: 150, y: 60, w: 340, h: 352 };
 /** Найвужча смуга (одиниці макета), у якій ще ставимо бічні кнопки. */
 const RAIL_MIN_W = 80;
@@ -60,6 +74,29 @@ export class FeView {
   private dragHit: Hit | null = null;
   private raf = 0;
   private t0 = performance.now();
+  /** Час останнього намальованого кадру, мс (rAF). */
+  private lastDraw = -1e9;
+  /** До якого часу (performance.now) малювати з повною частотою. */
+  private hotUntil = 0;
+  /** Останній кадр щось анімував (відблиски, ролик, підказка, 3D) — наступний теж потрібен. */
+  private animated = true;
+  /** Лічильники для заміру (`window.nfs5menu.view.drawn`): намальовано кадрів / тіків rAF. */
+  drawn = 0;
+  ticks = 0;
+  /** Останній кадр мав лише повільну анімацію (відблиски) — наступний не частіше за `SLOW_FPS`. */
+  private animatedSlow = false;
+  /** Щось на екрані рухається — малювати наступний кадр (викликають painter, ролики, 3D). */
+  animate = (): void => {
+    this.animated = true;
+  };
+  /** Повільна анімація (відблиск рамки): кадри не частіше за `SLOW_FPS`. */
+  animateSlow = (): void => {
+    this.animatedSlow = true;
+  };
+  /** Стан змінився — перемалювати; `ms` — ще стільки часу з повною частотою (коротка анімація). */
+  invalidate(ms = 0): void {
+    this.hotUntil = Math.max(this.hotUntil, performance.now() + ms, this.lastDraw + 1);
+  }
   /** Прямокутник сцени на екрані (CSS-пікселі). */
   rect = { x: 0, y: 0, s: 1 };
   /**
@@ -76,7 +113,7 @@ export class FeView {
    * Телефон: бічні кнопки у вільних смугах обабіч сцени, а кнопки сцени — таблички (власна адаптація). Типово —
    * дотиковий екран чи низьке вікно (ландшафт телефона); смуги мають бути не вужчі за `RAIL_MIN_W` одиниць макета.
    */
-  railsWanted: () => boolean = () => matchMedia('(pointer: coarse)').matches || innerHeight < 500;
+  railsWanted: () => boolean = phoneLike;
   /** Чи були бічні кнопки в останньому кадрі (список тоді більший). */
   plates = false;
   /** Смуги останнього кадру з бічними кнопками. */
@@ -154,14 +191,46 @@ export class FeView {
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', this.onKey);
-    const loop = () => {
+    // Будь-яке введення — кадри з повною частотою ще трохи (підсвітка, натиск, підказка).
+    const hot = () => this.invalidate(INPUT_HOT_MS);
+    for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave', 'wheel'])
+      this.canvas.addEventListener(ev, hot, { passive: true });
+    window.addEventListener('keydown', hot);
+    window.addEventListener('resize', hot);
+    this.unhot = () => {
+      window.removeEventListener('keydown', hot);
+      window.removeEventListener('resize', hot);
+    };
+    const loop = (now: number) => {
       this.raf = requestAnimationFrame(loop);
-      this.render();
+      this.tick(now);
     };
     this.raf = requestAnimationFrame(loop);
   }
 
+  private unhot: () => void = () => {};
+
+  /**
+   * Тік rAF: малювати лише коли треба (стан змінився, введення, анімація) і не частіше за ліміт; коли все стоїть —
+   * `IDLE_FPS`. Схована вкладка — rAF стоїть сам (нічого не малюється й не декодується).
+   */
+  private tick(now: number): void {
+    this.ticks++;
+    const fps = phoneLike() ? FPS_PHONE : FPS_PC;
+    const since = now - this.lastDraw;
+    // −2 мс: rAF на 60 Гц приходить через 16,6 мс — кадр на 30 к/с через раз, а не через два.
+    if (since < 1000 / fps - 2) return;
+    const wanted = this.animated || now < this.hotUntil || this.drop !== null;
+    if (!wanted && since < 1000 / (this.animatedSlow ? SLOW_FPS : IDLE_FPS) - 2) return;
+    this.lastDraw = now;
+    this.animated = false;
+    this.animatedSlow = false;
+    this.drawn++;
+    this.render();
+  }
+
   setPainter(p: Painter): void {
+    this.invalidate(INPUT_HOT_MS);
     this.closeInput();
     this.modal = null;
     this.painter = p;
@@ -173,6 +242,7 @@ export class FeView {
 
   /** Розкрити випадний список під кнопкою (ComboBox, ColorBox). */
   openDrop(o: DropOpts): void {
+    this.invalidate(INPUT_HOT_MS);
     this.list = null;
     // Телефон: список випадає з бічної кнопки, більший; межі — уся ширина екрана.
     const rr = this.plates && this.railsAt ? this.painter?.railRect?.(o.item) : null;
@@ -190,6 +260,7 @@ export class FeView {
 
   /** Відкрити список варіантів. */
   openList(title: string, labels: string[], index: number, pick: (i: number) => void, swatches?: string[]): void {
+    this.invalidate(INPUT_HOT_MS);
     const visible = Math.floor((LIST.h - 24) / rowHeight());
     this.list = { title, labels, swatches, index, scroll: Math.max(0, Math.min(index - (visible >> 1), labels.length - visible)), pick };
   }
@@ -199,12 +270,14 @@ export class FeView {
    * Поле зникає при зміні екрана.
    */
   openModal(m: Modal): void {
+    this.invalidate(INPUT_HOT_MS);
     this.list = null;
     this.drop = null;
     this.modal = m;
   }
 
   closeModal(): void {
+    this.invalidate(INPUT_HOT_MS);
     this.modal = null;
   }
 
@@ -256,6 +329,7 @@ export class FeView {
   destroy(): void {
     this.closeInput();
     cancelAnimationFrame(this.raf);
+    this.unhot();
     window.removeEventListener('keydown', this.onKey);
     this.canvas.remove();
     this.safe.remove();
@@ -306,7 +380,7 @@ export class FeView {
       this.plates = !!rails;
       this.railsAt = rails;
     }
-    const st: DrawState = { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null, mouse, plates: !!rails };
+    const st: DrawState = { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null, mouse, plates: !!rails, animate: this.animate, animateSlow: this.animateSlow };
     if (this.painter) this.hits = this.painter.draw(fg, st);
     if (this.drop && !this.dropOuter) this.drop.draw(fg);
     if (this.list) this.drawList(fg);
@@ -325,6 +399,7 @@ export class FeView {
     g.drawImage(this.frame, Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
     const cover = this.cover();
     if (cover !== undefined) {
+      this.animated = true;
       const cw = this.canvas.width, ch = this.canvas.height;
       g.fillStyle = '#000';
       g.fillRect(0, 0, cw, ch);

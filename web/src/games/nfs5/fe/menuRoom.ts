@@ -51,6 +51,14 @@ export class MenuRoom {
   movieFrame: (() => CanvasImageSource | null) | null = null;
   /** Час останнього кадру кімнати, мс (налагодження). */
   frameMs = 0;
+  /** Кімната в останньому кадрі змінилась (камера, машина, згасання, текстури) — меню малює й наступний кадр. */
+  moving = false;
+  /** Підпис останнього намальованого кадру: той самий — малювати не треба (полотно WebGL тримає кадр). */
+  private drawnSig = NaN;
+  private size = new THREE.Vector2();
+  /** Кадрів кімнати намальовано / пропущено (налагодження, заміри). */
+  drawn = 0;
+  skipped = 0;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -100,6 +108,8 @@ export class MenuRoom {
 
   /** Звук події гаража (слот `fesfx.bnk`). */
   onSound: ((slot: number) => void) | null = null;
+  /** Поле `NFS5.3DCAR` макета (640×480) — межі зон гаража; null — увесь макет. Задає fe/index.ts. */
+  widget: { x: number; y: number; w: number; h: number } | null = null;
   /** `Car.Roof` (дах складено) для гаража — задає fe/index.ts. */
   roof: { get(): boolean; set(down: boolean): void } | null = null;
 
@@ -129,6 +139,7 @@ export class MenuRoom {
     if (!room || this.fading !== 0 || room.fade < 1) return null;
     room.onSound = this.onSound;
     room.roof = this.roof;
+    room.widget = this.widget;
     return room;
   }
 
@@ -221,11 +232,8 @@ export class MenuRoom {
     const gl = this.renderer;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const size = gl.getSize(new THREE.Vector2());
+    const size = gl.getSize(this.size);
     if (size.x !== w || size.y !== h) gl.setSize(w, h, false);
-    gl.setScissorTest(false);
-    gl.setClearColor(0x000000, 1);
-    gl.clear();
     // Кімната — на весь екран (як заїзд), макет меню лишається 4:3 по центру: вертикальне поле зору кімнати (FOV
     // оригіналу на висоту 480) розширюємо на поля зверху й знизу, з боків сцена просто продовжується.
     const cam = room.camera;
@@ -235,15 +243,61 @@ export class MenuRoom {
     cam.fov = (2 * Math.atan(Math.tan((fov * Math.PI) / 360) * k) * 180) / Math.PI;
     cam.aspect = w / h;
     cam.updateProjectionMatrix();
+    // Кадр той самий, що вже на екрані (камера стоїть, машина не крутиться, ролика немає), — не малювати.
+    const sig = sceneSignature(room, w, h) + (frame ? Math.random() : 0);
+    this.moving = sig !== this.drawnSig;
+    if (!this.moving && gl.info.render.frame === this.drawnFrame) {
+      cam.fov = fov;
+      this.skipped++;
+      return true;
+    }
+    gl.setScissorTest(false);
+    gl.setClearColor(0x000000, 1);
+    gl.clear();
     gl.setViewport(0, 0, w, h);
     room.render(gl);
+    this.drawnSig = sig;
+    this.drawnFrame = gl.info.render.frame;
+    this.drawn++;
     cam.fov = fov;
     this.frameMs = performance.now() - t0;
     return true;
   }
 
+  /** Номер кадру рендерера після нашого малювання: інший — полотно перемалював хтось інший (машина меню). */
+  private drawnFrame = -1;
+
   destroy(): void {
     this.wanted = 'ID_NONE';
     this.drop();
   }
+}
+
+/**
+ * Підпис кадру кімнати: камера, видимі вузли (положення, поворот, масштаб), версії текстур (картинки щита зали трас),
+ * непрозорість, згасання, розмір. Обхід видимих вузлів — десятки мікросекунд; збіг підпису — кадр не змінився.
+ */
+export function sceneSignature(room: Pick<FeRoom, 'scene' | 'camera' | 'fade'>, w: number, h: number): number {
+  room.scene.updateMatrixWorld();
+  const cam = room.camera;
+  cam.updateMatrixWorld();
+  let sig = room.fade * 7.13 + w * 0.0137 + h * 0.0291 + cam.fov * 0.53 + cam.aspect * 0.71;
+  const ce = cam.matrixWorld.elements;
+  for (let i = 0; i < 16; i++) sig += ce[i] * (i + 1.618);
+  let n = 0;
+  room.scene.traverseVisible((o) => {
+    n++;
+    const e = o.matrixWorld.elements;
+    sig += e[0] * 0.7 + e[1] * 0.37 + e[2] * 0.9 + e[5] * 0.31 + e[10] * 0.23 + e[12] * 1.1 + e[13] * 1.3 + e[14] * 1.7;
+    const l = o as THREE.Light;
+    if (l.isLight) sig += l.intensity * 0.29 + l.color.r * 0.11 + l.color.g * 0.13 + l.color.b * 0.17;
+    const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (!mat) return;
+    for (const m of Array.isArray(mat) ? mat : [mat]) {
+      sig += m.opacity * 0.41 + (m.visible ? 0.17 : 0);
+      const map = (m as THREE.MeshBasicMaterial).map;
+      if (map) sig += map.version * 0.37;
+    }
+  });
+  return sig + n * 0.059;
 }

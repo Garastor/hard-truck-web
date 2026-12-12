@@ -190,6 +190,10 @@ export interface DrawState {
    * бічні кнопки у вільних смугах обабіч сцени (`drawRails`); значення списку — на його бічній кнопці.
    */
   plates?: boolean;
+  /** Кадр щось анімує (відблиски, анімовані кнопки, підказка) — викликати, щоб меню малювало й наступний (fe/view.ts). */
+  animate?: () => void;
+  /** Повільна анімація (відблиск, що біжить рамкою) — кадри рідше (fe/view.ts `SLOW_FPS`). */
+  animateSlow?: () => void;
 }
 
 /** Вільні смуги обабіч сцени в координатах макета: ліва [l0, l1], права [r0, r1] (x < 0 і x > 640). */
@@ -296,6 +300,8 @@ export class ScreenPainter {
     // проявляється за 64 (~0,5 с); тло біле з непрозорістю до 75 %, чорна рамка й текст Univers8b, перенос за 310.
     // Лише миша (на дотику курсора немає).
     const h = !st.open && st.mouse && st.hover && hits.find((x) => x.item === st.hover)?.help;
+    // Підказка ще не проявилась повністю — кадри потрібні (поки миша стоїть, введення їх не дає).
+    if (h && st.mouse && st.mouse.still < TIP_DELAY + TIP_FADE) st.animate?.();
     if (h && st.mouse && st.mouse.still >= TIP_DELAY) {
       const a = Math.min(1, (st.mouse.still - TIP_DELAY) / TIP_FADE);
       const f = this.font(FONT_HELP);
@@ -376,14 +382,14 @@ export class ScreenPainter {
         const h = layNum(it, 'height', 0);
         g.strokeStyle = 'rgba(255,255,255,0.18)';
         g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-        glint(g, x, y, w, 1, st.time, it.index);
+        glint(g, x, y, w, 1, st, it.index);
         break;
       }
       case 'NFS5.GLINTYLINE': {
         const [w, h] = layPair(it, 'size') ?? [1, 1];
         g.fillStyle = argbCss(layNum(it, 'color', 0) >>> 0);
         g.fillRect(x, y, w, h);
-        glint(g, x, y, w, h, st.time, it.index);
+        glint(g, x, y, w, h, st, it.index);
         break;
       }
       case 'NFS5.GOURAUDBOX': {
@@ -540,7 +546,7 @@ export class ScreenPainter {
     }
     const argb = !on ? layNum(it, 'disabledcolor', 0x30ff0000) : hot || sel ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000);
     bar(g, it, x, y, w, h, argb >>> 0);
-    if (hot) glint(g, x, y, w, 1, st.time, it.index);
+    if (hot) glint(g, x, y, w, 1, st, it.index);
     const ty = y + Math.round((h - f.height) / 2);
     f.draw(g, t, x + 7, ty + 1, 'rgba(0,0,0,0.6)');
     f.draw(g, t, x + 6, ty, on ? '#ffffff' : 'rgba(255,255,255,0.45)');
@@ -571,7 +577,7 @@ export class ScreenPainter {
       return;
     }
     bar(g, it, x, y, w, h, (hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000)) >>> 0);
-    if (hot) glint(g, x, y, w, 1, st.time, it.index);
+    if (hot) glint(g, x, y, w, 1, st, it.index);
     const split = nolabel === 0 && label ? Math.round(lf.measure(label)) + 6 : 0;
     if (nolabel !== 3 && label) {
       const ly = y + Math.round((h - lf.height) / 2);
@@ -664,7 +670,7 @@ export class ScreenPainter {
         const hot = st.hover === it || st.open === it;
         const sel = !!this.bind.selected?.(it);
         bar(g, BAR_RAIL, x0, y, w, h, (r.off ? RAIL_OFF : hot || sel ? 0xffffbb00 : 0xffbc0000) >>> 0);
-        if (hot && !r.off) glint(g, x0, y, w, 1, st.time, it.index);
+        if (hot && !r.off) glint(g, x0, y, w, 1, st, it.index);
         const cyc = r.combo ? RAIL_CYCLE_W : 0;
         // Підпис: назва поля (у кнопки — її текст), збільшений шрифт; не влазить — два рядки, далі трикрапка.
         const label = this.str(it).replace(/:\s*$/, '');
@@ -769,6 +775,8 @@ export class ScreenPainter {
     const ticks = layNum(it, `${k}totalticks`, 0);
     // Тіки — *гіпотеза*: 60 за секунду; кадри по колу.
     const n = b - a + 1;
+    // Кадр спрайта триває ticks/n тактів (60 за с): довший за 1/20 с — досить повільної частоти меню.
+    if (n > 1 && ticks > 0) (ticks / n / 60 >= 0.05 ? st.animateSlow : st.animate)?.();
     const frame = n > 1 && ticks > 0 ? a + (Math.floor((st.time * 60) / Math.max(1, ticks / n)) % n) : a;
     const s = sh.get(frame) ?? sh.get(a);
     if (!s) return;
@@ -845,10 +853,12 @@ function bar(g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, w: 
   g.fillRect(x, y, w - 3, 1);
 }
 
-function glint(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, time: number, seed: number): void {
+function glint(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, st: DrawState, seed: number): void {
   const horizontal = w >= h;
   const len = horizontal ? w : h;
   if (len < 8) return;
+  st.animateSlow?.();
+  const time = st.time;
   const period = 2.4 + (seed % 5) * 0.37;
   const p = ((time + seed * 0.61) % period) / period;
   const c = p * (len + 60) - 30;

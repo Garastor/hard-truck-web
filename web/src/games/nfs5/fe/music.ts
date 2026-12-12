@@ -93,9 +93,13 @@ function startTrack(kind: MusicKind, index: number): void {
   if (!list?.length) return;
   const { ctx: c, gain: g } = audio();
   const [, bytes] = list[index % list.length];
-  const { info, data } = decodeAsf(bytes);
-  const buf = c.createBuffer(info.channels, info.samples, info.rate);
-  data.forEach((ch, k) => buf.copyToChannel(ch as Float32Array<ArrayBuffer>, k));
+  // Одразу в канали буфера (без проміжних масивів — удвічі менше пам'яті на піку); декодується лише трек, що грає.
+  let buf: AudioBuffer | null = null;
+  decodeAsf(bytes, (info) => {
+    buf = c.createBuffer(info.channels, Math.max(1, info.samples), info.rate);
+    return Array.from({ length: info.channels }, (_, k) => buf!.getChannelData(k));
+  });
+  if (!buf) return;
   const node = c.createBufferSource();
   node.buffer = buf;
   node.connect(g);
