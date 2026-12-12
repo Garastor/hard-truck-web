@@ -904,7 +904,14 @@ export class Car {
   setBody(left: number[], up: number[], fwd: number[], omega: number[]): void {
     this.free = up[1] <= 0.7;
     this.omega.fill(0);
-    if (!this.free) return;
+    if (!this.free) {
+      // Кінематика: тангаж і крен — складові ω у системі кузова (об/с), рискання — світова y.
+      const [x, y, z, w] = this.q;
+      const b = rotVec([-x, -y, -z, w], omega[0], omega[1], omega[2]);
+      this.pitchRate = clamp(b[0] / (2 * Math.PI), 0.75);
+      this.rollRate = clamp(-b[2] / (2 * Math.PI), 0.75);
+      return;
+    }
     this.q = quatFromBasis(left, up, fwd);
     for (let k = 0; k < 3; k++) this.omega[k] = omega[k];
     this.anglesFromQuat();
@@ -955,8 +962,9 @@ export class Car {
 
   /**
    * Тверде тіло на землі (`0x49bd40` → `0x496610` → `0x495f30`): гравітація, поштовх у середній точці дотику кузова
-   * з площиною дороги, тертя, виштовхування. Маса — 1 (ділиться в формулах), обернений момент інерції — 1/6
-   * (ГІПОТЕЗА: I = 6m, як у збиваних предметів; поля `.sim` для інерції немає).
+   * з площиною дороги, тертя, виштовхування. Маса — 1 (ділиться в формулах), момент інерції — 2 (ГІПОТЕЗА: поля
+   * `.sim` для інерції немає; I = 2m дає стрибок кутової швидкості при ударі дахом об укіс, як у записі 202240 на
+   * 58,63 с: 0,45 проти 0,41 об/с; I = 6m — 0,21).
    */
   private rigid(n: number, road: number, nrm: number[]): void {
     if (!n) {
@@ -995,7 +1003,7 @@ export class Car {
       const vp = [v[0] + w[1] * r[2] - w[2] * r[1], v[1] + w[2] * r[0] - w[0] * r[2], v[2] + w[0] * r[1] - w[1] * r[0]];
       const vn = vp[0] * nrm[0] + vp[1] * nrm[1] + vp[2] * nrm[2];
       const rn = [r[1] * nrm[2] - r[2] * nrm[1], r[2] * nrm[0] - r[0] * nrm[2], r[0] * nrm[1] - r[1] * nrm[0]];
-      const invI = 1 / 6, invM = 1;
+      const invI = 1 / 2, invM = 1;
       const j = 0.3 * (-vn / (invI * (rn[0] ** 2 + rn[1] ** 2 + rn[2] ** 2) + invM / 4));
       if (j >= 0.001) {
         // Тертя: проти дотичної швидкості точки, μ·j, не більше, ніж її погасити. μ — `0x5d0b94[поверхня]` (на 4 байти
