@@ -24,14 +24,17 @@ import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartP
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
-import { parseCrp, type Crp } from './formats/crp';
+import { articleMeshes, articleTransform, parseCrp, type Crp, type CrpArticle } from './formats/crp';
+import { parseAnimDefs, type AnimDef } from './formats/animdefs';
+import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
+import { CollisionSound, ITEM_SLOTS } from './audio/collisionSound';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseFlareDat } from './formats/flareDat';
 import { parseTpg, type Tpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
 import { loadPaintKit } from './render/carPaint';
-import { articleTypeCode, buildCar, buildTrack, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
+import { articleTypeCode, buildCar, buildTrack, isTemplate, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
 import { randomDriver, type CarDriver, type DriverMode, type DriverView } from './render/carDriver';
 import { buildSkidMarks, type CarSkids } from './render/skidMarks';
 import type { ClrSection } from './formats/clr';
@@ -465,7 +468,21 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const trackFsh = parseFsh(fshRaw);
   // Масиви текстур траси (менше викликів малювання) — лише з WebGL2; `&layers=0` — старий шлях (порівняння).
   const layers = renderer.capabilities.isWebGL2 && params.get('layers') !== '0';
-  const trackScene = buildTrack(crp, trackFsh, [...(startText && !course ? sceneObjects(parseScn(startText)) : []), ...missionObjects], { layers });
+  // Збивані предмети (`animdefs.txt` collideType=kSmackable, physics/smack.ts): розставлені статті з таким тегом — не в
+  // злиту трасу й не в поверхню землі, а окремими тілами (не більше 125, як `0x4888b0`).
+  const animDefs = parseAnimDefs((await tryText('Track/animdefs.txt')) ?? '');
+  const smackArts: { a: CrpArticle; def: AnimDef; tr: Float32Array }[] = [];
+  if (params.get('smack') !== '0')
+    for (const a of crp.articles) {
+      const code = articleTypeCode(crp, a);
+      const def = code ? animDefs.get(code) : undefined;
+      const tr = articleTransform(crp, a, 0);
+      if (!def || def.collide !== 'smackable' || !tr || isTemplate(crp, a, new THREE.Matrix4().fromArray(tr))) continue;
+      if (smackArts.length < 125) smackArts.push({ a, def, tr });
+    }
+  const smackSet = new Set(smackArts.map((o) => o.a));
+  const staticCrp = smackSet.size ? { ...crp, articles: crp.articles.filter((a) => !smackSet.has(a)) } : crp;
+  const trackScene = buildTrack(staticCrp, trackFsh, [...(startText && !course ? sceneObjects(parseScn(startText)) : []), ...missionObjects], { layers });
   // Небо й туман траси (render/sky.ts); `&sky=0` — без них.
   let atmosphere: TrackAtmosphere | null = null;
   let skyBin: SkyBin | null = null;
@@ -484,7 +501,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       console.warn('Небо траси не завантажено', e);
     }
   }
-  const ground = new Ground(crp);
+  const ground = new Ground(staticCrp);
   // Світло машин на трасі (`.map`, відблиски `.env`; render/carLight.ts) — до того, як машини з'являться в сцені.
   const carLighting = mapRaw
     ? trackCarLight(
@@ -950,6 +967,111 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
   }
 
+  // Збивані предмети: тіло на статтю (physics/smack.ts) і модель — сітки статті в світі, зсунуті до центру коробки.
+  const smack = new SmackWorld(ground);
+  const smackViews: { root: THREE.Group; r: number }[] = [];
+  if (smackArts.length) {
+    // Матеріали — з окремої збірки цих статей (ті самі налаштування, що в трасі); її злиті сітки не потрібні.
+    const lib = buildTrack({ ...crp, articles: smackArts.map((o) => o.a) }, trackFsh);
+    const mats = new Map<string, THREE.Material>();
+    lib.group.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !mats.has(m.name)) mats.set(m.name, m);
+      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+    });
+    for (const { a, def, tr } of smackArts) {
+      const meshes = articleMeshes(crp, a, 0);
+      const body = smackBody(meshes, tr);
+      if (!body) continue;
+      const M = new THREE.Matrix4().fromArray(tr);
+      const center = body.center;
+      const v = new THREE.Vector3();
+      const it = smack.add(def.tag, def.audio, def.mass, center, body.quat, body.half);
+      // Сітки — у світі порту відносно центру: модель = позиція·(обертання відносно старту).
+      const byMat = new Map<number, typeof meshes>();
+      for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
+      const root = new THREE.Group();
+      root.position.copy(it.pos);
+      for (const [mi, list] of byMat) {
+        const mat = crp.materials[mi];
+        const material = mat ? mats.get(`${mat.name} ${mat.texture}`) : undefined;
+        if (!material) continue;
+        const n = list.reduce((k, m) => k + m.positions.length / 3, 0);
+        const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2);
+        const withN = list.every((m) => m.normals), withC = list.every((m) => m.colors);
+        const nor = withN ? new Float32Array(n * 3) : null;
+        const col = withC ? new Uint8Array(n * 4) : null;
+        const nm = new THREE.Matrix3().getNormalMatrix(M);
+        let k = 0;
+        for (const m of list)
+          for (let i = 0; i < m.positions.length / 3; i++, k++) {
+            v.fromArray(m.positions, i * 3).applyMatrix4(M);
+            pos.set([v.x - center.x, v.y - center.y, -v.z - center.z], k * 3);
+            uv.set([m.uvs[i * 2], m.uvs[i * 2 + 1]], k * 2);
+            if (nor && m.normals) {
+              v.fromArray(m.normals, i * 3).applyMatrix3(nm).normalize();
+              nor.set([v.x, v.y, -v.z], k * 3);
+            }
+            if (col && m.colors) col.set(m.colors.subarray(i * 4, i * 4 + 4), k * 4);
+          }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
+        g.computeBoundingSphere();
+        const mesh = new THREE.Mesh(g, material);
+        if ((material as THREE.MeshBasicMaterial).transparent) mesh.renderOrder = 1;
+        root.add(mesh);
+      }
+      scene.add(root);
+      smackViews.push({ root, r: body.half.length() });
+    }
+  }
+  const smackQ0inv = smack.items.map((it) => it.quat0.clone().invert());
+  /** Удари предметів за крок: машини гонки (гравець — перший) і трафік (кінематичні, без віддачі). */
+  const smackHitters = (): SmackHitter[] => {
+    const list: SmackHitter[] = [];
+    const add = (c: Car, dynamic: boolean) => {
+      const [w, h, l] = c.p.geo.size;
+      list.push({ pos: c.pos, vel: c.vel, yaw: c.yaw, half: [w / 2, h / 2, l / 2], bottom: c.p.geo.wheelRadius - SMACK_CLEARANCE, mass: c.p.mass, dynamic });
+    };
+    add(car, true);
+    for (const o of opponents) add(o.car, true);
+    traffic?.cars.forEach((t, i) => {
+      if (!t.hidden && trafficBodies[i]) add(trafficBodies[i], false);
+    });
+    return list;
+  };
+  let collSound: CollisionSound | null = null;
+  const stepSmack = () => {
+    if (!smack.items.length) return;
+    for (const h of smack.step(STEP, smackHitters())) {
+      const it = smack.items[h.item];
+      if (h.player) {
+        car.impact = Math.max(car.impact, h.force / 3);
+        car.damage?.hit(h.nx, h.nz, car.yaw, h.force);
+      }
+      // Звук — з черги машини гравця й найближчих (тут — гравця й суперників у 60 м; ГІПОТЕЗА).
+      const hc = h.player ? car : null;
+      if (hc || Math.hypot(it.pos.x - car.pos[0], it.pos.z - car.pos[2]) < 60) collSound?.hit(ITEM_SLOTS[it.audio] ?? 112, h.player ? h.force : h.force * 0.5);
+    }
+  };
+  const smackCam = new THREE.Vector3();
+  /** Щокадру: модель за тілом; далі за дальність огляду (як предмети траси) — не малюється. */
+  const updateSmack = (viewDistance = Infinity) => {
+    camera.getWorldPosition(smackCam);
+    smack.items.forEach((it, i) => {
+      const v = smackViews[i];
+      if (!v) return;
+      v.root.visible = smackCam.distanceTo(it.pos) - v.r < viewDistance;
+      if (!v.root.visible) return;
+      v.root.position.copy(it.pos);
+      v.root.quaternion.copy(it.quat).multiply(smackQ0inv[i]);
+    });
+    collSound?.flush();
+  };
+
   // Керування, HUD.
   // Опції керування з меню (`nfs5.fe.v1`, fe/index.ts): педалі, кермо нахилом, чутливість, розмір кнопок, камера.
   const fe = readFeOptions();
@@ -1310,6 +1432,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let recorded = false;
   let usedAutopilot = params.has('auto');
   const tick = () => {
+    tickCore();
+    if (!replay) stepSmack();
+  };
+  const tickCore = () => {
     if (replay) {
       playReplay();
       return;
@@ -1835,6 +1961,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         800,
         car.p.redline + 50,
       );
+      // Удари (audio/collisionSound.ts) — банк SND_coll.
+      const coll = await source.read('Sounds/SND_coll.bnk').catch(() => null);
+      if (coll) collSound = new CollisionSound(audio, out, parseBnk(coll));
       await audio.resume();
     } catch (e) {
       console.warn('Звук двигуна не запущено', e);
@@ -2038,6 +2167,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       siren.update(traffic.cars.filter((c) => c.chase >= 0).map((c) => Math.hypot(c.x - car.pos[0], c.y - car.pos[1], c.z - car.pos[2])).sort((a, b) => a - b));
     updateAllFx(paused ? 0 : dt);
     updateCones(paused ? 0 : dt);
+    updateSmack(viewDistanceAt(viewKey, cameraSlice(), viewLevel));
     missionMsgTime = Math.max(0, missionMsgTime - dt);
     draw(dt);
   });
@@ -2050,6 +2180,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     car,
     ground,
     walls,
+    /** Збивані предмети (physics/smack.ts) і їхні моделі. */
+    smack,
+    smackViews,
     slices,
     path,
     race,
@@ -2143,6 +2276,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         time('fx', () => {
           updateAllFx(1 / 60);
           updateCones(1 / 60);
+          updateSmack(viewDistanceAt(viewKey, cameraSlice(), viewLevel));
         });
         time('shadows', updateShadows);
         time('track', () => trackScene.update?.(camera, 1 / 60, viewDistanceAt(viewKey, cameraSlice(), viewLevel)));
