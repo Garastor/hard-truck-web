@@ -200,7 +200,13 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
       }
     }
     expect(ev[0].rivals.map((r) => r.driver)).toEqual([31, 32, 33, 34, 35, 36, 37]);
-    expect(ev[0].rivals[0]).toEqual({ driver: 31, car: 76, parts: [629, 42, 54, 50, 45, 27, 52, 56, 68, 39, 89] });
+    expect(ev[0].rivals[0]).toMatchObject({ driver: 31, car: 76, parts: [629, 42, 54, 50, 45, 27, 52, 56, 68, 39, 89] });
+    // Фарба суперника (0x4ebda0): кузов 004396, смуги 00d2ff/ffffff, салон 626364, без пакета й номера.
+    expect(ev[0].rivals[0]).toMatchObject({
+      body: { r: 0x00, g: 0x43, b: 0x96 }, s1: { r: 0x00, g: 0xd2, b: 0xff }, s2: { r: 255, g: 255, b: 255 },
+      interior: { r: 0x62, g: 0x63, b: 0x64 }, stripes: 0, number: -1,
+    });
+    expect(ev[17].rivals.map((r) => r.number)).toEqual([88, 7, 13, 29, 53, 68, 20]);
     expect(ev.filter((e) => e.era === 521).length).toBe(6);
     const first = ev[0];
     expect(en(first.nameId)).toBe('356 Challenge');
