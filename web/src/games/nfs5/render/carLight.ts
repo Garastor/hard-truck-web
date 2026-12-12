@@ -165,11 +165,12 @@ void main() {`,
             // кадрі оригіналу з сірою 356 — дах 163 на тлі ≈ 90 саме як змішування). v — як у Direct3D (рядки згори).
             // Етап 1 — BLENDTEXTUREALPHA(TEXTURE, CURRENT) (реверс §6ш): саме mix за альфою карти. Текстуру (рівень) обирає
             // сила матеріалу (`CrpMaterial.specular`): рівень 0 — карти немає (брезент, частина салону), 1 — FE, 2 — FESH.
-            // Окремий прохід (скло): кадр = mix(база·a + тло·(1 − a), s, s.a) — один вихід з альфою A = 1 − (1 − a)(1 − s.a)
-            // і кольором (база·a·(1 − s.a) + s·s.a)/A дає те саме за звичайного змішування. Непрозора гумка в текстурі скла
-            // (a = 1) отримує стільки ж відблиску, скільки кузов, а напівпрозоре скло — сповна (кадри оригіналу 73/74).
+            // Окремий прохід (скло) під текстурою скла: кадр = база·a + (1 − a)·mix(тло, s, s.a) — один вихід з альфою
+            // A = 1 − (1 − a)(1 − s.a) і кольором (база·a + (1 − a)·s·s.a)/A дає те саме за звичайного змішування. Непрозора
+            // гумка в текстурі скла (a = 1) лишається своєю, напівпрозоре скло світлішає наполовину (кадри оригіналу 73/74;
+            // прохід поверх скла білив гумку й «запалював» скло — кадр порту 77). ГІПОТЕЗА: порядок проходів не з'ясовано.
             sphere && spherePass
-              ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); float a = diffuseColor.a; float A = 1.0 - ( 1.0 - a ) * ( 1.0 - s.a ); if ( A > 0.0 ) outgoingLight = ( outgoingLight * a * ( 1.0 - s.a ) + s.rgb * s.a ) / A; diffuseColor.a = A; }'
+              ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); float a = diffuseColor.a; float A = 1.0 - ( 1.0 - a ) * ( 1.0 - s.a ); if ( A > 0.0 ) outgoingLight = ( outgoingLight * a + ( 1.0 - a ) * s.rgb * s.a ) / A; diffuseColor.a = A; }'
               : sphere
                 ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
                 : ''

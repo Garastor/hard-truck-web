@@ -1668,7 +1668,9 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       color: tex ? 0xffffff : 0x888888,
       alphaTest: glass || additive ? 0 : 0.03,
       transparent: glass || additive,
-      depthWrite: !glass && !additive,
+      // Скло (`CarWindow`) пише глибину: блок стану оригіналу запису глибини не вимикає, а без нього всі вікна (одна злита
+      // сітка) змішувались у довільному порядку — непрозора рамка дальнього вікна лягала поверх ближнього скла (кадр 75).
+      depthWrite: def?.name === 'CarWindow' || (!glass && !additive),
       side: THREE.FrontSide,
       ...(additive ? { blending: THREE.AdditiveBlending } : {}),
     });
