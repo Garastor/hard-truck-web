@@ -26,8 +26,29 @@ const YAW_DT = 1 / 48;
 const YAW_RAD = 6.4;
 /** Підгазовка при пониженні (передача 2…6 оригіналу = 1-а…5-а), об/тік. */
 const BLIP = [250, 200, 175, 150, 125];
-/** Множник зчеплення асфальту (суха таблиця `0x5d0d50`, рядок s1: вуличні, дощові, гоночні). */
-const ASPHALT = [1.0, 0.9, 1.1];
+/**
+ * Множник зчеплення за поверхнею (суха таблиця `0x5d0d50`, рядок на тип поверхні 0…11: вуличні, дощові, гоночні
+ * шини; 12+ — 1). Мокра `0x5d0e4c` — та сама з переставленими «вуличні ↔ дощові» (див. `surfaceGrip`).
+ * Типи (назви за текстурами — ГІПОТЕЗА): 1 асфальт, 2 гравій, 3 трава, 4 бруківка, 5 ґрунтовка, 6 вода, 7 настил,
+ * 8 лід, 9 сніг.
+ */
+const SURFACE_GRIP = [
+  [0.5, 0.5, 0.5], [1.0, 0.9, 1.1], [0.85, 0.9, 0.85], [0.7, 0.775, 0.625], [0.95, 0.9, 1.05], [0.85, 0.875, 0.8],
+  [0.7, 0.8, 0.6], [0.9, 0.9, 1.0], [0.6, 0.75, 0.5], [0.675, 0.75, 0.6], [0.85, 0.8, 0.95], [0.9, 0.85, 0.9],
+];
+
+/**
+ * Множник зчеплення колеса (`0x4a1900`): поверхня під колесом (молодші 4 біти), клас шин 0 вуличні / 1 дощові /
+ * 2 гоночні; мокро — таблиця з переставленими класами 0 ↔ 1. Суперникам гра сама міняє шини під погоду: у дощ
+ * вуличні → дощові, на сухому дощові → вуличні.
+ */
+export function surfaceGrip(surface: number, tireClass: number, wet: boolean, ai: boolean): number {
+  let c = tireClass;
+  if (ai && wet && c === 0) c = 1;
+  if (ai && !wet && c === 1) c = 0;
+  if (wet && c < 2) c = 1 - c;
+  return SURFACE_GRIP[surface & 15]?.[c] ?? 1;
+}
 
 export interface CarControls {
   steer: number; // −1 ліво … 1 право
@@ -157,6 +178,10 @@ export class Car {
   private fromNeutral = false;
   /** Відсічка палива на обмежувачі, тіки. */
   private cut = 0;
+  /** Відсічка обмежувача обертів зараз (звук двигуна грає її як повний газ, 0x4aa050). */
+  get limiterCut(): boolean {
+    return this.cut > 0;
+  }
   /**
    * Кузов (`0x499a70`): `dc4`/`dc8` — згладжені поздовжнє й бічне прискорення (`car+0xdc4`/`0xdc8`, знак оригіналу:
    * бічне — вправо); тангаж і крен — кути відносно площини дороги, рад (+ тангаж — ніс униз, + крен — правий бік униз);
@@ -197,6 +222,11 @@ export class Car {
   random = Math.random;
   /** Людина (відсічка 10–29 тіків) чи суперник (2–3). */
   human = true;
+  /**
+   * Мокра дорога для зчеплення (`DAT_00606ae0` і не під «стелею», `0x473330`): ставить заїзд за опадами (ГІПОТЕЗА:
+   * поріг опадів; тунелі не враховано).
+   */
+  wet = false;
 
   constructor(readonly p: CarSpec) {
     const w = p.geo.wheels;
@@ -571,10 +601,13 @@ export class Car {
     // Межі зчеплення (`0x4a1900`).
     const mu = p.grip;
     const base = u[1] * mu * G;
-    const surf = ASPHALT[p.tireClass] ?? 1; // ГІПОТЕЗА: матеріали CRP ще не зіставлено з поверхнями гри
+    // Поверхня — під кожним колесом окремо (`колесо+0x8c`).
+    const sg = (i: number) => surfaceGrip(this.wheels[i].surface, p.tireClass, this.wet, !this.human);
     const lim = [0, 0, 0, 0];
-    lim[0] = lim[1] = surf * p.weightFront * base * 0.5;
-    lim[2] = lim[3] = surf * (1 - p.weightFront) * base * 0.5;
+    lim[0] = sg(0) * p.weightFront * base * 0.5;
+    lim[1] = sg(1) * p.weightFront * base * 0.5;
+    lim[2] = sg(2) * (1 - p.weightFront) * base * 0.5;
+    lim[3] = sg(3) * (1 - p.weightFront) * base * 0.5;
     let dL = this.lastLong * p.cgHeight * 0.0204 * base / p.stiffness;
     if (throttle > 0 && vf > 1) dL *= Math.max(0, 1 - 10 * Math.abs(slip));
     lim[0] -= dL;
