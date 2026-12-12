@@ -36,7 +36,7 @@ import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
 import { parseTrn, type TrnEvent } from '../formats/trn';
-import { CHRON_FAMILIES, CHRON_FIRST_YEAR, CHRON_WIDTH, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
+import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
   ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
@@ -1264,9 +1264,9 @@ export async function runFrontEnd(
   const chrFamily = () => CHRON_FAMILIES.find((f) => f.callback === chrFam) ?? CHRON_FAMILIES[2];
   let chrOpenFiles: string[] = [];
   let chrOpenAt = 0;
-  let chrOpenKind: 'p' | 'M' = 'p';
-  let chrOpenYear = 0;
-  let chrScroll = 0;
+  /** Зсув картинки в полі перегляду (0x508310: тягнеться «рукою»; при зміні картинки не скидається, лише обмежується). */
+  const chrPan = { x: 0, y: 0 };
+  let chrPanDrag: { x: number; y: number; px: number; py: number } | null = null;
   /** Перетягування повзунка: x натиску й рік на той момент. */
   let chrDrag: { x: number; year: number } | null = null;
   /** Ролик хроніки `ch1…6.mad` (екран `chroniclemoviemain`; назв роликів у festrings немає — лише номер). */
@@ -1312,9 +1312,6 @@ export async function runFrontEnd(
     if (!files.length) return;
     chrOpenFiles = files;
     chrOpenAt = 0;
-    chrOpenKind = kind;
-    chrOpenYear = year;
-    chrScroll = 0;
     void show(kind === 'p' ? 'chrphoto' : 'chrpress');
   };
   /** Кнопки екрана хроніки (будуються заново при кожному показі). */
@@ -1330,17 +1327,8 @@ export async function runFrontEnd(
       };
       return [chrButton(91, 406, 130, 20, OWN.chronPrevMovie, step(-1)), chrButton(419, 406, 130, 20, OWN.chronNextMovie, step(1))];
     }
-    if (!chrOpenFiles.length) return [];
-    const n = chrOpenFiles.length;
-    const step = (d: number) => () => {
-      chrOpenAt = (chrOpenAt + d + n) % n;
-      void show(chrOpenKind === 'p' ? 'chrphoto' : 'chrpress', false);
-    };
-    const items = n > 1 ? [chrButton(91, 408, 130, 18, OWN.chronPrev, step(-1)), chrButton(419, 408, 130, 18, OWN.chronNext, step(1))] : [];
-    // Гортання — для сторінок, вищих за поле (преса, деякі фото з трьох рядків).
-    const pic = chrPicture(chrOpenFiles[chrOpenAt]);
-    if (!pic || pic.height * (CHRON_WIDTH / pic.width) > 290) items.push(chrButton(245, 408, 150, 18, OWN.chronScroll, () => (chrScroll += 200)));
-    return items;
+    // Перегляд: значки інших картинок (ChroniclePictureIcon) і перетягування — віджети макета (drawCustom).
+    return [];
   };
 
   /** Кар'єра: випадкові машини з дозволених подією (*гіпотеза* — машин суперників з nfs5.trn не розібрано). */
@@ -2206,7 +2194,12 @@ export async function runFrontEnd(
         // перша, align=2 — правим краєм до x.
         if (careerScreen()) drawEraTabs(g);
         for (const it of layout.items) {
-          if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
+          if (it.id !== 'NFS5.CarLogo') continue;
+          if (name === 'chrphoto' || name === 'chrpress') {
+            drawChronLogo(g, layPair(it, 'pos')?.[0] ?? 320, layPair(it, 'pos')?.[1] ?? 86);
+            continue;
+          }
+          if (name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
           const [lw, lh] = layPair(it, 'size') ?? [100, 30];
           const fc = name === 'fprize' ? prizeCar() : name === 'factory' ? carById(mission()?.car ?? -1) : undefined;
@@ -2219,7 +2212,6 @@ export async function runFrontEnd(
         }
         if (name === 'location' && menuRoom.id !== 'ID_TRACK') drawTrackArt(g);
         if (name === 'records') drawRecords(g, layout);
-        if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
         if (name === 'chrmovie') drawChronMovie(g);
         if (name === 'career') drawRaces(g);
         if (name === 'factory') drawMissionInfo(g);
@@ -2555,6 +2547,12 @@ export async function runFrontEnd(
         break;
       case 'NFS5.CHRONICLESLIDER':
         drawChronSlider(g, it, x, y, w, h, hits);
+        break;
+      case 'NFS5.ChroniclePicture':
+        drawChronPicture(g, it, x, y, w, h, hits);
+        break;
+      case 'NFS5.ChroniclePictureIcon':
+        drawChronIcon(g, it, x, y, hits, st);
         break;
       case 'NFS5.FACTORYPIC': {
         const m = mission();
@@ -3004,7 +3002,7 @@ export async function runFrontEnd(
     if (knob) g.drawImage(knob, Math.round(knobX(chrYear)), y);
     hits.push({
       x, y, w, h, item: it, run: () => {}, help: '',
-      drag: (mx, phase) => {
+      drag: (mx, _my, phase) => {
         if (phase === 0) {
           const k = knobX(chrYear);
           chrDrag = { x: mx, year: mx >= k && mx <= k + 53 ? chrYear : clampYear(yearAt(mx)) };
@@ -3044,21 +3042,73 @@ export async function runFrontEnd(
     smallFont.draw(g, label, Math.round(320 - smallFont.measure(label) / 2), 411, '#ffffff');
   };
 
-  const drawChronPicture = (g: CanvasRenderingContext2D) => {
+  /**
+   * Картинка хроніки в полі ChroniclePicture (91,121 458×286; 0x508310): у власному розмірі, тягнеться «рукою» в межах
+   * [0, W−458] × [0, H−286] (фото 458 завширшки — лише вертикально, якщо вищі; сторінки преси — в обидва боки).
+   * Вужчі й нижчі за поле — по центру.
+   */
+  const drawChronPicture = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, w: number, h: number, hits: Hit[]) => {
     const file = chrOpenFiles[chrOpenAt];
-    if (!file) return;
-    const pic = chrPicture(file);
-    const f = smallFont;
-    const cap = `${chrOpenKind === 'p' ? OWN.chronPhoto : OWN.chronPress}, ${chrOpenYear}`;
-    f.draw(g, cap, Math.round(320 - f.measure(cap) / 2), 106, '#202020');
+    const pic = file ? chrPicture(file) : null;
     if (!pic) return;
-    // На ширину поля 458 (сторінки преси бувають ширші); вище за поле — прокрутка «гортати сторінку».
-    const k = CHRON_WIDTH / pic.width;
-    const h = 286;
-    const maxScroll = Math.max(0, pic.height * k - h);
-    if (chrScroll > maxScroll) chrScroll = chrScroll - 200 >= maxScroll ? 0 : maxScroll;
-    const sh = Math.min(h, pic.height * k);
-    g.drawImage(pic, 0, chrScroll / k, pic.width, sh / k, 91, 121, CHRON_WIDTH, sh);
+    const mx = Math.max(0, pic.width - w);
+    const my = Math.max(0, pic.height - h);
+    chrPan.x = Math.max(0, Math.min(mx, chrPan.x));
+    chrPan.y = Math.max(0, Math.min(my, chrPan.y));
+    const sw = Math.min(w, pic.width);
+    const sh = Math.min(h, pic.height);
+    g.drawImage(pic, chrPan.x, chrPan.y, sw, sh, x + Math.round((w - sw) / 2), y + Math.round((h - sh) / 2), sw, sh);
+    if (!mx && !my) return;
+    hits.push({
+      x, y, w, h, item: it, run: () => {}, help: '',
+      drag: (px, py, phase) => {
+        if (phase === 0) chrPanDrag = { x: px, y: py, px: chrPan.x, py: chrPan.y };
+        const d = chrPanDrag;
+        if (!d) return;
+        chrPan.x = Math.max(0, Math.min(mx, d.px - (px - d.x)));
+        chrPan.y = Math.max(0, Math.min(my, d.py - (py - d.y)));
+        if (phase === 2) chrPanDrag = null;
+      },
+    });
+  };
+
+  /**
+   * Значок картинки клітинки (ChroniclePictureIcon 41×25, `number` 0…3 знизу вгору; 0x508a…): зображення 0 файлу
+   * (сіре), під мишею — 1; під мишею рамка втиснута (фаска 3 пікс), інакше тінь 4 пікс; підпис — вкладення 0x6F
+   * зображення 0 («COUPE»), Univers7b, чорний, на y+27. Натиск — ця картинка стає поточною.
+   */
+  const drawChronIcon = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], st: DrawState) => {
+    const n = layNum(it, 'number', 0);
+    const file = chrOpenFiles[n];
+    if (!file) return;
+    const sh = getShapes(`${file}.fsh`, 'Chron');
+    const hot = st.hover === it;
+    const img = sh?.get(hot ? 1 : 0)?.canvas ?? sh?.get(0)?.canvas;
+    if (!hot) {
+      g.fillStyle = 'rgba(0,0,0,0.5)';
+      g.fillRect(x + 4, y + 4, 41, 25);
+    }
+    if (img) g.drawImage(img, x, y, 41, 25);
+    if (hot) {
+      g.fillStyle = 'rgba(0,0,0,0.6)';
+      g.fillRect(x - 3, y - 3, 47, 3);
+      g.fillRect(x - 3, y, 3, 28);
+      g.fillStyle = 'rgba(255,255,255,0.6)';
+      g.fillRect(x - 3, y + 25, 47, 3);
+      g.fillRect(x + 41, y - 3, 3, 28);
+    }
+    const label = sh?.get(0)?.image.text?.toUpperCase();
+    if (label) tinyFont.draw(g, label, Math.round(x + 20 - tinyFont.measure(label) / 2), y + 27, '#000');
+    hits.push({ x, y, w: 41, h: 25, item: it, run: () => (chrOpenAt = n), help: '' });
+  };
+
+  /** Логотип моделі над картинкою (CarLogo othersource=Chron): вкладення 0x6F зображення 1 — «NNfinallogosK» (0x4c1660). */
+  const drawChronLogo = (g: CanvasRenderingContext2D, cx: number, y: number) => {
+    const file = chrOpenFiles[chrOpenAt];
+    const tag = file ? getShapes(`${file}.fsh`, 'Chron')?.get(1)?.image.text : undefined;
+    const m = tag && /^(\d+)(finallogos\d)$/i.exec(tag);
+    if (!m) return;
+    drawLogo(g, { logo: m[2], logoIndex: Number(m[1]) }, cx, y, 640, 30, 'center');
   };
 
   /**
@@ -3081,7 +3131,7 @@ export async function runFrontEnd(
 
   /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
   const drawLogo = (
-    g: CanvasRenderingContext2D, c: CarRecord, x: number, y: number, w: number, h: number,
+    g: CanvasRenderingContext2D, c: Pick<CarRecord, 'logo' | 'logoIndex'>, x: number, y: number, w: number, h: number,
     align: 'left' | 'center' | 'right' = 'left',
   ) => {
     const sh = getShapes(`${c.logo}.fsh`);

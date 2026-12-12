@@ -309,7 +309,7 @@ export class FeView {
     if (h?.hit.drag) {
       this.dragHit = h.hit;
       this.canvas.setPointerCapture(e.pointerId);
-      h.hit.drag(x, 0);
+      h.hit.drag(x, y, 0);
       return;
     }
     this.down = h;
@@ -333,7 +333,7 @@ export class FeView {
       return;
     }
     if (this.drop) return this.drop.move(x, y, e.pointerType === 'mouse');
-    if (this.dragHit) return this.dragHit.drag!(x, 1);
+    if (this.dragHit) return this.dragHit.drag!(x, y, 1);
     if (e.pointerType === 'mouse' && !this.list) {
       const hv = this.hitAt(x, y, false)?.hit.item ?? null;
       if (hv && hv !== this.hover) playSfx(SFX.hover);
@@ -358,7 +358,7 @@ export class FeView {
     if (this.dragHit) {
       const dh = this.dragHit;
       this.dragHit = null;
-      return dh.drag!(x, 2);
+      return dh.drag!(x, y, 2);
     }
     if (this.drop) {
       const r = this.drop.up(x, y);

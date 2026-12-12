@@ -276,17 +276,12 @@ export const OWN = {
   careerTracksHint: 'заїзди події',
   careerSkill: ['легко', 'середньо', 'важко', 'дуже важко'],
   // Хроніка (fe/chronicle.ts)
-  chronPrev: '‹ попередня',
-  chronNext: 'наступна ›',
-  chronScroll: 'гортати сторінку',
   chronPrevMovie: '‹ попередній',
   chronNextMovie: 'наступний ›',
   chronMovie: (n: number, of: number) => `ролик ${n} із ${of}`,
   chronNoVideo: 'відео ще не під’єднано',
   chronVideoLoading: 'завантаження ролика…',
   chronVideoFailed: 'ролик не відтворено',
-  chronPhoto: 'фото',
-  chronPress: 'преса',
   // Гравці (fe/profiles.ts)
   playerNone: 'немає гравців — створи нового',
   playerEmpty: "введи ім'я",
