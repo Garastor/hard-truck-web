@@ -169,6 +169,13 @@ export class Car {
   steerUnits = 0;
   steerAngle = 0;
   automatic = true;
+  /**
+   * До старту (відлік, тіки ≤ 448): машина стоїть на решітці, коробка на нейтралі — газ лише крутить оберти, кермо
+   * повертає колеса; на старті (`held = false`) передача вмикається з тими обертами, що є (запис: 6400…7450 з повним
+   * газом, 0 без газу).
+   */
+  held = false;
+  private wasHeld = false;
   /** ABS (`cfg+0x24`) і антибукс (`cfg+0x20`) — з налаштувань заїзду. */
   abs = true;
   traction = true;
@@ -540,6 +547,34 @@ export class Car {
   }
 
   step(ground: Ground, walls: Walls | null): void {
+    if (!this.held) {
+      // Старт (тік > 448, `0x49dd20`): автомат сам вмикає першу (час перемикання f5 — двигун від'єднаний, оберти
+      // старту переходять у рушання через зчеплення, що ковзає); ручна лишається на нейтралі.
+      if (this.wasHeld && this.automatic && this.gear === 0) this.shift(1);
+      this.wasHeld = false;
+      return this.move(ground, walls);
+    }
+    this.wasHeld = true;
+    // Тримаємо на місці: крок на нейтралі (оберти, кермо, колеса), потім положення й швидкості — як були.
+    const pos = [...this.pos], q = this.q, yaw = this.yaw, pitch = this.pitch, roll = this.roll;
+    this.gear = 0;
+    this.shiftTicks = 0;
+    this.vel.fill(0);
+    this.yawRate = 0;
+    this.move(ground, walls);
+    this.pos.splice(0, 3, ...pos);
+    this.prevPos.splice(0, 3, ...pos);
+    this.q = this.prevQ = q;
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.roll = roll;
+    this.pitchRate = this.rollRate = 0;
+    this.vel.fill(0);
+    this.yawRate = 0;
+    for (const w of this.wheels) w.omega = 0;
+  }
+
+  private move(ground: Ground, walls: Walls | null): void {
     const p = this.p;
     const c = this.controls;
     const dt = STEP;
@@ -587,13 +622,13 @@ export class Car {
 
     // Керування (`0x49dd20`): задня на стоянці з гальмом, у задній педалі міняються.
     let throttle = c.throttle, brake = c.brake;
-    if (this.automatic) {
+    if (this.automatic && !this.held) {
       if (this.gear >= 0 && v < 0.2 && brake > 128 / 255 && throttle < 0.01) this.shift(-1);
       else if (this.gear < 0 && v < 0.2 && throttle > 0.5 && brake < 0.01) this.shift(1);
       else if (this.gear === 0 && throttle > 0) this.shift(1);
     }
     if (this.gear < 0) [throttle, brake] = [brake, throttle];
-    if (this.automatic) this.autoShift(v, throttle, slip);
+    if (this.automatic && !this.held) this.autoShift(v, throttle, slip);
 
     // Кермо (`0x49dd20`, `car+0xd94`): наздоганяє введення ≤12 од./тік.
     this.steerUnits += Math.max(-12, Math.min(12, -c.steer * 127 - this.steerUnits));
