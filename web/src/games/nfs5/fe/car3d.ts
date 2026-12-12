@@ -85,6 +85,8 @@ export class Car3d {
     const crpData = parseCrp(raw);
     const built = buildCar(crpData, tpg, tpg.styles[style] ?? null, shared, {
       paint: paint ? { kit, ...paint } : null,
+      // Гоночний номер (фарбування кар'єри, CHANGEDECAL) — картинки `racedecal` видно лише з `race`.
+      race: (paint?.raceNumber ?? -1) >= 0,
       // Водія в меню немає: у гаражі оригіналу салон порожній (знімки 20261212-0213*, двері відчинені).
       driver: null,
     });

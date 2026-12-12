@@ -7,6 +7,7 @@ import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
 import { H, W, type DrawState, type Hit } from './screen';
 import { playSfx, SFX } from './sfx';
+import type { Modal } from './colorEditor';
 
 export interface Painter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
@@ -36,6 +37,8 @@ export class FeView {
   private hover: LayItem | null = null;
   private down: { hit: Hit; part: number } | null = null;
   private list: ListState | null = null;
+  /** Модальна панель (редактор кольору): забирає весь ввід, поки відкрита. */
+  private modal: Modal | null = null;
   private listDrag: { y: number; scroll: number; moved: boolean } | null = null;
   private raf = 0;
   private t0 = performance.now();
@@ -92,6 +95,7 @@ export class FeView {
 
   setPainter(p: Painter): void {
     this.closeInput();
+    this.modal = null;
     this.painter = p;
     this.hover = null;
     this.down = null;
@@ -108,6 +112,15 @@ export class FeView {
    * Показати поле введення в логічному прямокутнику 640×480. `onInput` — на кожну зміну, `onEnter` — Enter.
    * Поле зникає при зміні екрана.
    */
+  openModal(m: Modal): void {
+    this.list = null;
+    this.modal = m;
+  }
+
+  closeModal(): void {
+    this.modal = null;
+  }
+
   openInput(x: number, y: number, w: number, h: number, value: string, maxLength: number, onInput: (v: string) => void, onEnter: () => void): void {
     this.closeInput();
     const el = document.createElement('input');
@@ -190,6 +203,7 @@ export class FeView {
     fg.clearRect(0, 0, W, H);
     if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null });
     if (this.list) this.drawList(fg);
+    if (this.modal) this.modal.draw(fg);
     const g = this.g;
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -239,6 +253,10 @@ export class FeView {
   private onDown = (e: PointerEvent): void => {
     e.preventDefault();
     const [x, y] = this.toLogical(e);
+    if (this.modal) {
+      this.canvas.setPointerCapture(e.pointerId);
+      return this.modal.down(x, y);
+    }
     if (this.list) {
       this.listDrag = { y, scroll: this.list.scroll, moved: false };
       this.canvas.setPointerCapture(e.pointerId);
@@ -251,6 +269,7 @@ export class FeView {
 
   private onMove = (e: PointerEvent): void => {
     const [x, y] = this.toLogical(e);
+    if (this.modal) return this.modal.move(x, y);
     if (this.list && this.listDrag) {
       const dy = y - this.listDrag.y;
       if (Math.abs(dy) > 4) this.listDrag.moved = true;
@@ -266,6 +285,7 @@ export class FeView {
 
   private onUp = (e: PointerEvent): void => {
     const [x, y] = this.toLogical(e);
+    if (this.modal) return this.modal.up(x, y);
     if (this.list) {
       const drag = this.listDrag;
       this.listDrag = null;
@@ -292,7 +312,8 @@ export class FeView {
   private onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape' && e.key !== 'Backspace') return;
     if (e.target instanceof HTMLInputElement) return;
-    if (this.list) {
+    if (this.modal) this.modal.cancel();
+    else if (this.list) {
       this.list = null;
       playSfx(SFX.listClose);
     } else this.onBack?.();

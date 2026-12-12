@@ -20,6 +20,8 @@ export interface Profile {
   picture: number;
   career: CareerState | null;
   factory: FactoryState | null;
+  /** 8 власних кольорів (0xRRGGBB, null — порожня клітинка; fe/paint.ts) — спільні для всіх машин гравця. */
+  colors?: (number | null)[];
 }
 
 export interface Players {
