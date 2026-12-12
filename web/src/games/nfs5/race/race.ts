@@ -32,6 +32,10 @@ export interface Racer {
   lapStart: number;
   /** Найбільше повних кіл (для часу кола). */
   lapsDone: number;
+  /** Машина іншого гравця мережевої гри (net/netRace.ts): без водія й кроку фізики — стан ставить мережа. */
+  remote?: boolean;
+  /** Без зіткнень з іншими машинами (мережа: «зіткнення — вимк.», гравець вийшов). */
+  ghost?: boolean;
 }
 
 export interface RaceOptions {
@@ -161,6 +165,7 @@ export class Race {
     if (go && !wasGo) for (const r of this.racers) if (!r.player) r.car.launch((4 + Math.floor(this.random() * 8)) / 2);
     for (const r of this.racers) {
       const c = r.car;
+      if (r.remote) continue;
       if (!r.player) r.driver.rubber = this.rubber(r);
       if (!r.player || autopilot || r.finish !== null) r.driver.drive(c, c.controls);
       if (!go) {
@@ -198,6 +203,7 @@ export class Race {
     const rs = this.racers;
     for (let i = 0; i < rs.length; i++)
       for (let j = i + 1; j < rs.length; j++) {
+        if (rs[i].ghost || rs[j].ghost) continue;
         const a = rs[i].car, b = rs[j].car;
         const dx0 = b.pos[0] - a.pos[0], dz0 = b.pos[2] - a.pos[2];
         if (dx0 * dx0 + dz0 * dz0 > 64 || Math.abs(b.pos[1] - a.pos[1]) > 3) continue;

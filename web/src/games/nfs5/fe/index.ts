@@ -34,6 +34,7 @@ import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
+import type { FeNet, FeNetFactory } from '../net/hooks';
 import { clearRecords, formatTime, loadRecords } from './records';
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
@@ -301,6 +302,11 @@ export async function runFrontEnd(
   ctx: GameContext,
   source: FileSource,
   startDrive: (opts: Omit<DriveOptions, 'onExit'>) => void,
+  /**
+   * Мережева гра (net/lobby.ts): лобі в екранах protocol/local/creategame/joingame; `screens` — відкрити ці екрани
+   * одразу, без вступу (повернення із заїзду мережевої гри на тій самій сторінці).
+   */
+  more: { net?: FeNetFactory; screens?: string[] } = {},
 ): Promise<void> {
   ctx.setStatus('Завантаження меню…');
   initMusic(source);
@@ -1243,7 +1249,9 @@ export async function runFrontEnd(
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
     | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays' | 'showcase'
-    | 'tdnew' | 'tdused' | 'tdsetup' | 'endofera' | 'koinfo';
+    | 'tdnew' | 'tdused' | 'tdsetup' | 'endofera' | 'koinfo'
+    // Мережева гра (net/lobby.ts).
+    | 'protocol' | 'mplocal' | 'mpcreate' | 'mpjoin' | 'mpsettings' | 'mplocation';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
@@ -1254,6 +1262,7 @@ export async function runFrontEnd(
     ffirst: 'factfirst', flicense: 'firstlicense', flevel: 'levelvictory', fbadge: 'levelbadge', fprize: 'FactoryVictory',
     fdone: 'factdone', players: 'selectname', newplayer: 'createplayer', knockout: 'knockout', qknockout: 'quickknockout',
     credits: 'credits', repair: 'repair',
+    protocol: 'protocol', mplocal: 'local', mpcreate: 'creategame', mpjoin: 'joingame', mpsettings: 'settingsMP', mplocation: 'locationMP',
   };
   const FACTORY_SCREENS: ScreenName[] = ['factory', 'fbrief', 'fmap', 'fteam', 'fwelcome', 'ffirst', 'flicense', 'flevel', 'fbadge', 'fprize', 'fdone'];
   const KO_SCREENS: ScreenName[] = ['knockout', 'qknockout', 'koinfo'];
@@ -1264,8 +1273,9 @@ export async function runFrontEnd(
   const soon = () => say(OWN.soon, 1400);
 
   // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
-  const SOON_CALLBACKS = new Set(['SETTYPEMULTIPLAYER', 'SELLPARTCALLBACK']);
-  const SOON_DEST = new Set(['protocol', 'advancedrepair', 'carsetupdesc', 'partsdesc.lay']);
+  // Мережева гра — лише з лобі (more.net).
+  const SOON_CALLBACKS = new Set(['SELLPARTCALLBACK', ...(more.net ? [] : ['SETTYPEMULTIPLAYER'])]);
+  const SOON_DEST = new Set(['advancedrepair', 'carsetupdesc', 'partsdesc.lay', ...(more.net ? [] : ['protocol'])]);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
@@ -1332,16 +1342,20 @@ export async function runFrontEnd(
     });
   };
 
-  const play = () => {
+  /** Заїзд швидких перегонів з вибору меню (і машина гравця мережевої гри). */
+  const quickOpts = (): Omit<DriveOptions, 'onExit'> => {
     const c = car();
-    save(s);
     const opp = s.opponentCar > 0 ? quickCars[s.opponentCar - 1] : undefined;
-    const opts: Omit<DriveOptions, 'onExit'> = {
+    return {
       track: s.track, car: c.crp.toLowerCase(), style: c.style, color: pickedOwned()?.o.color ?? s.color, reverse: s.reverse,
       ...drivePaint(quickPaint()),
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
     };
+  };
+  const play = () => {
+    save(s);
+    const opts = quickOpts();
     view.destroy();
     car3d.destroy();
     car3dB.destroy();
@@ -1589,6 +1603,53 @@ export async function runFrontEnd(
   };
   view.onBack = back;
 
+  /** Випадний список ComboBox/ColorBox під кнопкою (0x4c5460): ширина `selectionboxwidth`, напрям, висота до `selectionboxmaxheight`. */
+  const openCombo = (it: LayItem, ch: Choice, pick: (i: number) => void) => {
+    const [x, y] = layPair(it, 'pos') ?? [0, 0];
+    const w = layNum(it, 'width', 152);
+    view.openDrop({
+      item: it, x, y, w, h: layNum(it, 'height', 18),
+      width: layNum(it, 'selectionboxwidth', 0) || w, dir: layNum(it, 'selectionboxslidedirection', 1),
+      maxh: layNum(it, 'selectionboxmaxheight', 160), labels: ch.labels, index: ch.index, swatches: ch.swatches,
+      years: ch.years, marks: ch.marks, headers: ch.headers, row: smallFont, head: tinyFont, icon: weeIcon,
+      touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, big: view.plates, pick,
+    });
+  };
+  // Мережеве лобі (net/lobby.ts): екрани protocol, local, creategame, joingame, settingsMP, locationMP.
+  const net: FeNet | null = more.net
+    ? more.net({
+      show: (sc, push = true) => void show(sc as ScreenName, push),
+      back,
+      current: () => current,
+      say: (text, ms) => say(text, ms),
+      quickOpts: () => quickOpts(),
+      carLabel: (id) => {
+        const c = carById(id);
+        return c ? c.model || c.name.replace(/^'/, '') : '?';
+      },
+      trackLabel: (file) => {
+        const t = tracks.find((x) => x.file === file);
+        return t ? trackName(t) : file;
+      },
+      tracks: () => tracks.map((t) => t.file),
+      leave: () => {
+        save(s);
+        stopMusic();
+        stopOvalMovie();
+        stopBoxMovie();
+        stopStripMovie();
+        view.destroy();
+        car3d.destroy();
+        car3dB.destroy();
+        menuRoom.destroy();
+      },
+      view,
+      text: (id) => strings.get(id),
+      fonts: { small: smallFont, tiny: tinyFont, button: listFont },
+      openCombo,
+    })
+    : null;
+
   const press = (it: LayItem): void => {
     navOffset = layNum(it, 'offset', 0);
     queueMicrotask(() => (navOffset = 0));
@@ -1605,6 +1666,7 @@ export async function runFrontEnd(
       void show('quick');
       return;
     }
+    if (net?.press(current, it)) return;
     const cb = it.props.get('callback') ?? '';
     const dest = it.props.get('destination') ?? '';
     if (it.id === 'NFS5.ComboBoxSlider' || it.id === 'NFS5.ColorBox') {
@@ -1612,16 +1674,7 @@ export async function runFrontEnd(
       const ch = choice(acc);
       const pick = it.id === 'NFS5.ColorBox' && colorField(acc) ? (i: number) => pickListColor(it, acc, i) : (i: number) => select(acc, i);
       if (!ch) return;
-      // Випадний список під кнопкою (0x4c5460): ширина `selectionboxwidth`, напрям, висота до `selectionboxmaxheight`.
-      const [x, y] = layPair(it, 'pos') ?? [0, 0];
-      const w = layNum(it, 'width', 152);
-      view.openDrop({
-        item: it, x, y, w, h: layNum(it, 'height', 18),
-        width: layNum(it, 'selectionboxwidth', 0) || w, dir: layNum(it, 'selectionboxslidedirection', 1),
-        maxh: layNum(it, 'selectionboxmaxheight', 160), labels: ch.labels, index: ch.index, swatches: ch.swatches,
-        years: ch.years, marks: ch.marks, headers: ch.headers, row: smallFont, head: tinyFont, icon: weeIcon,
-        touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, big: view.plates, pick,
-      });
+      openCombo(it, ch, pick);
       return;
     }
     if (isSoon(it)) return void soon();
@@ -1947,6 +2000,7 @@ export async function runFrontEnd(
     const target: Record<string, ScreenName> = {
       singleplayer: 'single', quickrace: 'quick', location: 'location', locationQK: 'location', settings: 'settings',
       locationsetup: 'location', display: 'display', options: 'options',
+      ...(net ? { protocol: 'protocol', local: 'mplocal', creategame: 'mpcreate', joingame: 'mpjoin', settingsMP: 'mpsettings', locationMP: 'mplocation' } as const : {}),
     };
     // Сторінки опцій — одна одну заміняють (без кроку в історії: «назад» веде туди, звідки відкрили опції).
     if ((dest === 'display' && current === 'options') || (dest === 'options' && current === 'display')) return void show(target[dest], false);
@@ -1959,7 +2013,10 @@ export async function runFrontEnd(
     switch (it.name) {
       case 'ID_BACKBUTTON':
         return current !== 'main';
-      case 'ID_PLAYGAMEBUTTON':
+      case 'ID_PLAYGAMEBUTTON': {
+        const nv = net?.playVisible(current);
+        if (nv !== undefined) return nv;
+      }
         // Factory Driver — старт лише з головного екрана режиму (factdone теж має canplaygame=1).
         if (FACTORY_SCREENS.includes(current)) return current === 'factory';
         // canplaygame=2 — екрани кар'єри (старт наступного заїзду події).
@@ -2022,6 +2079,7 @@ export async function runFrontEnd(
     if (name === 'single' && !layout.items.includes(FREE)) layout.items.push(FREE);
     if (name === 'factory' && !layout.items.includes(MISSION_PICK)) layout.items.unshift(MISSION_PICK);
     if (KO_SCREENS.includes(name) && name !== 'koinfo' && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
+    net?.layout(name, layout);
     if (name === 'compare') void loadSpecs();
     if (name === 'dealer' || name === 'garage' || name === 'location') {
       // Панель машини/траси (x ≥ 320, y 413…456) стоїть упритул до «опції...» нижньої смуги (y 452): на телефоні
@@ -2235,7 +2293,7 @@ export async function runFrontEnd(
         }
       },
     };
-    view.setPainter(new ScreenPainter(prep, strings, bind));
+    view.setPainter(new ScreenPainter(prep, strings, net ? net.wrap(name, bind) : bind));
     if (name === 'newplayer') {
       const box = layout.items.find((i) => i.id === 'NFS5.INPUTBOX');
       const [ix, iy] = (box && layPair(box, 'pos')) ?? [277, 162];
@@ -3157,7 +3215,7 @@ export async function runFrontEnd(
   // поки збирається меню.
   // Без вступу: повернення після заїзду, налагоджувальні `?screen=<екран>` і `?nointro`.
   const q = new URLSearchParams(location.search);
-  const withIntro = !backTo && hasMovies() && !q.has('screen') && !q.has('nointro');
+  const withIntro = !backTo && hasMovies() && !q.has('screen') && !q.has('nointro') && !more.screens?.length;
   if (withIntro) {
     preload(MOVIES.logo);
     preload(MOVIES.intro);
@@ -3237,4 +3295,6 @@ export async function runFrontEnd(
   // Налагодження: `?mode=fe&screen=quick` — одразу на екран (назад веде в головне меню).
   const first = new URLSearchParams(location.search).get('screen') as ScreenName | null;
   if (first && first in LAYOUT && first !== 'main') await show(first);
+  // Повернення із заїзду мережевої гри — назад у лобі (стек «назад» — як дорогою туди).
+  for (const sc of more.screens ?? []) if (sc in LAYOUT) await show(sc as ScreenName);
 }

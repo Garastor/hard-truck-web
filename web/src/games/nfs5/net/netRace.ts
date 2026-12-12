@@ -1,0 +1,280 @@
+/**
+ * Мережевий заїзд (Docs/nfs5/multiplayer.md §3): машини інших гравців — суперники їзди (`DriveOptions.net`), позначені
+ * `Racer.remote`: без водія й фізики, стан щокроку — з `RemoteTrack` (запізнення 0,1 с, Ерміт, slerp, передбачення до
+ * 0,3 с). Своя машина — щокроку в мережу (`packFleet`). Відлік чекає, поки трасу завантажать усі (`loaded` → `go`).
+ * Фініш — `finish` усім; результати — таблиця їзди, кнопка «до лобі» — назад у лобі тієї самої сесії.
+ */
+import * as THREE from 'three';
+import { STEP, type Car } from '../physics/car';
+import type { Racer } from '../race/race';
+import { formatTime } from '../fe/records';
+import type { DriveNet, DriveNetCars } from './hooks';
+import type { NetMessage, NetPlayer } from './peer';
+import type { NetSession } from './session';
+import { emptyState, FLAG_BRAKE, FLAG_REVERSE, packFleet, readFleet, RemoteTrack, type CarState } from './state';
+
+/** Скільки господар чекає, поки всі завантажать трасу, мс (далі — старт без них). */
+export const NET_READY_TIMEOUT = 30000;
+/** Годинник показу чужих машин іде кроками фізики; розійшовся з настінним більше ніж на це, с — підтягнути. */
+const CLOCK_SNAP = 0.25;
+
+const CSS = `
+.nfs5-net-lobby { position: fixed; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  z-index: 40; font: 700 15px system-ui, sans-serif; color: #ffbb00; background: #000c; border: 1px solid #ffbb00;
+  padding: 8px 22px; border-radius: 3px; letter-spacing: .04em; text-transform: lowercase; cursor: pointer; }
+.nfs5-net-lobby:active { color: #fff; border-color: #fff; }
+.nfs5-net-note { position: fixed; left: 50%; top: calc(8px + env(safe-area-inset-top)); transform: translateX(-50%);
+  z-index: 40; font: 600 13px system-ui, sans-serif; color: #ffbb00; background: #000a; padding: 4px 12px;
+  border-radius: 3px; pointer-events: none; white-space: nowrap; }
+`;
+
+interface Remote {
+  id: number;
+  racer: Racer;
+  car: Car;
+  root: THREE.Object3D;
+  track: RemoteTrack;
+  gone: boolean;
+}
+
+export class NetRace implements DriveNet {
+  readonly names: string[];
+  /** Гравці заїзду за номером; суперник i — `others[i]`. */
+  private readonly others: NetPlayer[];
+  private d: DriveNetCars | null = null;
+  private readonly remotes = new Map<number, Remote>();
+  private go = false;
+  private holdSince = performance.now();
+  private finishSent = false;
+  private clock = performance.now() / 1000;
+  private readonly sample: CarState = emptyState();
+  private readonly own: CarState = emptyState();
+  private readonly ownList = [{ id: 0, s: this.own }];
+  private readonly q = new THREE.Quaternion();
+  private readonly fwd = new THREE.Vector3();
+  private readonly ui: HTMLElement[] = [];
+  private note: HTMLElement | null = null;
+  private noteUntil = 0;
+  private closed = false;
+  /** Після close (лобі відновлює `nfs5.result.v1`). */
+  onClose: (() => void) | null = null;
+
+  constructor(
+    private readonly session: NetSession,
+    players: NetPlayer[],
+    /** Кінець заїзду: «до лобі», вихід з паузи. */
+    private readonly onDone: () => void,
+  ) {
+    this.others = players.filter((p) => p.id !== session.myId);
+    this.names = this.others.map((p) => p.name);
+    this.ownList[0].id = session.myId;
+  }
+
+  attach(d: DriveNetCars): void {
+    this.d = d;
+    this.others.forEach((p, i) => {
+      const racer = d.race.racers[i];
+      const o = d.opponents[i];
+      if (!racer || !o) return;
+      racer.remote = true;
+      racer.ghost = !this.session.setup.collision;
+      racer.name = p.name;
+      this.remotes.set(p.id, { id: p.id, racer, car: o.car, root: o.root, track: new RemoteTrack(), gone: false });
+    });
+    const me = d.race.racers.find((r) => r.player);
+    if (me) me.name = this.session.me.name;
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    document.head.append(style);
+    this.ui.push(style);
+    this.holdSince = performance.now();
+    // Господар сам «завантажився»; гості — повідомляють.
+    if (!this.session.host) this.session.send({ t: 'loaded', id: this.session.myId });
+    this.checkGo();
+  }
+
+  holding(): boolean {
+    if (!this.go && this.session.host && performance.now() - this.holdSince > NET_READY_TIMEOUT) this.startCountdown();
+    return !this.go;
+  }
+
+  /** Пакет машин з мережі. */
+  fast(data: ArrayBuffer): void {
+    const now = performance.now() / 1000;
+    readFleet(data, (id, s) => this.remotes.get(id)?.track.push(s, now));
+  }
+
+  /** Подія сесії під час заїзду. */
+  message(m: NetMessage): void {
+    if (m.t === 'loaded') this.checkGo();
+    else if (m.t === 'go') this.go = true;
+    else if (m.t === 'finish') {
+      const r = this.remotes.get(m.id);
+      if (r && Number.isFinite(m.time)) r.racer.finish = m.time;
+      if (r) this.say(`${r.racer.name}: фініш`);
+    } else if (m.t === 'lobby') {
+      const r = this.remotes.get(m.id);
+      if (r && r.racer.finish === null) this.drop(m.id, 'зійшов');
+    }
+  }
+
+  /** Гравець вийшов із сесії. */
+  left(id: number): void {
+    this.drop(id, 'вийшов');
+    if (this.session.host) this.checkGo();
+  }
+
+  /** Зв'язок завис / відновився. */
+  stall(id: number, stalled: boolean): void {
+    const name = id === 0 && !this.session.host ? 'господар' : (this.session.players.get(id)?.name ?? `гравець ${id + 1}`);
+    this.say(stalled ? `${name}: зв'язок перервано, чекаємо…` : `${name}: зв'язок відновлено`);
+  }
+
+  step(): void {
+    const d = this.d;
+    if (!d || this.closed) return;
+    const wall = performance.now() / 1000;
+    this.clock += STEP;
+    if (Math.abs(this.clock - wall) > CLOCK_SNAP) this.clock = wall;
+    for (const r of this.remotes.values()) if (!r.gone) this.apply(r);
+    this.send(d.car, wall);
+    const me = d.race.racers.find((x) => x.player);
+    if (me && me.finish !== null && !this.finishSent) {
+      this.finishSent = true;
+      this.session.send({ t: 'finish', time: me.finish, id: this.session.myId });
+      this.showLobbyButton();
+    }
+    if (this.note && performance.now() > this.noteUntil) this.note.hidden = true;
+  }
+
+  /** Заїзд закінчено (вихід їзди): прибрати своє, звільнити сцену. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const el of this.ui) el.remove();
+    const scene = this.d?.scene;
+    if (scene) disposeScene(scene);
+    this.d = null;
+    this.onClose?.();
+  }
+
+  /** Підсумок для чату лобі: «1. Ім'я 3:12.45», хто не доїхав — «—»; ніхто не доїхав — порожньо. */
+  results(): string[] {
+    const race = this.d?.race;
+    // Ніхто не доїхав (вийшли із заїзду) — без рядка в чаті.
+    if (!race || race.racers.every((r) => r.finish === null)) return [];
+    return race.standings().map((r, i) => `${i + 1}. ${r.name} ${r.finish !== null ? formatTime(r.finish) : '—'}`);
+  }
+
+  /** Вийти із заїзду (кнопка «до лобі»; новий старт господаря). */
+  exit(): void {
+    if (this.d) this.d.exit();
+    else this.onDone();
+  }
+
+  private checkGo(): void {
+    if (!this.session.host || this.go || !this.d) return;
+    const all = [...this.session.players.keys()].every((id) => this.session.loaded.has(id) || !this.remotes.has(id) || this.remotes.get(id)!.gone);
+    if (all) this.startCountdown();
+  }
+
+  private startCountdown(): void {
+    if (this.go) return;
+    this.go = true;
+    this.session.send({ t: 'go' });
+  }
+
+  private apply(r: Remote): void {
+    const s = r.track.sample(this.clock, this.sample);
+    if (!s) return;
+    const c = r.car;
+    c.prevPos[0] = c.pos[0];
+    c.prevPos[1] = c.pos[1];
+    c.prevPos[2] = c.pos[2];
+    c.prevQ = c.q;
+    c.pos[0] = s.pos.x;
+    c.pos[1] = s.pos.y;
+    c.pos[2] = s.pos.z;
+    c.q = [s.quat.x, s.quat.y, s.quat.z, s.quat.w];
+    c.vel[0] = s.vel.x;
+    c.vel[1] = s.vel.y;
+    c.vel[2] = s.vel.z;
+    this.fwd.set(0, 0, 1).applyQuaternion(this.q.set(s.quat.x, s.quat.y, s.quat.z, s.quat.w));
+    c.yaw = Math.atan2(this.fwd.x, this.fwd.z);
+    c.yawRate = 0;
+    c.steerAngle = s.steer;
+    c.rpm = s.rpm;
+    c.gear = s.flags & FLAG_REVERSE ? -1 : 1;
+    c.controls.brake = s.flags & FLAG_BRAKE ? 1 : 0;
+    c.controls.throttle = 0;
+    // Колеса крутяться за швидкістю (у пакеті їх немає), ковзання — найбільше з пакета (сліди, дим).
+    const spin = (c.forwardSpeed / Math.max(0.1, c.p.geo.wheelRadius)) * STEP;
+    for (const w of c.wheels) {
+      w.spin += spin;
+      w.contact = true;
+      w.slip = s.slip;
+    }
+  }
+
+  private send(c: Car, wall: number): void {
+    const s = this.own;
+    s.time = wall;
+    s.pos.set(c.pos[0], c.pos[1], c.pos[2]);
+    s.quat.set(c.q[0], c.q[1], c.q[2], c.q[3]);
+    s.vel.set(c.vel[0], c.vel[1], c.vel[2]);
+    s.steer = c.steerAngle;
+    s.rpm = c.rpm;
+    let slip = 0;
+    for (const w of c.wheels) if (w.contact) slip = Math.max(slip, w.slip);
+    s.slip = slip;
+    s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0);
+    this.session.sendFast(packFleet(this.ownList));
+  }
+
+  /** Машина гравця, що вийшов чи зійшов: схована, без зіткнень, на місці. */
+  private drop(id: number, why: string): void {
+    const r = this.remotes.get(id);
+    if (!r || r.gone) return;
+    r.gone = true;
+    r.root.visible = false;
+    r.racer.ghost = true;
+    this.say(`${r.racer.name}: ${why}`);
+  }
+
+  private say(text: string): void {
+    if (!this.note) {
+      this.note = document.createElement('div');
+      this.note.className = 'nfs5-net-note';
+      document.body.append(this.note);
+      this.ui.push(this.note);
+    }
+    this.note.textContent = text;
+    this.note.hidden = false;
+    this.noteUntil = performance.now() + 3000;
+  }
+
+  private showLobbyButton(): void {
+    const b = document.createElement('button');
+    b.className = 'nfs5-net-lobby';
+    b.textContent = 'до лобі';
+    b.addEventListener('click', () => this.exit());
+    document.body.append(b);
+    this.ui.push(b);
+  }
+}
+
+/** Звільнити геометрію, матеріали й текстури сцени заїзду (рендерер спільний для меню й заїздів). */
+function disposeScene(scene: THREE.Scene): void {
+  const textures = new Set<THREE.Texture>();
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh;
+    m.geometry?.dispose?.();
+    const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+    for (const mat of mats) {
+      for (const v of Object.values(mat)) if (v instanceof THREE.Texture) textures.add(v);
+      mat.dispose();
+    }
+  });
+  for (const t of textures) t.dispose();
+  scene.clear();
+}

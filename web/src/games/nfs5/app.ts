@@ -91,7 +91,12 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
       }).toString();
       location.href = gameUrl(search);
     };
-    return (await import('./fe/index')).runFrontEnd(ctx, source, start);
+    // Мережева гра (net/lobby.ts): лобі в меню, заїзд — на тій самій сторінці (з'єднання WebRTC живе), потім — знову меню.
+    const { runFrontEnd } = await import('./fe/index');
+    const { netLobby } = await import('./net/lobby');
+    const fe = (screens?: string[]): Promise<void> => runFrontEnd(ctx, source, start, { net: lobby, screens });
+    const lobby = netLobby(ctx, source, fe);
+    return fe();
   }
   return (await import('./ui/menu')).runMenu(ctx, source);
 }
