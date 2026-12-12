@@ -42,6 +42,11 @@ export interface DropOpts {
   /** Межі по x (типово сцена 0…640); список від бічної кнопки — уся ширина екрана в координатах макета. */
   xmin?: number;
   xmax?: number;
+  /**
+   * Готове місце списку (телефон: збоку бічної кнопки, на всю висоту екрана) — замість розкриття під кнопкою. Коротший
+   * список стає по центру висоти.
+   */
+  place?: { x: number; y: number; w: number; h: number };
   pick(i: number): void;
 }
 
@@ -110,6 +115,13 @@ export class DropList {
     this.y = top;
     this.maxh = maxh;
     this.viewH = Math.min(this.total, maxh);
+    if (o.place) {
+      this.x = o.place.x;
+      this.w = o.place.w;
+      this.maxh = o.place.h;
+      this.viewH = Math.min(this.total, o.place.h);
+      this.y = o.place.y + Math.round((o.place.h - this.viewH) / 2);
+    }
     // Вибраний пункт — у видиму частину.
     const sel = this.lines.find((l) => l.k === o.index);
     if (sel) this.scroll = this.clamp(sel.y - (this.viewH - sel.h) / 2);

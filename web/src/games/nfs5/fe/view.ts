@@ -34,6 +34,8 @@ const rowHeight = (): number =>
 const LIST = { x: 150, y: 60, w: 340, h: 352 };
 /** Найвужча смуга (одиниці макета), у якій ще ставимо бічні кнопки. */
 const RAIL_MIN_W = 80;
+/** Найбільша ширина списку збоку бічної кнопки (одиниці макета). */
+const SIDE_DROP_W = 420;
 /** Поріг кліку над 3D-сценою, css-пікселі: далі — перетягування камери гаража (ВІДСТУП, прохання користувача). */
 const TAP_SLOP = 12;
 
@@ -168,8 +170,14 @@ export class FeView {
     // Телефон: список випадає з бічної кнопки, більший; межі — уся ширина екрана.
     const rr = this.plates && this.railsAt ? this.painter?.railRect?.(o.item) : null;
     this.dropOuter = !!rr;
-    if (rr && this.railsAt)
-      o = { ...o, x: rr.x, y: rr.y, w: rr.w, h: rr.h, width: 0, dir: rr.left ? 1 : -1, big: true, xmin: this.railsAt.l0, xmax: this.railsAt.r1 };
+    if (rr && this.railsAt) {
+      // Збоку кнопки (до середини екрана й далі, до SIDE_DROP_W), на всю висоту — не залежить від місця кнопки.
+      const a = this.railsAt;
+      const gap = 6;
+      const w = Math.min(SIDE_DROP_W, rr.left ? a.r1 - (rr.x + rr.w + gap) : rr.x - gap - a.l0);
+      const x = rr.left ? rr.x + rr.w + gap : rr.x - gap - w;
+      o = { ...o, big: true, place: { x, y: 6, w, h: H - 12 } };
+    }
     this.drop = new DropList(o);
   }
 
