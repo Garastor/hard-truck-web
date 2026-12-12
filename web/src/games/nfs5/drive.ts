@@ -34,7 +34,7 @@ import { parseTpg, type Tpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
 import { loadPaintKit } from './render/carPaint';
-import { articleTypeCode, buildCar, buildTrack, isTemplate, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
+import { articleTypeCode, buildCar, buildTrack, inStyle, isTemplate, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
 import { randomDriver, type CarDriver, type DriverMode, type DriverView } from './render/carDriver';
 import { buildSkidMarks, type CarSkids } from './render/skidMarks';
 import type { ClrSection } from './formats/clr';
@@ -667,14 +667,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const rainDrops = glassPts ? buildRainDrops(glassPts, commonFsh?.images.find((i) => i.name.trim() === 'SPLT') ?? null) : null;
   if (rainDrops) carScene.group.add(rainDrops.object);
   interface CarFx { glares: CarGlares | null; particles: CarParticles | null }
-  const makeFx = (crpModel: typeof carCrp, group: THREE.Object3D, detail: number): CarFx => {
-    const glares = commonFsh ? buildCarGlares(crpModel, commonFsh) : null;
+  // Відблиски — лише статей вибраного стилю кузова (як у меню, fe/car3d.ts): інакше «турбо»-лампи `GlareReverseTurbo`
+  // іншого стилю давали білі точки в ліхтарях.
+  const makeFx = (crpModel: typeof carCrp, group: THREE.Object3D, detail: number, style: typeof carStyle): CarFx => {
+    const glares = commonFsh ? buildCarGlares(crpModel, commonFsh, false, (a) => inStyle(a, style)) : null;
     if (glares) group.add(glares.object);
     const particles = partSystems && partFsh ? buildCarParticles(partSystems, partFsh, detail) : null;
     if (particles) scene.add(particles.object);
     return { glares, particles };
   };
-  const playerFx = makeFx(carCrp, carScene.group, 1);
+  const playerFx = makeFx(carCrp, carScene.group, 1, carStyle);
 
   // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
   if (damageOn) {
@@ -767,7 +769,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       oc.human = false;
       // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
       // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5, opp.style), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
