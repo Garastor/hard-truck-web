@@ -15,6 +15,7 @@ import type { Tpg, TpgStyle } from '../formats/tpg';
 import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixels, raceDecalColor, raceNumberText, type CarPaint } from './carPaint';
 import { carLodIndex, carScreenSize } from './carLod';
 import { buildCarDriver, driverTypes, type CarDriver, type DriverMode } from './carDriver';
+import type { CarGlares } from './carGlares';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
 import type { FlareDef } from '../formats/flareDat';
@@ -855,6 +856,8 @@ export interface CarScene {
    * (у `driver`), кисті — окремий вузол, видно лише з кабіни. null — у кімнаті меню.
    */
   driverRig: CarDriver | null;
+  /** Відблиски ламп машини в меню (fe/car3d.ts: `buildCarGlares(…, chrome = true)`; кімната кличе `update`). */
+  glares?: CarGlares | null;
   /**
    * Кут, на який кисті водія ходять по ободу між крайніми кадрами (`CarDriver.wheelTurn`, радіани; 993 — 57,8°,
    * 356a — 59°) — для перевірки; кермо крутиться на `STEER_TURN`, як оригінал. null — кистей чи керма немає.
@@ -868,6 +871,9 @@ export interface CarScene {
  * → ±70,43°. Кисті в даних ходять по ободу на ≈ 58–59° — у оригіналі кермо випереджає їх на ≈ 11° на краю.
  */
 export const STEER_TURN = (4.5 / 23) * 2 * Math.PI;
+
+/** Матеріали машини зі сферичною картою відблисків (шар 0x8100; 356_1: `CarExtEnv`, `CarExtEnvNS`, `CarWindow`). */
+const SPHERE_MATERIALS = new Set(['CarExtEnv', 'CarExtEnvNS', 'CarWindow']);
 
 export interface CarJoint {
   /** Номер суглоба з `Base` (+0x4B): 5 — кермо, 11/12 — стрілки. */
@@ -1281,7 +1287,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}`
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${SPHERE_MATERIALS.has(def.name)}`
         : `#${mi}`;
       const same = byKey.get(key);
       if (same) {
@@ -1310,7 +1316,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       depthWrite: !glass,
       side: THREE.FrontSide,
     });
-    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv');
+    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', !!def && SPHERE_MATERIALS.has(def.name));
     basic.userData.page = def && tex ? def.page : undefined;
     basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}`;
     basic.userData.def = def;

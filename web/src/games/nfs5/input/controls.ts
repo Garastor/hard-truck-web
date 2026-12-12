@@ -10,8 +10,8 @@
  */
 
 export interface InputOptions {
-  /** Педалі ліворуч, кермо праворуч. */
-  pedalsLeft?: boolean;
+  /** Педалі праворуч, кермо ліворуч; типово (false) — педалі ліворуч, кермо праворуч. */
+  pedalsRight?: boolean;
   /** Кермо: кнопки чи нахил телефона (DeviceMotion; на iOS дозвіл — з першого дотику). */
   steerMode?: 'buttons' | 'tilt';
   /** Чутливість керма 0,5…1,5. */
@@ -127,7 +127,7 @@ export class DriveInput {
 
   constructor(opts: InputOptions = {}) {
     this.opts = {
-      pedalsLeft: !!opts.pedalsLeft,
+      pedalsRight: !!opts.pedalsRight,
       steerMode: opts.steerMode === 'tilt' ? 'tilt' : 'buttons',
       steerSensitivity: Math.max(0.5, Math.min(1.5, opts.steerSensitivity ?? 1)),
       buttonScale: Math.max(0.6, Math.min(1.6, opts.buttonScale ?? 1)),
@@ -146,7 +146,7 @@ export class DriveInput {
     this.style.textContent = CSS;
     document.head.append(this.style);
     const root = document.createElement('div');
-    root.className = this.opts.pedalsLeft ? 'nfs5-touch mirror' : 'nfs5-touch';
+    root.className = this.opts.pedalsRight ? 'nfs5-touch' : 'nfs5-touch mirror';
     // Розмір кнопок: усі розміри й відступи нижніх кнопок множаться на --s (без накладання).
     root.style.setProperty('--s', String(this.opts.buttonScale));
     const tilt = this.opts.steerMode === 'tilt';

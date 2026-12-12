@@ -206,10 +206,11 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         if (flareRaw && commonRaw) t.flares.setArt(parseFlareDat(flareRaw), parseFsh(commonRaw));
         atmosphere = null;
         let skyBin: SkyBin | null = null;
-        const skyFiles = new URLSearchParams(location.search).get('sky') !== '0' ? await readSkyFiles(source, name) : null;
-        if (skyFiles) {
+        // Небо траси: справжнє, якщо лежить під іншою назвою (Farmland — `1Farmland – копія.*`), інакше `NFS5_SKY`.
+        const sky = new URLSearchParams(location.search).get('sky') !== '0' ? await readSkyFiles(source, name) : null;
+        if (sky) {
           try {
-            const { txt, fsh: skyFsh, bin } = skyFiles;
+            const { txt, fsh: skyFsh, bin } = sky;
             atmosphere = buildAtmosphere({
               levels: parseSkyTxt(new TextDecoder('latin1').decode(txt)),
               fsh: parseFsh(skyFsh),

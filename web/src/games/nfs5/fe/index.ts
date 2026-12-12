@@ -84,8 +84,11 @@ interface Saved {
   roof: number;
   damage: number;
   // Керування на телефоні (екран «опції»; читає їзда).
-  /** Газ і гальмо ліворуч, кермо праворуч. */
-  pedalsLeft: boolean;
+  /**
+   * Газ і гальмо праворуч, кермо ліворуч. Типово — навпаки (педалі ліворуч, кермо праворуч). Нова назва поля
+   * (раніше `pedalsLeft`, типово праворуч), щоб старе збережене значення не тримало попередню розкладку.
+   */
+  pedalsRight: boolean;
   /** Кермо: кнопки чи нахил телефона. */
   steerMode: 'buttons' | 'tilt';
   /** Множник швидкості керма з кнопок / кута нахилу, 0.5…1.5. */
@@ -117,7 +120,7 @@ interface Saved {
 const DEFAULT: Saved = {
   car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
   transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
-  pedalsLeft: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, musicVolume: 0.6, soundVolume: 1, camera: 0,
+  pedalsRight: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, musicVolume: 0.6, soundVolume: 1, camera: 0,
   speedUnits: 'kmh', hudMap: true, hudLayout: 'auto', hudDamage: true, viewDistance: 3, compareCar: 0, koOpponents: 3,
 };
 
@@ -711,7 +714,7 @@ export async function runFrontEnd(
         return e ? { labels: e.races.map((_, k) => raceLabel(e, k)), index: viewRace(e) } : null;
       }
       case 'Opt.Pedals':
-        return { labels: OWN.optPedalsValues, index: s.pedalsLeft ? 1 : 0 };
+        return { labels: OWN.optPedalsValues, index: s.pedalsRight ? 0 : 1 };
       case 'Opt.Steer':
         return { labels: OWN.optSteerValues, index: s.steerMode === 'tilt' ? 1 : 0 };
       case 'Opt.Sensitivity':
@@ -876,7 +879,7 @@ export async function runFrontEnd(
         raceView = i;
         break;
       case 'Opt.Pedals':
-        s.pedalsLeft = i === 1;
+        s.pedalsRight = i === 0;
         break;
       case 'Opt.Steer':
         s.steerMode = i === 1 ? 'tilt' : 'buttons';

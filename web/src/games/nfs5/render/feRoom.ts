@@ -27,7 +27,7 @@ import { parseCrp, type Crp } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
 import type { CarLight } from './carLight';
-import { buildCarGlares, type CarGlares } from './carGlares';
+import { buildCarGlares, MENU_CAR_LAMPS, type CarGlares } from './carGlares';
 import { buildCarShadow, shadowTexture } from './carShadow';
 import { alphaKind, buildCar, type CarJoint, type CarScene } from './crpScene';
 
@@ -41,7 +41,10 @@ interface RoomParams {
   pos: [number, number, number];
   /** Нахил кімнати навколо x, обертів. */
   xRot: number;
-  /** Вертикальне поле зору, градуси (ГІПОТЕЗА: вертикальне — з горизонтальним машина не вміщається). */
+  /**
+   * V_A — горизонтальний **пів**кут поля зору, градуси (проєкція 0x466f30 → 0x5391b0: P00 = 1/tan V_A, P11 =
+   * aspect/tan V_A, aspect сталий 640/480): гараж 37,5° → 75° по горизонталі, 59,8° по вертикалі.
+   */
   fov: number;
   /** Секунд на оберт. */
   spin: number;
@@ -203,6 +206,11 @@ function setLight(light: CarLight, ambient: THREE.Color, sun: number, dir: [numb
   light.toLight.value.copy(to);
 }
 
+/** Вертикальне поле зору three.js (градуси) з горизонтального півкута V_A кімнати при 4:3. */
+export function roomFov(va: number): number {
+  return (2 * Math.atan(Math.tan((va * Math.PI) / 180) * 0.75) * 180) / Math.PI;
+}
+
 /** Зібрати кімнату `id` з ресурсів гри; ID_NONE — null. */
 export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom | null> {
   if (id === 'ID_NONE') return null;
@@ -235,7 +243,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000000);
-  const camera = new THREE.PerspectiveCamera(params.fov, 4 / 3, 0.1, 200);
+  const camera = new THREE.PerspectiveCamera(roomFov(params.fov), 4 / 3, 0.1, 200);
   // Корінь моделі: позиція, нахил і обертання кімнати (камера — у початку, не рухається).
   const root = new THREE.Group();
   scene.add(root);
@@ -262,6 +270,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       // Згасання кімнати відблиски не читають (гіпотеза агента реверсу).
       scene.updateMatrixWorld();
       for (const g of glares) g.update(camera, ROOM_LAMPS);
+      car?.glares?.update(camera, MENU_CAR_LAMPS);
       renderer.render(scene, camera);
     },
     dispose() {

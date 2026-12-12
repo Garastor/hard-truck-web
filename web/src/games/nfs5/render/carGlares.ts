@@ -133,6 +133,19 @@ export function lampIntensities(s: LampInput, out = new Float32Array(14)): Float
   return out;
 }
 
+/**
+ * Лампи машини в меню (0x4c0a90, re/notes/nfs5/look.md §6г): фари 0,8, стопи 0,6, блиск хрому (лампа 9: колеса
+ * `GlareWheelF/B`, ручка капота `GlareHoodHandle`) — 1; 12/13 — завжди.
+ */
+export const MENU_CAR_LAMPS: Float32Array = (() => {
+  const l = new Float32Array(14);
+  l[0] = l[1] = 0.8;
+  l[2] = l[3] = 0.6;
+  l[9] = 1;
+  l[12] = l[13] = 1;
+  return l;
+})();
+
 export interface CarGlares {
   /** Додати до групи машини. */
   object: THREE.Object3D;
