@@ -19,6 +19,7 @@ import type { CarGlares } from './carGlares';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
 import { articleVisibility, type ArticleVisibility } from './trackOcclusion';
+import { articleSort } from './trackSort';
 import type { FlareDef } from '../formats/flareDat';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
@@ -85,6 +86,18 @@ export function uvInUnit(meshes: CrpMesh[]): boolean {
 function trackSide(mode: { cut: boolean; blend: boolean }): THREE.Side {
   return mode.cut || mode.blend ? THREE.DoubleSide : THREE.FrontSide;
 }
+
+/**
+ * Змішування на трасі (кущі, дерева `FakeSort`, наліпки, вода). Оригінал (0x466660) малює ці списки з тестом
+ * «альфа > поріг» (10 — від ближнього й `ef`, 160 — від дальнього) разом зі змішуванням і з записом глибини; ZWRITE
+ * вимикає лише `LayerFalseSort` близько (0x449aa0) — у списках, відсортованих за відстанню. У порту геометрія злита
+ * в сітки, які three.js не впорядковує між собою, і без запису глибини дальній ліс лягав поверх ближніх ялин
+ * (скарга 2026-12-12, forest). Тому два проходи: серцевина (альфа > 160) — з непрозорими, з записом глибини;
+ * краї (альфа > 10) — змішуванням після непрозорих, без запису глибини, статті в сітці — від дальньої
+ * (render/trackSort.ts). Результат — як у відсортованих списках оригіналу, але без залежності від порядку сіток.
+ */
+const BLEND_ALPHA_REF = 10 / 255;
+const CORE_ALPHA_REF = 160 / 255;
 
 /** Швидкість руху текстури матеріалів UVAnimate, повторів за секунду (гіпотеза: параметр шукати в `RM` CRP). */
 export const UV_SCROLL = new THREE.Vector2(0, 0.05);
@@ -378,8 +391,10 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     tex.format = THREE.RGBAFormat;
     tex.wrapS = tex.wrapT = b.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.generateMipmaps = true;
+    // Шари з альфою — без mip: mip усереднює колір прозорих текселів (блакитний фон текстур) у листя, і дальні
+    // ялини біліли; в оригіналі mip для траси немає (нотатки §6т).
+    tex.minFilter = b.mode.opaque ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+    tex.generateMipmaps = b.mode.opaque;
     tex.needsUpdate = true;
     // Заглушка карти: вмикає USE_MAP (uv, vMapUv) у шейдері; вибірку підмінюємо.
     const dummy = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -387,7 +402,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     const material = new THREE.MeshBasicMaterial({
       map: dummy,
       vertexColors: b.colors,
-      alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? 0.02 : 0,
+      alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? BLEND_ALPHA_REF : 0,
       transparent: b.mode.blend,
       depthWrite: !b.mode.blend,
       side: trackSide(b.mode),
@@ -531,7 +546,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       map,
       color: t ? 0xffffff : 0xff00ff,
       vertexColors: !mode.fullAmbient && meshes.every((m) => m.colors),
-      alphaTest: mode.cut ? 0.5 : mode.blend ? 0.02 : 0,
+      alphaTest: mode.cut ? 0.5 : mode.blend ? BLEND_ALPHA_REF : 0,
       transparent: mode.blend,
       depthWrite: !mode.blend,
       side: trackSide(mode),
@@ -581,12 +596,19 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   });
   const camPos = new THREE.Vector3();
   const occluders = trackOccluders(crp);
+  const blendMeshes: THREE.Mesh[] = [];
+  group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && !Array.isArray(m.material) && m.material.transparent) blendMeshes.push(m);
+  });
+  const sorter = articleSort(blendMeshes);
   const visibility = occluders.length ? articleVisibility(new Float32Array(centers), occluders) : null;
   const update = (camera: THREE.Camera, dt: number, viewDistance?: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
     if (viewDistance === undefined) return;
     camera.getWorldPosition(camPos);
     visibility?.update(camPos.x, camPos.z);
+    sorter.update(camPos);
     for (const s of spheres) s.mesh.visible = camPos.distanceTo(s.sphere.center) - s.sphere.radius < viewDistance;
   };
   // Світло фар на дорозі вночі (render/roadLights.ts) — у всіх матеріалах із запеченими кольорами вершин.
@@ -609,6 +631,26 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
         visibility.attach(m);
       }
     });
+  }
+  // Серцевина змішуваних шарів (BLEND_ALPHA_REF): та сама сітка й шейдер, непрозорий прохід з записом глибини.
+  const cores = new Map<THREE.Material, THREE.Material>();
+  for (const mesh of blendMeshes) {
+    const blend = mesh.material as THREE.Material;
+    let core = cores.get(blend);
+    if (!core) {
+      core = blend.clone();
+      core.onBeforeCompile = blend.onBeforeCompile;
+      core.customProgramCacheKey = blend.customProgramCacheKey;
+      core.transparent = false;
+      core.depthWrite = true;
+      core.alphaTest = CORE_ALPHA_REF;
+      core.name = `${blend.name} (серцевина)`;
+      cores.set(blend, core);
+    }
+    const twin = new THREE.Mesh(mesh.geometry, core);
+    twin.name = core.name;
+    twin.visible = mesh.visible;
+    mesh.add(twin);
   }
   // Ліхтарі траси — після сфер відсікання (квади рахує шейдер, згасання за відстанню — теж).
   const flareSet = buildTrackFlares(
