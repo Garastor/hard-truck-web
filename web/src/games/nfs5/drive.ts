@@ -67,6 +67,7 @@ import { aisPath, pickCar, simPath } from './physics/carSpecs';
 import { parseAis } from './formats/ais';
 import { COUNTDOWN, Race } from './race/race';
 import { countdownArt, createCountdown, type Countdown } from './race/countdown';
+import { OriginalReplay, origSample, parseTelemetry, portSample, type PoseSample, type ReplayMode } from './physics/original';
 import { DriveInput, type DriveCommand, type InputOptions } from './input/controls';
 import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
@@ -1050,6 +1051,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   /** Крок симуляції: керування з input (чи заданого override), фізика. */
   let simTime = 0;
+  let origReplay: OriginalReplay | null = null;
+  const originalTrace: { orig: PoseSample; port: PoseSample }[] = [];
   let override: Partial<{ steer: number; throttle: number; brake: number; handbrake: boolean }> | null = null;
   /** Автопілот (клавіша O, `run(с, 'auto')`) — той самий водій, що в суперників. */
   let autopilot = params.has('auto');
@@ -1296,6 +1299,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       simTime += STEP;
       if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
       if (missionRun) stepMission();
+      return;
+    }
+    if (origReplay) {
+      // Повтор входів із запису оригіналу (physics/original.ts): ряд оригінал/порт — у `originalTrace`.
+      origReplay.apply(car);
+      car.step(ground, walls);
+      origReplay.k++;
+      simTime += STEP;
+      if (origReplay.done) origReplay = null;
+      else originalTrace.push({ orig: origSample(origReplay.row(), origReplay.k * STEP), port: portSample(car, origReplay.k * STEP) });
       return;
     }
     c.steer = override?.steer ?? input.steer;
@@ -1991,6 +2004,21 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       return engineSound;
     },
     startSound,
+    /**
+     * Повтор керування з запису оригіналу (CSV `tools/re/nfs5/telemetry.py`; текст чи адреса): машина стає як у
+     * першому рядку після старту, далі входи — із запису (`keys` — клавіші через обробку порту, `game` — значення гри).
+     * Лише вільна їзда (без заїзду); ряд порівняння — `originalTrace`. Повертає тривалість, с.
+     */
+    async original(csv: string, mode: ReplayMode = 'game') {
+      const text = /^[\w./:-]+\.csv$/i.test(csv.trim()) ? await (await fetch(csv)).text() : csv;
+      origReplay = new OriginalReplay(parseTelemetry(text), mode);
+      // ×1,05 тяги ручної коробки — зі специфікації машини (`&transmission=1` у адресі), повтор її не міняє.
+      origReplay.start(car, ground);
+      originalTrace.length = 0;
+      autopilot = false;
+      return origReplay.duration;
+    },
+    originalTrace,
     /** Прогнати симуляцію sec секунд синхронно (керування — override або з input). */
     run(sec: number, controls?: typeof override | 'auto') {
       const wasAuto = autopilot;

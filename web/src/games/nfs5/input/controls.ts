@@ -24,7 +24,7 @@ export interface InputOptions {
 const TILT_FULL = 28;
 
 export type DriveCommand = 'camera' | 'reset' | 'exit' | 'gearUp' | 'gearDown' | 'gearbox' | 'pause' | 'autopilot' | 'lights';
-type Action = 'left' | 'right' | 'gas' | 'brake' | 'handbrake';
+export type Action = 'left' | 'right' | 'gas' | 'brake' | 'handbrake';
 
 const KEYS: Record<string, Action> = {
   ArrowLeft: 'left',
@@ -83,6 +83,37 @@ const ICON = {
   gas: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 17l8-11 8 11z"/></svg>',
   brake: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 7l8 11 8-11z"/></svg>',
 };
+
+export interface DriveAxes {
+  steer: number;
+  throttle: number;
+  brake: number;
+  handbrake: boolean;
+}
+
+/**
+ * Осі з натиснутих дій за dt (с) при швидкості v (м/с) — та сама обробка для клавіатури, кнопок і повтору клавіш
+ * із запису оригіналу (physics/original.ts).
+ */
+export function stepAxes(ax: DriveAxes, held: ReadonlySet<Action>, dt: number, v: number, sensitivity = 1, tilt: number | null = null): void {
+  const dir = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
+  const slow = (1 - (1 - STEER_FAST) * Math.min(1, Math.abs(v) / 50)) * sensitivity;
+  if (dir === 0 && tilt !== null) {
+    // Нахил телефона: кермо прямо з кута (клавіші мають перевагу).
+    ax.steer = tilt;
+  } else if (dir !== 0) {
+    // Протилежний бік — спершу швидко до нуля.
+    const rate = (Math.sign(ax.steer) === -dir ? STEER_RETURN : STEER_RATE * slow) * dt;
+    ax.steer = Math.max(-1, Math.min(1, ax.steer + dir * rate));
+  } else {
+    const r = STEER_RETURN * dt;
+    ax.steer = Math.abs(ax.steer) <= r ? 0 : ax.steer - Math.sign(ax.steer) * r;
+  }
+  const ramp = (cur: number, on: boolean, up: number, down: number) => Math.max(0, Math.min(1, cur + (on ? up : -down) * dt));
+  ax.throttle = ramp(ax.throttle, held.has('gas'), 4, 8);
+  ax.brake = ramp(ax.brake, held.has('brake'), 5, 10);
+  ax.handbrake = held.has('handbrake');
+}
 
 export class DriveInput {
   readonly held = new Set<Action>();
@@ -211,24 +242,7 @@ export class DriveInput {
 
   /** Оновити осі за час dt (с) при швидкості машини v (м/с). */
   update(dt: number, v: number): void {
-    const h = this.held;
-    const dir = (h.has('right') ? 1 : 0) - (h.has('left') ? 1 : 0);
-    const slow = (1 - (1 - STEER_FAST) * Math.min(1, Math.abs(v) / 50)) * this.opts.steerSensitivity;
-    if (dir === 0 && this.tilt !== null) {
-      // Нахил телефона: кермо прямо з кута (клавіші мають перевагу).
-      this.steer = this.tilt;
-    } else if (dir !== 0) {
-      // Протилежний бік — спершу швидко до нуля.
-      const rate = (Math.sign(this.steer) === -dir ? STEER_RETURN : STEER_RATE * slow) * dt;
-      this.steer = Math.max(-1, Math.min(1, this.steer + dir * rate));
-    } else {
-      const r = STEER_RETURN * dt;
-      this.steer = Math.abs(this.steer) <= r ? 0 : this.steer - Math.sign(this.steer) * r;
-    }
-    const ramp = (cur: number, on: boolean, up: number, down: number) => Math.max(0, Math.min(1, cur + (on ? up : -down) * dt));
-    this.throttle = ramp(this.throttle, h.has('gas'), 4, 8);
-    this.brake = ramp(this.brake, h.has('brake'), 5, 10);
-    this.handbrake = h.has('handbrake');
+    stepAxes(this, this.held, dt, v, this.opts.steerSensitivity, this.tilt);
   }
 
   dispose(): void {
