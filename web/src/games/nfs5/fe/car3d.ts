@@ -143,8 +143,18 @@ export class Car3d {
     return this.rect ? this.currentScene : null;
   }
 
+  private size = new THREE.Vector2();
+
   hide(): void {
     this.rect = null;
+  }
+
+  /** Номер кадру рендерера, коли полотно стерто без машини (−1 — не стерто). */
+  private clearedAt = -1;
+
+  /** Машина показана — вона обертається, меню малює кадри далі. */
+  get spinning(): boolean {
+    return !!this.rect && !!this.current;
   }
 
   /** clear=false — не стирати кадр (друга машина на тому ж екрані, carcompare). */
@@ -153,14 +163,23 @@ export class Car3d {
     const gl = this.renderer;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const size = gl.getSize(new THREE.Vector2());
+    const size = gl.getSize(this.size);
     if (size.x !== w || size.y !== h) gl.setSize(w, h, false);
     gl.setScissorTest(false);
+    // Порожньо (машини немає): стерти полотно один раз, а не щокадру — якщо відтоді ніхто інший не малював.
+    if (!r || !this.current) {
+      if (clear && gl.info.render.frame !== this.clearedAt) {
+        gl.setClearColor(0x000000, 1);
+        gl.clear();
+        this.clearedAt = gl.info.render.frame;
+      }
+      return;
+    }
+    this.clearedAt = -1;
     if (clear) {
       gl.setClearColor(0x000000, 1);
       gl.clear();
     }
-    if (!r || !this.current) return;
     // Машину могла забрати 3D-кімната (fe/menuRoom.ts) — повернути, вирівняти як при показі.
     if (this.current.parent !== this.holder) {
       // Габарит без відблисків фар і без батька-кімнати (render/feRoom.ts `seatOnFloor`).
