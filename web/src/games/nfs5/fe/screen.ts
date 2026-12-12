@@ -116,6 +116,26 @@ export const FONT_HEADER = 'Univers17b.ffn';
 export const FONT_HELP = 'Univers8b.ffn';
 /** Запасний дрібний шрифт: довгі тексти, що не влазять у поле (українські брифінги довші за англійські). */
 export const FONT_TINY = 'Univers7b.ffn';
+/** Підказка: затримка й проявлення, с (128 і 64 такти таймера, 128 = 1 с — гіпотеза), ширина переносу. */
+const TIP_DELAY = 1;
+const TIP_FADE = 0.5;
+const TIP_WRAP = 310;
+
+/** Перенос слів за шириною. */
+function wrap(f: FeFont, text: string, width: number): string[] {
+  const out: string[] = [];
+  let line = '';
+  for (const w of text.split(/\s+/)) {
+    const t = line ? `${line} ${w}` : w;
+    if (line && f.measure(t) > width) {
+      out.push(line);
+      line = w;
+    } else line = t;
+  }
+  if (line) out.push(line);
+  return out.length ? out : [''];
+}
+
 /** Кнопка списку (ComboBox.ctr): підпис і значення. */
 export const FONT_COMBO_LABEL = 'UniversC11b.ffn';
 export const FONT_COMBO_VALUE = 'UniversC11m.ffn';
@@ -153,6 +173,8 @@ export interface DrawState {
   down: LayItem | null;
   /** Список, розкритий зараз (кнопка золота). */
   open?: LayItem | null;
+  /** Миша: де стоїть курсор (640×480) і скільки секунд не рухається над `hover` — для підказки. */
+  mouse?: { x: number; y: number; still: number } | null;
 }
 
 /** Малює екран і повертає зони натискання. */
@@ -203,14 +225,26 @@ export class ScreenPainter {
     for (let k = main.items.length - 1; k >= 0; k--) if (!late(main.items[k])) this.item(g, main.items[k], st, hits);
     for (let k = main.items.length - 1; k >= 0; k--) if (late(main.items[k])) this.item(g, main.items[k], st, hits);
     this.bind.overlay?.(g, st.time);
-    // Підказка до елемента під пальцем — над нижньою панеллю.
-    const h = !st.open && st.hover && hits.find((x) => x.item === st.hover)?.help;
-    if (h) {
+    // Підказка `helptext` (0x4c7f50): «бульбашка» над курсором, коли миша постояла над елементом 128 тактів (~1 с),
+    // проявляється за 64 (~0,5 с); тло біле з непрозорістю до 75 %, чорна рамка й текст Univers8b, перенос за 310.
+    // Лише миша (на дотику курсора немає).
+    const h = !st.open && st.mouse && st.hover && hits.find((x) => x.item === st.hover)?.help;
+    if (h && st.mouse && st.mouse.still >= TIP_DELAY) {
+      const a = Math.min(1, (st.mouse.still - TIP_DELAY) / TIP_FADE);
       const f = this.font(FONT_HELP);
-      const w = f.measure(h);
-      g.fillStyle = 'rgba(0,0,0,0.55)';
-      g.fillRect(320 - w / 2 - 6, 440, w + 12, f.height + 3);
-      f.draw(g, h, Math.round(320 - w / 2), 441, '#e8e8e8');
+      const lines = wrap(f, h, TIP_WRAP);
+      const tw = Math.max(...lines.map((l) => f.measure(l)));
+      const th = lines.length * f.height;
+      let x = st.mouse.x;
+      if (x + tw + 8 > W) x = W - 4 - tw;
+      const y = Math.max(0, st.mouse.y - th - 4);
+      g.fillStyle = `rgba(255,255,255,${0.75 * a})`;
+      g.fillRect(x, y, tw + 8, th + 4);
+      g.strokeStyle = `rgba(0,0,0,${a})`;
+      g.strokeRect(x + 0.5, y + 0.5, tw + 7, th + 3);
+      g.globalAlpha = a;
+      lines.forEach((l, i) => f.draw(g, l, Math.round(x + 4), Math.round(y + 2 + i * f.height), '#000000'));
+      g.globalAlpha = 1;
     }
     return hits;
   }

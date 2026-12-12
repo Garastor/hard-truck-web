@@ -39,6 +39,8 @@ export class FeView {
   private hover: LayItem | null = null;
   private down: { hit: Hit; part: number } | null = null;
   private list: ListState | null = null;
+  /** Остання точка миші й час руху — підказка (лише миша). */
+  private tipMouse: { x: number; y: number; t: number } | null = null;
   /** Випадний список ComboBox під кнопкою. */
   private drop: DropList | null = null;
   /** Модальна панель (редактор кольору): забирає весь ввід, поки відкрита. */
@@ -96,7 +98,10 @@ export class FeView {
     this.canvas.addEventListener('pointermove', this.onMove);
     this.canvas.addEventListener('pointerup', this.onUp);
     this.canvas.addEventListener('pointercancel', () => (this.down = null));
-    this.canvas.addEventListener('pointerleave', () => (this.mouse3d = null));
+    this.canvas.addEventListener('pointerleave', () => {
+      this.mouse3d = null;
+      this.tipMouse = null;
+    });
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', this.onKey);
@@ -224,7 +229,9 @@ export class FeView {
     const time = (performance.now() - this.t0) / 1000;
     const fg = this.fg;
     fg.clearRect(0, 0, W, H);
-    if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null });
+    const m = this.tipMouse;
+    const mouse = m ? { x: m.x, y: m.y, still: (performance.now() - m.t) / 1000 } : null;
+    if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null, mouse });
     if (this.drop) this.drop.draw(fg);
     if (this.list) this.drawList(fg);
     if (this.modal) this.modal.draw(fg);
@@ -323,6 +330,8 @@ export class FeView {
       if (hv && hv !== this.hover) playSfx(SFX.hover);
       this.hover = hv;
       this.mouse3d = [x, y];
+      // Відлік підказки — від останнього руху миші (0x4c7a40 оновлює час на кожну подію).
+      this.tipMouse = { x, y, t: performance.now() };
       this.setCursor((!hv && this.scene3d?.hover(...this.mouse3d)) || '');
     }
   };
