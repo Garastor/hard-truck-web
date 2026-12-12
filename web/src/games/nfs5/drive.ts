@@ -66,6 +66,7 @@ import { carSpec, type CarGeometry } from './physics/params';
 import { aisPath, pickCar, simPath } from './physics/carSpecs';
 import { parseAis } from './formats/ais';
 import { COUNTDOWN, Race } from './race/race';
+import { countdownArt, createCountdown, type Countdown } from './race/countdown';
 import { DriveInput, type DriveCommand, type InputOptions } from './input/controls';
 import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
@@ -953,6 +954,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
   }
 
+  // Відлік старту за оригіналом (race/countdown.ts): коло, цифри 3-2-1, «приціл» — графіка DashHud.
+  let countdown: Countdown | null = null;
+  {
+    const fsh = (f: string) => source.read(`DashHud/${f}.fsh`).then(parseFsh).catch(() => null);
+    const [fill, outline, go, go2] = await Promise.all([fsh('circlefull'), fsh('circleoutline'), fsh('321go'), fsh('321go2')]);
+    if (go && go2) {
+      countdown = createCountdown(countdownArt(fill, outline, go, go2));
+      (ctx.overlay ?? document.body).append(countdown.element);
+    }
+  }
+
   let camMode: CameraMode = CAMERAS[fe.camera ?? 0] ?? 'chase';
   /** Телекамери повтору (є лише в повторі). */
   let tvCams: ReplayCameraDirector | null = null;
@@ -988,6 +1000,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
+    countdown?.dispose();
     stopSound();
     if (musicOn) stopMusic();
     input.dispose();
@@ -1547,6 +1560,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   const NO_DAMAGE = new Array<number>(10).fill(0);
   const updateHud = () => {
+    // До старту (тік 448) табла немає — лише проліт і відлік (`0x425950`).
+    const beforeGo = !!race && !race.started && !replay;
+    countdown?.update(race && !replay ? race.time : Infinity);
+    for (const el of [hud, raceHud, lookHud?.element]) if (el) el.style.visibility = beforeGo ? 'hidden' : '';
     if (lookHud) {
       const me = race?.racers.find((x) => x.player);
       const st = race?.standings();
@@ -1643,7 +1660,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const along = (car.vel[0] * (a1.x - a0.x) + car.vel[2] * (a1.z - a0.z)) / (Math.hypot(a1.x - a0.x, a1.z - a0.z) || 1);
     wrongWay = r.started && me.finish === null && along < -3 ? wrongWay + 1 / 30 : 0;
     if (wrongWay > 1.5) msg.textContent = hudText(18159);
-    else if (!r.started) msg.textContent = String(Math.ceil(COUNTDOWN - r.time));
+    else if (!r.started) msg.textContent = countdown ? '' : String(Math.ceil(COUNTDOWN - r.time));
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';

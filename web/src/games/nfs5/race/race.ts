@@ -9,8 +9,11 @@ import type { Ground, Walls } from '../physics/ground';
 import { Car, STEP } from '../physics/car';
 import { SliceDriver, type Path } from './driver';
 
-/** Відлік перед стартом, с (в оригіналі гальмо тримається 448 базових тіків ≈ 7 с разом із заставкою; ГІПОТЕЗА: 3 с відліку). */
-export const COUNTDOWN = 3;
+/**
+ * Старт заїзду, с від початку: тік 448 базового лічильника 64 Гц (`0x49b090`, `0x49dd20`, `0x40bfe0` — рух з тіку 449).
+ * До того — стартовий проліт (≈4 с) і відлік 3-2-1 з 4-ї секунди (race/countdown.ts).
+ */
+export const COUNTDOWN = 448 / 64;
 
 export interface Racer {
   car: Car;

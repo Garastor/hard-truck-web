@@ -2,6 +2,7 @@ import { matchRequired, type FileSet } from '@shared/gameStore';
 import { httpSource, type FileSource } from '@shared/source';
 import { NFS5_AIS, NFS5_ENGINE_SOUNDS, NFS5_SIMS } from './physics/carSpecs';
 import { VIEW_KEY_FILES } from './formats/viewKey';
+import { COUNTDOWN_FILES } from './race/countdown';
 
 /**
  * Файли Need for Speed: Porsche Unleashed на пристрої (етап 0 — переглядач: траси й моделі машин). Шляхи — від
@@ -106,6 +107,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
   // Дальність огляду за зрізами (formats/viewKey.ts).
   ...VIEW_KEY_FILES,
+  // Відлік старту (race/countdown.ts).
+  ...COUNTDOWN_FILES,
   // Фарба (render/carPaint.ts): пакети смуг, шрифти номерного знака й гоночного номера.
   'CarModel/packages.ini', 'CarModel/license.ffn', 'CarModel/RaceDecal.ffn',
   // Кінець ери (render/endOfEra.ts): дуги, що блимають, і рамка ролика (фони ер і MovieOval — у списку меню).
