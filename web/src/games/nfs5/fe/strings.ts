@@ -227,7 +227,7 @@ export const OWN = {
   optCameraValues: ['ззаду', 'ззаду далеко', 'з капота', 'з кабіни'],
   optCameraHelp: 'Камера на старті заїзду',
   optMusic: 'музика',
-  optMusicHelp: 'Гучність музики в меню й у заїзді',
+  optMusicHelp: 'Гучність музики окремо в меню й у гонці',
   optDisplayTitle: 'табло в заїзді',
   optPageDisplay: 'табло...',
   optPageControls: 'керування...',
@@ -247,7 +247,7 @@ export const OWN = {
   optViewDistanceValues: ['близько', 'середньо', 'далеко', 'найдалі'],
   optViewDistanceHelp: 'Дальність огляду: ближче — швидше на слабкому телефоні',
   optSound: 'звуки',
-  optSoundHelp: 'Гучність двигуна й інших звуків у заїзді',
+  optSoundHelp: 'Гучність окремо: кнопки меню, мотор, удари й сирена, коментатор',
   done: 'готово',
   // Кар'єра «Еволюція» (fe/career.ts)
   careerLocked: 'подія ще закрита',

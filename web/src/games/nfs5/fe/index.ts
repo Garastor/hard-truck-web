@@ -32,6 +32,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
+import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
 import { FeStrings, OWN } from './strings';
@@ -1687,6 +1688,23 @@ export async function runFrontEnd(
       touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, big: view.plates, pick,
     });
   };
+  /**
+   * «музика» / «звуки» налаштувань (audio/mixer.ts): список каналів («у меню», «у гонці»; «кнопки меню», «мотор»,
+   * «удари й сирена», «коментатор»), вибір каналу — список гучностей; після вибору список каналів відкривається знову.
+   */
+  const openMixer = (it: LayItem, group: 'music' | 'sound') => {
+    const rows = mixRows(group, { ...mixLevels(), menuMusic: s.musicVolume, menuSfx: s.soundVolume });
+    openCombo(it, { labels: rows.map((r) => r.text), index: -1 }, (k) => {
+      const row = rows[k];
+      if (!row) return;
+      openCombo(it, { labels: VOLUME.map((v) => `${MIX_LABELS[row.channel]}: ${Math.round(v * 100)}%`), index: nearest(VOLUME, row.value) }, (i) => {
+        if (row.channel === 'menuMusic') select('Opt.Music', i);
+        else if (row.channel === 'menuSfx') select('Opt.Sound', i);
+        else if (isRaceChannel(row.channel)) setRaceLevel(row.channel, VOLUME[i] ?? 1);
+        openMixer(it, group);
+      });
+    });
+  };
   // Мережеве лобі (net/lobby.ts): екрани protocol, local, creategame, joingame, settingsMP, locationMP.
   const net: FeNet | null = more.net
     ? more.net({
@@ -1746,6 +1764,7 @@ export async function runFrontEnd(
     const dest = it.props.get('destination') ?? '';
     if (it.id === 'NFS5.ComboBoxSlider' || it.id === 'NFS5.ColorBox') {
       const acc = it.props.get('accessor') ?? '';
+      if (acc === 'Opt.Music' || acc === 'Opt.Sound') return void openMixer(it, acc === 'Opt.Music' ? 'music' : 'sound');
       const ch = choice(acc);
       const pick = it.id === 'NFS5.ColorBox' && colorField(acc) ? (i: number) => pickListColor(it, acc, i) : (i: number) => select(acc, i);
       if (!ch) return;
