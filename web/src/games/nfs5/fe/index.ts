@@ -9,6 +9,7 @@
  * `dealership`, заїзди події `prerace`. Factory Driver, мережа, хроніка — «скоро».
  * Останній вибір — localStorage `nfs5.fe.v1`. Налагодження: `&screen=quick|single|location|settings`.
  */
+import { needsTapToStart, tapToStart } from '../ui/tapToStart';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
@@ -3285,6 +3286,8 @@ export async function runFrontEnd(
   }
   await show('main', false);
   if (withIntro) {
+    // Телефон: спершу дотик — інакше iOS не пустить звук вступу (ui/tapToStart.ts, audio/unlock.ts).
+    if (needsTapToStart()) await tapToStart();
     intro = fullscreenMovies([MOVIES.logo, MOVIES.intro]);
     if (intro) {
       // Дотик під час ролика лише пропускає його — до кнопок меню під ним не доходить.
