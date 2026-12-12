@@ -2453,6 +2453,11 @@ export async function runFrontEnd(
       // 3D-кімната: машина поля NFS5.3DCAR — у кімнату; зала трас — картинки й поворот на вибрану трасу.
       if (menuRoom.id) {
         const cs3 = car3d.carScene;
+        // Поле 3D-машини в макеті — межі зон гаража (дах — верхні 5/16, капот і багажник — крайні шості частини).
+        const it3 = slots[0]?.item;
+        const p3 = it3 && layPair(it3, 'pos');
+        const s3 = it3 && layPair(it3, 'size');
+        menuRoom.widget = p3 && s3 ? { x: p3[0], y: p3[1], w: s3[0], h: s3[1] } : null;
         const di = name === 'dealer' ? dealerIdx : 0;
         const dir = name === 'dealer' && roomDealerIdx >= 0 ? (Math.sign(di - roomDealerIdx) as -1 | 0 | 1) : 0;
         menuRoom.setCar(cs3, cs3, { index: di, dir });
