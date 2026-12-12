@@ -6,6 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { accessorInt, carInfo, parseSav, SAV_FAC_RECORD, SAV_TRN_RECORD, writeSav } from '@nfs5/formats/sav';
+import { importSav } from '@nfs5/fe/savImport';
+import { parseCarDb } from '@nfs5/formats/carDb';
+import { parseFac } from '@nfs5/formats/fac';
+import { parsePrt } from '@nfs5/formats/prt';
+import { parseTrn } from '@nfs5/formats/trn';
 import { NFS5_DIR } from '../gameDirs';
 
 const dir = join(NFS5_DIR, 'SaveData');
@@ -41,6 +46,51 @@ describe.skipIf(!has)('NFS5: профіль SaveData/*.sav', () => {
         expect(i.year).toBeLessThanOrEqual(2001);
       }
       expect(accessorInt(s, 'Chronicle.Year')).not.toBeNull();
+    }
+  });
+});
+
+describe.skipIf(!has)('NFS5: імпорт профілю оригіналу в гравця порту', () => {
+  const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
+  const data = () => ({
+    cars: parseCarDb(read('FEData/Data/nfs5.car')),
+    parts: parsePrt(read('FEData/Data/nfs5.prt')),
+    events: parseTrn(read('FEData/Data/nfs5.trn')),
+    missions: parseFac(read('FEData/Data/nfs5.fac')),
+  });
+
+  it('шаблон — новий гравець без кар\'єри й Factory Driver', () => {
+    const p = importSav(parseSav(read('SaveData/XXDefXX.sav')), data());
+    expect(p.career).toBeNull();
+    expect(p.factory).toBeNull();
+    expect(p.picture).toBe(0);
+  });
+
+  it.skipIf(!others.length)('профіль з прогресом: гараж, гроші, ера, пройдені події, ринок, Factory Driver', () => {
+    const d = data();
+    for (const f of others) {
+      const s = parseSav(read(join('SaveData', f)));
+      const p = importSav(s, d);
+      const c = p.career!;
+      expect(p.name).toBe(s.player.name);
+      expect(c.cash).toBe(s.player.money);
+      // Кожна машина гаража з nfs5.car переноситься.
+      expect(c.garage.length).toBe(s.player.cars.length);
+      for (const car of c.garage) {
+        expect(d.cars.some((r) => r.id === car.carId)).toBe(true);
+        expect(car.color).toBeGreaterThanOrEqual(0);
+      }
+      expect(c.era).toBe(s.tournament.era - 521);
+      expect(Object.keys(c.completed).length).toBeGreaterThan(0);
+      expect(c.market!.length).toBe(s.used.cars.length);
+      if (p.factory) {
+        expect(p.factory.next).toBeGreaterThan(0);
+        for (const [i, t] of Object.entries(p.factory.best)) {
+          // Час (1/64 с) — не довший за ліміт у завданнях без суперників (з ними ліміт не діє).
+          const m = d.missions[+i];
+          if (m.timeLimit && !m.rivals.length) expect(t).toBeLessThanOrEqual(m.timeLimit);
+        }
+      }
     }
   });
 });
