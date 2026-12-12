@@ -8,7 +8,7 @@ import { cachedSource } from '@shared/gameStore';
 import type { GameContext } from '@shared/gameContext';
 import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
-import { gameUrl, parseIdList, parseWear, wearParam } from './driveUrl';
+import { gameUrl, paintParam, parseIdList, parseWear, wearParam } from './driveUrl';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill'] as const;
@@ -66,6 +66,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...(o.opponentParts?.length ? { opponentParts: o.opponentParts.map((p) => p.join(',')).join('|') } : {}),
         // Налаштування гаража — JSON (drive.ts розбирає `parseTuning`).
         ...(o.tuning && Object.keys(o.tuning).length ? { tuning: JSON.stringify(o.tuning) } : {}),
+        // Фарба гравця з меню (кольори, смуги, номер; driveUrl.ts).
+        ...(paintParam(o.paint) ? { paint: paintParam(o.paint)! } : {}),
         // Знос машини кар'єри — JSON (driveUrl.ts).
         ...(wearParam(o.wear) ? { wear: wearParam(o.wear)! } : {}),
         // Випробування Factory Driver — номер запису nfs5.fac (решту drive.ts бере із запису).

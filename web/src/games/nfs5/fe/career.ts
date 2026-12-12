@@ -37,7 +37,7 @@ export const NEW_CAR_YEARS = 5;
 
 export interface OwnedCar {
   carId: number;
-  /** Секція `.clr` з 0. */
+  /** Колір кузова — номер у палітрі `nfs5.car` з 0 (fe/paint.ts; до 2026-12-12 — секція `.clr`). */
   color: number;
   /** Ціна купівлі ($; 0 — виграна). */
   paid: number;
@@ -55,6 +55,13 @@ export interface OwnedCar {
   s2?: number;
   interior?: number;
   pkg?: number;
+  /**
+   * Власні кольори (0xRRGGBB, редактор «custom...»; в оригіналі машина зберігає ARGB) — перемагають номери палітри
+   * для кузова, смуг і салону.
+   */
+  custom?: { body?: number; s1?: number; s2?: number; int?: number };
+  /** Гоночний номер 0…99 (`CHANGEDECAL`, `.RACENUMBER`); немає — без номера. */
+  decal?: number;
 }
 
 /** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, очки 8 учасників (0 — гравець). */
