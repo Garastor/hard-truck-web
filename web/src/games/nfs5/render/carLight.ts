@@ -89,23 +89,49 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
     shader.uniforms.carEnvParams = light.envParams;
     shader.uniforms.carSphereMap = sphereLevel === 2 ? light.sphereMap2 : light.sphereMap;
     shader.uniforms.carSphereOn = light.sphereOn;
+    // Сферична карта — координати для кожної вершини (шар 0x445520 рахує їх програмно, растеризатор лише інтерполює):
+    // плями м'якші й ширші, ніж за нормаллю кожного пікселя (та давала дрібні різкі білі цятки на фарбі 944).
+    const sphereVert = sphere ? '\nvCarSphereUv = 0.5 + 0.5 * vCarNormal.xy / sqrt( 1.0 + abs( vCarNormal.z ) );' : '';
     const envVert = env
       ? `\nvec3 envQ = transformed + ${ENV_NORMAL_PUSH.toFixed(2)} * carN;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
       : '';
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', `varying vec3 vCarNormal;\n${env ? 'uniform vec4 carEnvParams;\nvarying vec2 vCarEnvUv;\n' : ''}void main() {`)
+      .replace('void main() {', `varying vec3 vCarNormal;\n${env ? 'uniform vec4 carEnvParams;\nvarying vec2 vCarEnvUv;\n' : ''}${sphere ? 'varying vec2 vCarSphereUv;\n' : ''}void main() {`)
       // Після скінінгу (рухомі деталі — SkinnedMesh): transformed і objectNormal уже повернуті кісткою.
       .replace(
         '#include <project_vertex>',
-        `#ifdef USE_SKINNING\nvec3 carN = objectNormal;\n#else\nvec3 carN = normal;\n#endif\nvCarNormal = normalize( normalMatrix * carN );${envVert}\n#include <project_vertex>`,
+        `#ifdef USE_SKINNING\nvec3 carN = objectNormal;\n#else\nvec3 carN = normal;\n#endif\nvCarNormal = normalize( normalMatrix * carN );${envVert}${sphereVert}\n#include <project_vertex>`,
       );
-    if (flat) shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', 'diffuseColor *= textureLod( map, vMapUv, 0.0 );');
+    // Наліпки (flat): рівень 0 без mip і білінійна фільтрація, зважена альфою: колір прозорих текселів (у сторінках —
+    // світле тло ≈ 145, 110, 110) не підмішується до країв лампи — без світлих ореолів довкола ліхтарів.
+    if (flat)
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          'void main() {',
+          `vec4 carTexelAW( sampler2D t, vec2 uv ) {
+  ivec2 sz = textureSize( t, 0 );
+  vec2 p = uv * vec2( sz ) - 0.5;
+  vec2 f = fract( p );
+  ivec2 i0 = ivec2( floor( p ) );
+  vec4 acc = vec4( 0.0 );
+  for ( int k = 0; k < 4; k++ ) {
+    ivec2 o = ivec2( k & 1, k >> 1 );
+    ivec2 q = ( ( i0 + o ) % sz + sz ) % sz;
+    vec4 c = texelFetch( t, q, 0 );
+    float w = ( o.x == 1 ? f.x : 1.0 - f.x ) * ( o.y == 1 ? f.y : 1.0 - f.y ) * c.a;
+    acc += vec4( c.rgb * w, w );
+  }
+  return acc.a > 0.0 ? vec4( acc.rgb / acc.a, acc.a ) : vec4( 0.0 );
+}
+void main() {`,
+        )
+        .replace('#include <map_fragment>', 'diffuseColor *= carTexelAW( map, vMapUv );');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         'void main() {',
         `varying vec3 vCarNormal;\nuniform vec3 carAmbient;\nuniform vec3 carDiffuse;\nuniform vec3 carToLight;\n${
           env ? 'uniform sampler2D carEnvMap;\nuniform float carEnvOn;\nvarying vec2 vCarEnvUv;\n' : ''
-        }${sphere ? 'uniform sampler2D carSphereMap;\nuniform float carSphereOn;\n' : ''}void main() {`,
+        }${sphere ? 'uniform sampler2D carSphereMap;\nuniform float carSphereOn;\nvarying vec2 vCarSphereUv;\n' : ''}void main() {`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -121,7 +147,7 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
             // Етап 1 — BLENDTEXTUREALPHA(TEXTURE, CURRENT) (реверс §6ш): саме mix за альфою карти. Текстуру (рівень) обирає
             // сила матеріалу (`CrpMaterial.specular`): рівень 0 — карти немає (брезент, частина салону), 1 — FE, 2 — FESH.
             sphere
-              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
+              ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
               : ''
           }
         }
