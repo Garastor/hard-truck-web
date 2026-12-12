@@ -74,9 +74,11 @@ export function createCarLight(): CarLight {
 
 /**
  * Освітлити `MeshBasicMaterial` машини світлом `light` (interior — салон). Нормаль — у просторі камери, як і
- * напрям світла (через viewMatrix у фрагментному шейдері).
+ * напрям світла (через viewMatrix у фрагментному шейдері). `flat` — брати лише рівень 0 текстури (білінійно, без mip):
+ * оригінал mip не будує (MipMapping — мертвий параметр, нотатки §2а), а наліпкам з альфа-тестом усереднена альфа
+ * дальніх рівнів на скісному куті відкривала весь квад картинки.
  */
-export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphereLevel = 0): void {
+export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphereLevel = 0, flat = false): void {
   const sphere = sphereLevel > 0;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.carAmbient = interior ? light.interiorAmbient : light.ambient;
@@ -97,6 +99,7 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
         '#include <project_vertex>',
         `#ifdef USE_SKINNING\nvec3 carN = objectNormal;\n#else\nvec3 carN = normal;\n#endif\nvCarNormal = normalize( normalMatrix * carN );${envVert}\n#include <project_vertex>`,
       );
+    if (flat) shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', 'diffuseColor *= textureLod( map, vMapUv, 0.0 );');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         'void main() {',
@@ -125,7 +128,8 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
         #include <opaque_fragment>`,
       );
   };
-  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}` : ''}`);
+  m.customProgramCacheKey = () =>
+    (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}` : ''}`) + (flat ? '-flat' : '');
 }
 
 /**
