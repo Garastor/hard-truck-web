@@ -708,6 +708,41 @@ export class Car {
     this.integrate(dt, walls);
   }
 
+  private carrySpeed = 0;
+
+  /**
+   * Кузов машини, яку веде кінематика (трафік, `0x408840`): положення в площині й курс задано ззовні, а висоту,
+   * тангаж і крен рахує та сама 4-колісна вертикаль (`0x49bd40` → `0x499a70`), що в гравця (реверс: трафік має
+   * її теж, з `default.sim`). `fresh` — машина щойно з'явилась: кузов уздовж площини дороги.
+   * ГІПОТЕЗА: бічне прискорення для крену (`dc8`) у трафіку — 0, поздовжнє — зі зміни швидкості.
+   */
+  carry(ground: Ground, x: number, y: number, z: number, yaw: number, speed: number, fresh: boolean): void {
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    if (fresh) {
+      this.place(ground, x, y, z, fx, fz);
+      this.carrySpeed = speed;
+    }
+    this.pos[0] = x;
+    this.pos[2] = z;
+    this.yaw = yaw;
+    this.yawRate = 0;
+    this.vel[0] = fx * speed;
+    this.vel[2] = fz * speed;
+    const n = this.sample(ground);
+    const up = [0, 1, 0];
+    const road = n ? this.plane(up) : -Infinity;
+    this.vertical(n, road, up);
+    this.lastLong = (speed - this.carrySpeed) / STEP;
+    this.lastLat = 0;
+    this.carrySpeed = speed;
+    this.body(n);
+    this.pos[1] += this.vel[1] * STEP;
+    const a = 2 * Math.PI * STEP;
+    this.pitch = Math.max(-1.2, Math.min(1.2, this.pitch + this.pitchRate * a));
+    this.roll = Math.max(-1.2, Math.min(1.2, this.roll - this.rollRate * a));
+    this.orient();
+  }
+
   private integrate(dt: number, walls: Walls | null): void {
     for (let k = 0; k < 3; k++) this.pos[k] += this.vel[k] * dt;
     this.yaw += this.yawRate * dt;
