@@ -14,7 +14,10 @@ import { fshTexture } from './crpScene';
  *
  * Мигалка міліції (`GlareSiren1/2` моделей `cop*`, лампи 12/13 — завжди 1): відблиски на даху (матриця `tr` статті),
  * нормаль крутиться навколо вертикалі 1 оберт/с (суглоб 22, 0x438440), усі чотири — в один бік.
- * ГІПОТЕЗИ: напрям обертання (у порту z дзеркалено); змішування — звичайне альфа (у коді шару не задано); квад не обертається за екранним кутом V (в оригіналі — так).
+ * Таблиця видів 0x5cd73c (по 24 байти на вид, два шари по 12: прапорець, ім'я текстури): вид 4 (блиск хрому) і 5 —
+ * «гострі»: f = (f − 0,95)·20 перед множенням на лампу (0x43d17b, видно лише ~18° від нормалі); другий шар виду 4 —
+ * `GLNT` (зірочка блиску), решти — `SPIK`. Змішування SRCALPHA/ONE (0x43cdd0 → 0x537a50(1)), §6ч.
+ * ГІПОТЕЗИ: напрям обертання (у порту z дзеркалено); квад не обертається за екранним кутом V (в оригіналі — так).
  */
 export interface GlareRecord {
   name: string;
@@ -89,7 +92,8 @@ export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) 
         kind,
         lamp,
         cone,
-        spin: crp.data[o + 0x55] !== 0,
+        // ef+0x55 — суглоб статті (2 передні колеса, 6/7 дзеркала, 8 ручка капота); крутиться лише мигалка (22).
+        spin: crp.data[o + 0x55] === SIREN_JOINT,
       });
     };
     // Лампа оригінального запису — з дескриптора статті (`Base`+0x50, 0x43d800), копії — `ef`+0x56.
@@ -164,13 +168,19 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 /** Мінімальна сила відблиску (0x43cdd0). */
 const MIN_STRENGTH = 0.1;
+/** Суглоб мигалки міліції (ef+0x55, Base+0x4B; 0x438440). */
+const SIREN_JOINT = 22;
+/** Види з «гострим» блиском (таблиця 0x5cd73c, прапорець шару 0): f = (f − 0,95)·20. */
+const SHARP_KINDS = new Set([4, 5]);
+/** Види, у яких другий шар — `GLNT`, а не `SPIK` (таблиця 0x5cd740). */
+const GLINT_KINDS = new Set([4]);
 
 /**
  * Атлас `CARG` | `SPIK` (поруч, з прозорою щілиною 2 пікселі від просочування фільтра): усі відблиски машини — одна
  * сітка й один виклик малювання (раніше — по спрайту на квад, 8–50 викликів на машину).
  */
 function glareAtlas(common: Fsh): { texture: THREE.DataTexture; rects: [number, number, number, number][] } | null {
-  const ims = ['CARG', 'SPIK'].map((n) => common.images.find((i) => i.name.trim() === n) ?? null);
+  const ims = ['CARG', 'SPIK', 'GLNT'].map((n) => common.images.find((i) => i.name.trim() === n) ?? null);
   if (!ims[0] && !ims[1]) return null;
   const GAP = 2;
   const W = ims.reduce((s, im) => s + (im ? im.width + GAP : 0), 0);
@@ -202,7 +212,9 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   const col = new Float32Array(quads * 4 * 4);
   const index = new Uint16Array(quads * 6);
   for (let q = 0; q < quads; q++) {
-    const [u0, v0, u1, v1] = atlas!.rects[q & 1];
+    // Шар 0 — CARG; шар 1 — GLNT для блиску хрому (якщо є в common.fsh), інакше SPIK.
+    const second = GLINT_KINDS.has(records[q >> 1].kind) && atlas!.rects[2][2] > 0 ? 2 : 1;
+    const [u0, v0, u1, v1] = atlas!.rects[q & 1 ? second : 0];
     uv.set([u0, v0, u1, v0, u1, v1, u0, v1], q * 8);
     index.set([0, 1, 2, 0, 2, 3].map((k) => q * 4 + k), q * 6);
   }
@@ -257,7 +269,9 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
           n.copy(r.normal);
           if (r.spin) n.applyQuaternion(spinQ);
           n.applyQuaternion(q);
-          const f = Math.min(1, -n.dot(look)) * (lamps[r.lamp] ?? 0);
+          let d = Math.min(1, -n.dot(look));
+          if (SHARP_KINDS.has(r.kind)) d = (d - 0.95) * 20;
+          const f = d * (lamps[r.lamp] ?? 0);
           strength[i] = f > MIN_STRENGTH ? f : 0;
           if (f <= MIN_STRENGTH) return;
           const h = r.size * f;
