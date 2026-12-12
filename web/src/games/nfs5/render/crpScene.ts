@@ -672,9 +672,98 @@ export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: Tp
   return pageCanvases(crp, tpg, shared, style, look).textures;
 }
 
+/**
+ * Варіант «слота» (`textureK`, напр. 13 — диски коліс), якого в машини немає: без `CarLook.options` порт бере 0, а в
+ * 944 є лише диски 1…5 (`whf1…5`, `whg1…5`) — диски не малювались зовсім, на місці коліс лишались шини й арки.
+ * Немає жодної картинки вибраного варіанта — береться найменший наявний. ГІПОТЕЗА: як оригінал вибирає типові диски,
+ * не з'ясовано (варіант — встановлена деталь тюнінгу).
+ */
+function slotFallback(tpg: Tpg, files: (Fsh | undefined)[], look: CarLook): CarLook {
+  const have = new Map<number, Set<number>>();
+  files.forEach((fsh, i) => {
+    for (const im of fsh?.images ?? []) {
+      const sec = tpg.ini.get(`file${i + 1}.${im.name.trim().toLowerCase()}`);
+      const count = Number(sec?.get('count') ?? 0);
+      for (let j = 1; j <= count; j++) {
+        const slot = sec!.get(`texture${j}`);
+        if (slot === undefined) continue;
+        const set = have.get(Number(slot)) ?? new Set<number>();
+        set.add(Number(sec!.get(`type${j}`) ?? 0));
+        have.set(Number(slot), set);
+      }
+    }
+  });
+  let options: Map<number, number> | null = null;
+  for (const [slot, types] of have) {
+    const cur = look.options?.get(slot) ?? 0;
+    if (types.has(cur)) continue;
+    options ??= new Map(look.options ?? []);
+    options.set(slot, Math.min(...types));
+  }
+  return options ? { ...look, options } : look;
+}
+
+/**
+ * Сторінки текстур машини — байти RGBA без премноження. Канва зберігає колір премноженим, і прозорі пікселі
+ * втрачали колір (ставали чорними): у файлах гри під прозорими краями ліхтарів, ручок, наліпок — світло-сірий
+ * колір хрому (200…230), фільтр текстури змішував край із чорним — грубі темні контури по всій машині.
+ * `canvases` — лише для кімнат меню (туди малюють картинки трас і ролик), у машин — null.
+ */
 interface PageCanvases {
-  canvases: HTMLCanvasElement[];
-  textures: (THREE.CanvasTexture | null)[];
+  data: (Uint8Array | null)[];
+  sizes: { width: number; height: number }[];
+  canvases: (HTMLCanvasElement | null)[];
+  textures: (THREE.Texture | null)[];
+}
+
+/** Записати RGBA w×h у сторінку (x, y) — як putImageData (без змішування), з обрізанням. */
+function putPixels(page: Uint8Array, pw: number, ph: number, px: ArrayLike<number>, w: number, h: number, x: number, y: number): void {
+  for (let r = 0; r < h; r++) {
+    const yy = y + r;
+    if (yy < 0 || yy >= ph) continue;
+    const x0 = Math.max(0, x), x1 = Math.min(pw, x + w);
+    if (x1 <= x0) continue;
+    const src = (r * w + (x0 - x)) * 4;
+    page.set(Array.prototype.slice.call(px, src, src + (x1 - x0) * 4) as number[], (yy * pw + x0) * 4);
+  }
+}
+
+/** Прочитати прямокутник сторінки. */
+function getPixels(page: Uint8Array, pw: number, x: number, y: number, w: number, h: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let r = 0; r < h; r++) out.set(page.subarray(((y + r) * pw + x) * 4, ((y + r) * pw + x + w) * 4), r * w * 4);
+  return out;
+}
+
+/** Накласти RGBA поверх сторінки з силою a (source-over без премноження). */
+function blendPixels(page: Uint8Array, pw: number, ph: number, px: ArrayLike<number>, w: number, h: number, x: number, y: number, a: number): void {
+  for (let r = 0; r < h; r++) {
+    const yy = y + r;
+    if (yy < 0 || yy >= ph) continue;
+    for (let c = 0; c < w; c++) {
+      const xx = x + c;
+      if (xx < 0 || xx >= pw) continue;
+      const s = (r * w + c) * 4;
+      const d = (yy * pw + xx) * 4;
+      const sa = (px[s + 3] / 255) * a;
+      if (sa <= 0) continue;
+      const da = page[d + 3] / 255;
+      const oa = sa + da * (1 - sa);
+      for (let k = 0; k < 3; k++) page[d + k] = Math.round((px[s + k] * sa + page[d + k] * da * (1 - sa)) / oa);
+      page[d + 3] = Math.round(oa * 255);
+    }
+  }
+}
+
+function pageTexture(data: Uint8Array, width: number, height: number): THREE.DataTexture {
+  const t = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
+  t.flipY = false;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.needsUpdate = true;
+  return t;
 }
 
 /**
@@ -682,24 +771,23 @@ interface PageCanvases {
  * місцях (+ `mirroroffsetx/y` файлу), не віддзеркалена: дзеркалять UV геометрії (0x442d50 малює картинки ще раз зі
  * зсувом). Перевернута ціла сторінка давала чужі шматки на місці бампера 993 (там у джерелі — наліпка `decr`).
  */
-function mirrorPage(tpg: Tpg, canvases: HTMLCanvasElement[], i: number): void {
+function mirrorPage(tpg: Tpg, pages: PageCanvases, i: number): void {
   const p = tpg.pages[i];
   const src = p.mirrorOf!;
   const file = tpg.files.findIndex((f, k) => f.page === src && tpg.ini.get(`file${k + 1}.details`)?.get('mirror') === '1');
   const det = file >= 0 ? tpg.ini.get(`file${file + 1}.details`) : undefined;
-  const g = canvases[i].getContext('2d')!;
-  g.clearRect(0, 0, p.width, p.height);
-  g.drawImage(canvases[src], Number(det?.get('mirroroffsetx') ?? 0), Number(det?.get('mirroroffsety') ?? 0));
+  const dst = pages.data[i]!;
+  const from = pages.data[src]!;
+  const sz = pages.sizes[src];
+  dst.fill(0);
+  putPixels(dst, p.width, p.height, from, sz.width, sz.height, Number(det?.get('mirroroffsetx') ?? 0), Number(det?.get('mirroroffsety') ?? 0));
 }
 
 function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null, look: CarLook): PageCanvases {
-  const canvases = tpg.pages.map((p) => {
-    const c = document.createElement('canvas');
-    c.width = p.width;
-    c.height = p.height;
-    return c;
-  });
-  const filled = canvases.map(() => false);
+  const sizes = tpg.pages.map((p) => ({ width: p.width, height: p.height }));
+  const data: (Uint8Array | null)[] = sizes.map((p) => new Uint8Array(p.width * p.height * 4));
+  const pages: PageCanvases = { data, sizes, canvases: data.map(() => null), textures: [] };
+  const filled = data.map(() => false);
   // Фарба (render/carPaint.ts): кольори смуг один раз на машину; `[styleN] stripe=1` — смуга 6 кольором S1.
   const paint = look.paint ?? null;
   const styleIni = style ? [...tpg.ini].find(([k, v]) => /^style\d+$/.test(k) && v.get('name') === style.name)?.[1] : undefined;
@@ -708,12 +796,16 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
   const PAINTED = /^(exterior|interior|extint)\.fsh$/i;
   // Номери — текстом поверх своїх картинок (0x444880), перед копіюванням дзеркальних сторінок.
   const decals: { page: number; x: number; y: number; w: number; h: number; draw: (px: Uint8ClampedArray, w: number) => void }[] = [];
-  tpg.files.forEach((f, i) => {
+  const parsed = tpg.files.map((f, i) => {
     const raw = crp.fsh.get(i);
-    const fsh = f.global !== null ? shared.get(f.name.toLowerCase()) : raw ? parseFsh(raw) : undefined;
-    const page = canvases[f.page];
+    return f.global !== null ? shared.get(f.name.toLowerCase()) : raw ? parseFsh(raw) : undefined;
+  });
+  look = slotFallback(tpg, parsed, look);
+  tpg.files.forEach((f, i) => {
+    const fsh = parsed[i];
+    const page = data[f.page];
     if (!fsh || !page) return;
-    const g = page.getContext('2d')!;
+    const { width: pw, height: ph } = sizes[f.page];
     // Фарбуються кузов і салон (смуги в альфі); спільні й інші файли — як є (ГІПОТЕЗА, render/carPaint.ts).
     const paintable = bands && f.global === null && PAINTED.test(f.name.trim());
     for (const im of fsh.images) {
@@ -732,24 +824,33 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
         const [font, text, color] = [kit.raceDecal, raceNumberText(paint.raceNumber!), raceDecalColor(paint)];
         decals.push({ ...at, draw: (d, w) => drawFfnText(d, w, rect, font, text, color) });
       }
-      g.putImageData(new ImageData(px, im.width, im.height), im.x, im.y);
+      putPixels(page, pw, ph, px, im.width, im.height, im.x, im.y);
     }
     filled[f.page] = true;
   });
   for (const d of decals) {
-    const g = canvases[d.page]?.getContext('2d');
-    if (!g) continue;
-    const img = g.getImageData(d.x, d.y, d.w, d.h);
-    d.draw(img.data, d.w);
-    g.putImageData(img, d.x, d.y);
+    const page = data[d.page];
+    if (!page) continue;
+    const pw = sizes[d.page].width;
+    const img = getPixels(page, pw, d.x, d.y, d.w, d.h);
+    d.draw(img, d.w);
+    putPixels(page, pw, sizes[d.page].height, img, d.w, d.h, d.x, d.y);
   }
   tpg.pages.forEach((p, i) => {
     if (p.mirrorOf === null || !filled[p.mirrorOf]) return;
-    mirrorPage(tpg, canvases, i);
+    mirrorPage(tpg, pages, i);
     filled[i] = true;
   });
-  const textures = canvases.map((c, i) => {
-    if (!filled[i]) return null;
+  pages.textures = data.map((d, i) => {
+    if (!filled[i] || !d) return null;
+    const { width, height } = sizes[i];
+    if (!look.room) return pageTexture(d, width, height);
+    // Кімнати меню малюють у сторінки (картинки трас, ролик) — їм канва (прозорі краї там не помітні).
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(d), width, height), 0, 0);
+    pages.canvases[i] = c;
     const t = new THREE.CanvasTexture(c);
     t.flipY = false;
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -757,7 +858,7 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
     t.minFilter = THREE.LinearMipmapLinearFilter;
     return t;
   });
-  return { canvases, textures };
+  return pages;
 }
 
 /**
@@ -777,7 +878,7 @@ export function scratchVariant(paint: CarPaint | null | undefined): 'D' | 'L' {
  * непрозоро, коли зона > порогу. Дзеркальні сторінки (`sourcetpage`) перемальовуються з оновленої.
  */
 function scratchComposer(tpg: Tpg, pages: PageCanvases, fsh: Fsh, look: CarLook): ((zones: ArrayLike<number>) => void) | null {
-  const byPage = new Map<number, { im: HTMLCanvasElement; x: number; y: number; zone: number; threshold: number }[]>();
+  const byPage = new Map<number, { im: FshImage; x: number; y: number; zone: number; threshold: number }[]>();
   for (const im of fsh.images) {
     const slot = Number(im.name.slice(0, 2));
     const variant = Number(im.name[2]);
@@ -785,37 +886,29 @@ function scratchComposer(tpg: Tpg, pages: PageCanvases, fsh: Fsh, look: CarLook)
     if (!Number.isFinite(slot) || !Number.isFinite(variant) || !(zone >= 0 && zone < 10)) continue;
     if ((look.options?.get(slot) ?? 0) !== variant) continue;
     const page = im.extra[0];
-    if (!pages.canvases[page] || !pages.textures[page]) continue;
-    const c = document.createElement('canvas');
-    c.width = im.width;
-    c.height = im.height;
-    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(im.rgba), im.width, im.height), 0, 0);
+    if (!pages.data[page] || !pages.textures[page]) continue;
     const list = byPage.get(page) ?? [];
-    list.push({ im: c, x: im.x, y: im.y, zone, threshold: im.extra[1] });
+    list.push({ im, x: im.x, y: im.y, zone, threshold: im.extra[1] });
     byPage.set(page, list);
   }
   if (!byPage.size) return null;
-  const clean = new Map<number, ImageData>();
-  for (const page of byPage.keys()) {
-    const c = pages.canvases[page];
-    clean.set(page, c.getContext('2d')!.getImageData(0, 0, c.width, c.height));
-  }
+  const clean = new Map<number, Uint8Array>();
+  for (const page of byPage.keys()) clean.set(page, pages.data[page]!.slice());
   return (zones) => {
     for (const [page, list] of byPage) {
-      const g = pages.canvases[page].getContext('2d')!;
-      g.putImageData(clean.get(page)!, 0, 0);
+      const dst = pages.data[page]!;
+      const { width: pw, height: ph } = pages.sizes[page];
+      dst.set(clean.get(page)!);
       for (const s of list) {
         const d = zones[s.zone] ?? 0;
         const a = s.threshold > 0 ? (d > s.threshold ? 1 : 0) : d > 0 ? Math.min(255, Math.round(d * 3.5)) / 255 : 0;
         if (a <= 0) continue;
-        g.globalAlpha = a;
-        g.drawImage(s.im, s.x, s.y);
+        blendPixels(dst, pw, ph, s.im.rgba, s.im.width, s.im.height, s.x, s.y, a);
       }
-      g.globalAlpha = 1;
       pages.textures[page]!.needsUpdate = true;
       tpg.pages.forEach((p, i) => {
         if (p.mirrorOf === page && pages.textures[i]) {
-          mirrorPage(tpg, pages.canvases, i);
+          mirrorPage(tpg, pages, i);
           pages.textures[i]!.needsUpdate = true;
         }
       });
@@ -887,6 +980,10 @@ export interface CarJoint {
   /** Матриця без повороту. */
   base: THREE.Matrix4;
 }
+
+/** polygonOffset на одиницю зсуву статті `Base+0x4A` (ГІПОТЕЗА: підібрано, щоб −3 перемагало площину кузова). */
+const BIAS_FACTOR = 0.5;
+const BIAS_UNITS = 2;
 
 /** Суглоби салону, які порт показує рухомими. */
 const COCKPIT_JOINTS = new Set([5, 11, 12]);
@@ -1163,8 +1260,8 @@ const ATLAS_GUTTER = 4;
  * Атлас сторінок машини (для злитих сіток): сторінки — полицями за спаданням висоти в канву ширини 512 (чи ширшої
  * сторінки), висота — степінь двійки. `refresh()` — переписати сторінки (після подряпин).
  */
-function carAtlas(pages: PageCanvases): { texture: THREE.CanvasTexture; rects: (AtlasRect | null)[]; refresh(): void } | null {
-  const list = pages.canvases.map((c, i) => ({ c, i })).filter(({ i }) => pages.textures[i]);
+function carAtlas(pages: PageCanvases): { texture: THREE.DataTexture; rects: (AtlasRect | null)[]; refresh(): void } | null {
+  const list = pages.sizes.map((c, i) => ({ c, i })).filter(({ i }) => pages.textures[i] && pages.data[i]);
   if (!list.length) return null;
   const g2 = ATLAS_GUTTER * 2;
   const W = Math.max(512, ...list.map(({ c }) => c.width + g2));
@@ -1185,38 +1282,41 @@ function carAtlas(pages: PageCanvases): { texture: THREE.CanvasTexture; rects: (
   }
   let H = 1;
   while (H < y + shelf) H *= 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const g = canvas.getContext('2d')!;
-  const rects: (AtlasRect | null)[] = pages.canvases.map((c, i) =>
+  const atlas = new Uint8Array(W * H * 4);
+  const rects: (AtlasRect | null)[] = pages.sizes.map((c, i) =>
     at[i] ? { u: at[i].x / W, v: at[i].y / H, w: c.width / W, h: c.height / H } : null,
   );
   const draw = () => {
-    g.clearRect(0, 0, W, H);
+    atlas.fill(0);
     for (const { c, i } of list) {
       const { x: px, y: py } = at[i];
+      const src = pages.data[i]!;
       const w = c.width;
       const h = c.height;
       const e = ATLAS_GUTTER;
-      g.drawImage(c, px, py);
-      // Краї — розтягнуті смуги в 1 піксель, кути — розтягнуті кутові пікселі.
-      g.drawImage(c, 0, 0, w, 1, px, py - e, w, e);
-      g.drawImage(c, 0, h - 1, w, 1, px, py + h, w, e);
-      g.drawImage(c, 0, 0, 1, h, px - e, py, e, h);
-      g.drawImage(c, w - 1, 0, 1, h, px + w, py, e, h);
-      g.drawImage(c, 0, 0, 1, 1, px - e, py - e, e, e);
-      g.drawImage(c, w - 1, 0, 1, 1, px + w, py - e, e, e);
-      g.drawImage(c, 0, h - 1, 1, 1, px - e, py + h, e, e);
-      g.drawImage(c, w - 1, h - 1, 1, 1, px + w, py + h, e, e);
+      // Сторінка з полем: край продовжено (найближчий піксель краю), щоб mip-рівні не тягнули сусідню сторінку.
+      for (let y = -e; y < h + e; y++) {
+        const sy = Math.min(h - 1, Math.max(0, y));
+        for (let x = -e; x < w + e; x++) {
+          const sx = Math.min(w - 1, Math.max(0, x));
+          const s = (sy * w + sx) * 4;
+          const d = ((py + y) * W + px + x) * 4;
+          atlas[d] = src[s];
+          atlas[d + 1] = src[s + 1];
+          atlas[d + 2] = src[s + 2];
+          atlas[d + 3] = src[s + 3];
+        }
+      }
     }
   };
   draw();
 
-  const texture = new THREE.CanvasTexture(canvas);
+  const texture = new THREE.DataTexture(atlas, W, H, THREE.RGBAFormat);
   texture.flipY = false;
+  texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = true;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.needsUpdate = true;
   return {
     texture,
     rects,
@@ -1281,33 +1381,35 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
   const pages = pageSet.textures;
   const group = new THREE.Group();
-  const materials = new Map<number, THREE.Material>();
+  const materials = new Map<string, THREE.Material>();
   const light = createCarLight();
   // Матеріали — за тим, що їх розрізняє (сторінка, скло/тінь, салон, env), а не за номером у .crp: у машини
   // ≈30 номерів на ≈6 різних матеріалів, і злиття статей (mergeNodes) дає одну сітку на матеріал.
   const byKey = new Map<string, THREE.Material>();
-  const materialFor = (mi: number, shade = false) => {
-    let m = materials.get(shade ? -1 - mi : mi);
+  const materialFor = (mi: number, shade = false, bias = 0) => {
+    const own = `${shade ? -1 - mi : mi}|${bias}`;
+    let m = materials.get(own);
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${SPHERE_MATERIALS.has(def.name)}`
-        : `#${mi}`;
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${SPHERE_MATERIALS.has(def.name)}|${bias}`
+        : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
-        materials.set(shade ? -1 - mi : mi, same);
+        materials.set(own, same);
         return same;
       }
-      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade);
+      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade, bias);
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       if (shade) m.name += ' shadow';
-      materials.set(shade ? -1 - mi : mi, m);
+      if (bias) m.name += ` z${bias}`;
+      materials.set(own, m);
       byKey.set(key, m);
     }
     return m;
   };
   /** Матеріал за описом .crp з довільною текстурою (сторінка чи атлас). */
-  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean): THREE.Material {
+  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean, bias = 0): THREE.Material {
     // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
@@ -1322,9 +1424,17 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     });
     litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', !!def && SPHERE_MATERIALS.has(def.name));
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${bias}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
+    basic.userData.bias = bias;
+    // Зсув глибини статті (`Base+0x4A`): фари, наліпки й номер (−3) лежать у площині кузова і мають бути перед
+    // ним, ручки (−10) — ще ближче, салон (+3) — за кузовом. Одиниця зсуву — ГІПОТЕЗА (у D3D — ZBIAS).
+    if (bias) {
+      basic.polygonOffset = true;
+      basic.polygonOffsetFactor = bias * BIAS_FACTOR;
+      basic.polygonOffsetUnits = bias * BIAS_UNITS;
+    }
     return basic;
   }
   let triangles = 0;
@@ -1345,6 +1455,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       const basePart = a.parts.find((p) => p.tag === 'Base');
       const mask = basePart && basePart.length > 0x4e ? dv.getUint8(basePart.offset + 0x4e) & 0xf0 : 0;
       if (!take(mask, a.name.trim())) continue;
+      const bias = basePart && basePart.length > 0x4a ? dv.getInt8(basePart.offset + 0x4a) : 0;
       const meshes = articleMeshes(crp, a, level);
       if (!meshes.length) continue;
       const tr = articleTransform(crp, a, level);
@@ -1352,7 +1463,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       const byMat = new Map<number, CrpMesh[]>();
       for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
       const node = new THREE.Group();
-      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name))));
+      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias)));
       out.push(node);
     }
     return out;
@@ -1379,6 +1490,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     node.name = a.name;
     const basePart = a.parts.find((p) => p.tag === 'Base');
     const joint = basePart && basePart.length > 0x4b ? dv.getUint8(basePart.offset + 0x4b) : 0;
+    const bias = basePart && basePart.length > 0x4a ? dv.getInt8(basePart.offset + 0x4a) : 0;
     // Рухомі деталі салону: геометрія в осях статті, матриця — на вузлі (F·M·F, F — дзеркалення z).
     const movable = matrix && ((look.room?.joints ?? COCKPIT_JOINTS).has(joint) || !!look.extraJoints?.has(joint));
     if (movable) {
@@ -1388,7 +1500,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       joints.push({ joint, name: a.name.trim(), node, base });
     }
     for (const [mi, list] of byMat) {
-      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name)));
+      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias));
       node.add(mesh);
       triangles += list.reduce((s, m) => s + m.positions.length / 9, 0);
     }
@@ -1416,7 +1528,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         const kind = m.userData.kind as string;
         let a = atlasMaterials.get(kind);
         if (!a) {
-          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean);
+          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean, (m.userData.bias as number) ?? 0);
           a.name = `атлас ${(m.userData.def as CrpMaterial | undefined)?.name ?? ''}${m.userData.shade ? ' shadow' : ''}`;
           atlasMaterials.set(kind, a);
         }
