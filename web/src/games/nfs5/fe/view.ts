@@ -1,13 +1,15 @@
 /**
  * Вікно меню: canvas поверх рендерера, сцена 640×480 масштабується під екран (ціла картинка, по центру; поля —
  * чорні), дотик і миша переводяться в координати оригіналу. Зони натискання на телефоні розширено (найближча кнопка
- * в межах кількох пікселів). Список варіантів (ComboBox) — модальне вікно з прокручуванням пальцем.
+ * в межах кількох пікселів). Випадний список ComboBox — під кнопкою, як в оригіналі (`dropList.ts`); модальний список —
+ * лише для власних запитань порту.
  */
 import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
 import { H, W, type DrawState, type Hit } from './screen';
 import { playSfx, SFX } from './sfx';
 import type { Modal } from './colorEditor';
+import { DropList, type DropOpts } from './dropList';
 
 export interface Painter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
@@ -37,6 +39,8 @@ export class FeView {
   private hover: LayItem | null = null;
   private down: { hit: Hit; part: number } | null = null;
   private list: ListState | null = null;
+  /** Випадний список ComboBox під кнопкою. */
+  private drop: DropList | null = null;
   /** Модальна панель (редактор кольору): забирає весь ввід, поки відкрита. */
   private modal: Modal | null = null;
   private listDrag: { y: number; scroll: number; moved: boolean } | null = null;
@@ -110,6 +114,13 @@ export class FeView {
     this.hover = null;
     this.down = null;
     this.list = null;
+    this.drop = null;
+  }
+
+  /** Розкрити випадний список під кнопкою (ComboBox, ColorBox). */
+  openDrop(o: DropOpts): void {
+    this.list = null;
+    this.drop = new DropList(o);
   }
 
   /** Відкрити список варіантів. */
@@ -124,6 +135,7 @@ export class FeView {
    */
   openModal(m: Modal): void {
     this.list = null;
+    this.drop = null;
     this.modal = m;
   }
 
@@ -212,7 +224,8 @@ export class FeView {
     const time = (performance.now() - this.t0) / 1000;
     const fg = this.fg;
     fg.clearRect(0, 0, W, H);
-    if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null });
+    if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null });
+    if (this.drop) this.drop.draw(fg);
     if (this.list) this.drawList(fg);
     if (this.modal) this.modal.draw(fg);
     const g = this.g;
@@ -252,11 +265,10 @@ export class FeView {
       }
     }
     if (!best) return null;
-    const edge = Math.min(22, best.w / 4);
-    // Повзунок налаштування (`CarSettingSlider`): частка ширини 0…1 — місце дотику.
+    // Повзунок налаштування (`CarSettingSlider`): частка ширини 0…1 — місце дотику. Список: ліворуч від роздільника
+    // (зона підпису) — 1, крок по колу; праворуч — 0, розкрити список (0x4c6af0).
     const part = best.item.id.endsWith('CarSettingSlider') ? Math.max(0, Math.min(1, (x - best.x) / best.w))
-      : best.item.id.endsWith('ComboBoxSlider') || best.item.id.endsWith('ColorBox')
-      ? x < best.x + edge ? -1 : x > best.x + best.w - edge ? 1 : 0
+      : best.split !== undefined && x < best.split ? 1
       : 0;
     return { hit: best, part };
   }
@@ -272,6 +284,17 @@ export class FeView {
       this.listDrag = { y, scroll: this.list.scroll, moved: false };
       this.canvas.setPointerCapture(e.pointerId);
       return;
+    }
+    if (this.drop) {
+      if (this.drop.down(x, y)) {
+        this.canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+      // Повз список — закрити; натиск іде далі, на інший елемент (крім самої кнопки списку).
+      const own = this.drop.item;
+      this.drop = null;
+      playSfx(SFX.listClose);
+      if (this.hitAt(x, y, e.pointerType !== 'mouse')?.hit.item === own) return;
     }
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
     this.down = h;
@@ -294,6 +317,7 @@ export class FeView {
       this.list.scroll = this.clampScroll(this.listDrag.scroll - dy / rowHeight());
       return;
     }
+    if (this.drop) return this.drop.move(x, y, e.pointerType === 'mouse');
     if (e.pointerType === 'mouse' && !this.list) {
       const hv = this.hitAt(x, y, false)?.hit.item ?? null;
       if (hv && hv !== this.hover) playSfx(SFX.hover);
@@ -313,6 +337,16 @@ export class FeView {
       this.listTap(x, y);
       return;
     }
+    if (this.drop) {
+      const r = this.drop.up(x, y);
+      if (typeof r === 'number') {
+        const d = this.drop;
+        this.drop = null;
+        playSfx(SFX.press);
+        d.pick(r);
+      }
+      return;
+    }
     const d = this.down;
     this.down = null;
     const d3 = this.down3d;
@@ -329,6 +363,10 @@ export class FeView {
   };
 
   private onWheel = (e: WheelEvent): void => {
+    if (this.drop) {
+      e.preventDefault();
+      return this.drop.wheel(e.deltaY);
+    }
     if (!this.list) return;
     e.preventDefault();
     this.list.scroll = this.clampScroll(this.list.scroll + Math.sign(e.deltaY) * 3);
@@ -338,7 +376,10 @@ export class FeView {
     if (e.key !== 'Escape' && e.key !== 'Backspace') return;
     if (e.target instanceof HTMLInputElement) return;
     if (this.modal) this.modal.cancel();
-    else if (this.list) {
+    else if (this.drop) {
+      this.drop = null;
+      playSfx(SFX.listClose);
+    } else if (this.list) {
       this.list = null;
       playSfx(SFX.listClose);
     } else this.onBack?.();

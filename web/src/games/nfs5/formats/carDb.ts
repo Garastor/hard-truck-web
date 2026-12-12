@@ -38,6 +38,14 @@ export interface CarRecord {
   style: number;
   engine: string;
   year: number;
+  /** u32 +0x1AC: клас — рядок festrings 501 CLASS 3 … 504 RACE CLASS (заголовки випадного списку, сортування). */
+  klass: number;
+  /** u32 +0x1B0: ера — рядок festrings 521 CLASSIC / 522 GOLDEN / 523 MODERN ERA. */
+  era: number;
+  /**
+   * u32 +0x204: 0 — швидка гонка й кар'єра; 1 — лише кар'єра й мережа (у швидкій — лише з гаража); 2 — лише швидка
+   * гонка й мережа (959, 928 GTS, GT2, GT3); 3 — копії Factory Driver (ніде в списках). Реверс 0x4f3e40.
+   */
   group: number;
   price: number;
   /** Вартість за роками 1948…2000 у % ціни (53 числа, 0x20C; реверс 0x4f8e50: індекс = рік − 1948). */
@@ -99,6 +107,8 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
       style: d[o + 0x1c0],
       engine: str(d, o + 0x1c2, 16),
       year: v.getUint32(o + 0x1f8, true),
+      klass: v.getUint32(o + 0x1ac, true),
+      era: v.getUint32(o + 0x1b0, true),
       group: v.getUint32(o + 0x204, true),
       price: v.getUint32(o + 0x208, true),
       valueByYear: Array.from({ length: VALUE_YEARS }, (_, k) => v.getFloat32(o + 0x20c + 4 * k, true)),
@@ -111,6 +121,18 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
     });
   }
   return cars;
+}
+
+/**
+ * Заводські машини швидкої гонки й нокаутів (`GenericCar.Car`, 0x4f3e40): записи гравця з групою 0 чи 2, за ерою,
+ * класом і роком (0x4f0f50 / 0x4f1d40). Варіанти моделі не зводяться — кожен запис окремо.
+ */
+export function quickRaceCars(cars: CarRecord[]): CarRecord[] {
+  return cars
+    .filter((c) => c.kind === 0 && (c.group === 0 || c.group === 2) && c.name.startsWith("'"))
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => a.c.era - b.c.era || a.c.klass - b.c.klass || a.c.year - b.c.year || a.i - b.i)
+    .map((x) => x.c);
 }
 
 /** Машини, які гравець вибирає в меню: з роком у назві, не копії Factory Driver і не міліція. */
