@@ -714,6 +714,12 @@ interface PageCanvases {
   sizes: { width: number; height: number }[];
   canvases: (HTMLCanvasElement | null)[];
   textures: (THREE.Texture | null)[];
+  /**
+   * Сторінки нефарбованих файлів із напівпрозорою альфою — змішування: м'яке заднє скло тенту кабріолетів (`sgla` у
+   * спільному `cabrio.fsh`, альфа ≈ 0,5 рівно; статті `Cabrio*` — матеріал `CarExtEnv`, не `CarWindow`). У файлах
+   * кузова (`exterior`/`interior`/`extint`) альфа — маска фарби, не прозорість.
+   */
+  blend: Set<number>;
 }
 
 /** Записати RGBA w×h у сторінку (x, y) — як putImageData (без змішування), з обрізанням. */
@@ -786,7 +792,7 @@ function mirrorPage(tpg: Tpg, pages: PageCanvases, i: number): void {
 function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgStyle | null, look: CarLook): PageCanvases {
   const sizes = tpg.pages.map((p) => ({ width: p.width, height: p.height }));
   const data: (Uint8Array | null)[] = sizes.map((p) => new Uint8Array(p.width * p.height * 4));
-  const pages: PageCanvases = { data, sizes, canvases: data.map(() => null), textures: [] };
+  const pages: PageCanvases = { data, sizes, canvases: data.map(() => null), textures: [], blend: new Set() };
   const filled = data.map(() => false);
   // Фарба (render/carPaint.ts): кольори смуг один раз на машину; `[styleN] stripe=1` — смуга 6 кольором S1.
   const paint = look.paint ?? null;
@@ -806,6 +812,7 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
     const page = data[f.page];
     if (!fsh || !page) return;
     const { width: pw, height: ph } = sizes[f.page];
+    if (!PAINTED.test(f.name.trim()) && fsh.images.some((im) => imageShown(tpg, i, im.name, style, look) && alphaKind(im).blend)) pages.blend.add(f.page);
     // Фарбуються кузов і салон (смуги в альфі); спільні й інші файли — як є (ГІПОТЕЗА, render/carPaint.ts).
     const paintable = bands && f.global === null && PAINTED.test(f.name.trim());
     for (const im of fsh.images) {
@@ -1420,7 +1427,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
-    const glass = def?.name === 'CarWindow' || shade || (!!def && !!look.room?.blendPages.has(def.page));
+    const glass = def?.name === 'CarWindow' || shade || (!!def && (!!look.room?.blendPages.has(def.page) || (!look.room && pageSet.blend.has(def.page))));
     const basic = new THREE.MeshBasicMaterial({
       map: tex,
       color: tex ? 0xffffff : 0x888888,
