@@ -86,6 +86,11 @@ export function litCarMaterial(
   sphereLevel = 0,
   flat = false,
   lightMul: readonly [number, number] = [1, 1],
+  /**
+   * Сферична карта окремим проходом поверх напівпрозорого матеріалу (скло `CarWindow`: у записі `RM` шари 0x8100/0x8101
+   * мають власні блоки стану `sR` — змішування SRCALPHA/INVSRCALPHA, а не етап мультитекстури, як у `CarExtEnv`).
+   */
+  spherePass = false,
 ): void {
   // Вершинне світло оригіналу (`R3DLightLayer` 0x446530): min(255, 255·(p0·фон + p1·сонце·d)) — множники матеріалу й
   // обрізання до 1 (трубки ламп гаража з p0 = p1 = 20 — білі за будь-якого світла). Обрізання — лише за множників ≠ 1:
@@ -160,16 +165,21 @@ void main() {`,
             // кадрі оригіналу з сірою 356 — дах 163 на тлі ≈ 90 саме як змішування). v — як у Direct3D (рядки згори).
             // Етап 1 — BLENDTEXTUREALPHA(TEXTURE, CURRENT) (реверс §6ш): саме mix за альфою карти. Текстуру (рівень) обирає
             // сила матеріалу (`CrpMaterial.specular`): рівень 0 — карти немає (брезент, частина салону), 1 — FE, 2 — FESH.
-            sphere
-              ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
-              : ''
+            // Окремий прохід (скло): кадр = mix(база·a + тло·(1 − a), s, s.a) — один вихід з альфою A = 1 − (1 − a)(1 − s.a)
+            // і кольором (база·a·(1 − s.a) + s·s.a)/A дає те саме за звичайного змішування. Непрозора гумка в текстурі скла
+            // (a = 1) отримує стільки ж відблиску, скільки кузов, а напівпрозоре скло — сповна (кадри оригіналу 73/74).
+            sphere && spherePass
+              ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); float a = diffuseColor.a; float A = 1.0 - ( 1.0 - a ) * ( 1.0 - s.a ); if ( A > 0.0 ) outgoingLight = ( outgoingLight * a * ( 1.0 - s.a ) + s.rgb * s.a ) / A; diffuseColor.a = A; }'
+              : sphere
+                ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
+                : ''
           }
         }
         #include <opaque_fragment>`,
       );
   };
   m.customProgramCacheKey = () =>
-    (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}` : ''}`) + (flat ? '-flat' : '') + (unit ? '' : `-l${mulA}/${mulD}`);
+    (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}${spherePass ? 'p' : ''}` : ''}`) + (flat ? '-flat' : '') + (unit ? '' : `-l${mulA}/${mulD}`);
 }
 
 /**
