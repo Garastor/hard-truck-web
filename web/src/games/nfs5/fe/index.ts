@@ -53,7 +53,7 @@ import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired
 import { parseFac, type FacMission } from '../formats/fac';
 import { parseSav } from '../formats/sav';
 import { importSav } from './savImport';
-import { manageGameFiles } from './gameFiles';
+import { reimportGameFiles } from './gameFiles';
 import { exportSav, savFileName } from './savExport';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
@@ -188,10 +188,10 @@ const OPT_PAGE: LayItem = {
     ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00'], ['dropshadow', '1']]),
 };
 
-/** «файли гри…» — повторний імпорт файлів гри (fe/gameFiles.ts; *власний пункт*), праворуч від кнопки сторінок. */
+/** «імпорт файлів гри…» — повторний імпорт файлів гри (fe/gameFiles.ts; *власний пункт*), праворуч від кнопки сторінок. */
 const GAME_FILES: LayItem = {
   index: 906, id: 'NFS5.GOTOBUTTON', name: 'ID_OWN_GAMEFILES',
-  props: new Map([['pos', '486,407'], ['width', '110'], ['height', '18'], ['stringID', '0'],
+  props: new Map([['pos', '486,407'], ['width', '140'], ['height', '18'], ['stringID', '0'],
     ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00'], ['dropshadow', '1']]),
 };
 
@@ -1715,7 +1715,7 @@ export async function runFrontEnd(
       return;
     }
     if (it === SAV_IMPORT) return void pickSav();
-    if (it.name === 'ID_OWN_GAMEFILES') return void manageGameFiles(ctx);
+    if (it.name === 'ID_OWN_GAMEFILES') return void reimportGameFiles(ctx);
     if (it === SAV_EXPORT) return void saveSav();
     if (it === FREE) {
       s.opponents = 0;
