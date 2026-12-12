@@ -22,7 +22,7 @@ export const MOVIES = {
   intro: 'FEData/Movies/inPC-av.mad',
   /** Ролик ери 1…4. */
   era: (n: number) => `FEData/Movies/er${n}pc-av.mad`,
-  /** Ролик хроніки 1…6 (`chroniclemoviemain.lay`). */
+  /** Ролик хроніки 1…6 (`chroniclemoviemain.lay`; сімейства — 1…5, ch6 хроніка не використовує). */
   chronicle: (n: number) => `FEData/Movies/ch${n}.mad`,
 };
 
@@ -59,6 +59,25 @@ export function ovalMovie(era: number): MovieHandle | null {
 export function stopOvalMovie(): void {
   oval?.handle.stop();
   oval = null;
+}
+
+let strip: { path: string; handle: MovieHandle } | null = null;
+
+/** Смужка відео під таблицею хроніки (MOVIEBOX `chronicle.lay`, othersource=chroniclemain, audio=0): по колу, без звуку. */
+export function stripMovie(path: string): MovieHandle | null {
+  if (!player) return null;
+  if (strip?.path !== path) {
+    strip?.handle.stop();
+    const handle = player(path, { loop: true, muted: true });
+    strip = handle ? { path, handle } : null;
+  }
+  return strip?.handle ?? null;
+}
+
+/** Зупинити смужку хроніки (вихід з екрана timeline). */
+export function stopStripMovie(): void {
+  strip?.handle.stop();
+  strip = null;
 }
 
 let box: { path: string; handle: MovieHandle } | null = null;

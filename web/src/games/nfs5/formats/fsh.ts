@@ -31,6 +31,8 @@ export interface FshImage {
    * запис 255 — порожній). Лише gt3 `det2` (re/notes/nfs5/look.md Q7).
    */
   tintRgba?: Uint8Array;
+  /** Текстове вкладення 0x6F (u32 довжина + текст; без нулів, `\r\n` і зайвих пробілів) — напр. назва моделі в хроніці. */
+  text?: string;
 }
 
 export interface Fsh {
@@ -93,6 +95,7 @@ function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshIm
     next = d[o + 1] | (d[o + 2] << 8) | (d[o + 3] << 16);
   }
   const rgba = new Uint8Array(n * 4);
+  let tintRgba: Uint8Array | undefined;
   switch (type) {
     case 0x7d:
       for (let i = 0; i < n; i++) {
@@ -160,12 +163,16 @@ function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshIm
         }
         const tint = new Uint8Array(n * 4);
         for (let i = 0; i < n; i++) tint.set(tp.subarray(pd[px + i] * 4, pd[px + i] * 4 + 4), i * 4);
-        return { name, type, width, height, x, y, extra, rgba, tintRgba: tint };
+        tintRgba = tint;
       }
       break;
     }
   }
-  return { name, type, width, height, x, y, extra, rgba };
+  const textAt = attachments.find((o) => d[o] === 0x6f && o + 8 <= d.length);
+  const text = textAt === undefined ? undefined
+    : String.fromCharCode(...d.subarray(textAt + 8, Math.min(d.length, textAt + 8 + v.getUint32(textAt + 4, true))))
+      .replace(/\0.*$/s, '').replace(/\s+/g, ' ').trim();
+  return { name, type, width, height, x, y, extra, rgba, ...(tintRgba ? { tintRgba } : {}), ...(text ? { text } : {}) };
 }
 
 const x5 = (c: number) => ((c & 31) * 255) / 31;

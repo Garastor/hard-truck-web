@@ -17,7 +17,7 @@ import { MenuRoom, roomOf } from './menuRoom';
 import { attachGarage } from './garageCursors';
 import { useScreenColors } from '../render/screenColors';
 import { deleteReplay, listReplays, refreshReplays, replayUrl, type ReplayMeta } from '../race/replay';
-import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
+import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie, stopStripMovie, stripMovie } from './movies';
 import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
 import type { TestDriveKind } from '../driveUrl';
@@ -31,12 +31,12 @@ import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
 import type { CarPaint } from '../render/carPaint';
-import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type Hit } from './screen';
+import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
 import { parseTrn, type TrnEvent } from '../formats/trn';
-import { CHRON_FAMILY, CHRON_WIDTH, chronIcon, chronItems, composeChron, type ChronItem } from './chronicle';
+import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
   ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
@@ -1266,78 +1266,49 @@ export async function runFrontEnd(
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
-  // Хроніка: сімейство, сторінка мініатюр (по CHRON_PAGE у рядку), відкрита картинка й прокрутка сторінки преси.
-  const chron = chronItems(NFS5_CHRON);
-  const CHRON_PAGE = 10;
-  let chrFamily = 'A';
-  let chrPage = 0;
-  let chrOpen: ChronItem | null = null;
-  let chrScroll = 0;
-  /** Ролик хроніки `ch1…6.mad` (екран `chroniclemoviemain`; назв роликів у festrings немає — лише номер). */
-  const CHRON_MOVIES = 6;
-  let chrMovie = 1;
-  const chrRow = (kind: 'p' | 'M') => chron.filter((c) => c.family === chrFamily && c.kind === kind);
-  const chrPages = () => Math.max(1, Math.ceil(Math.max(chrRow('p').length, chrRow('M').length) / CHRON_PAGE));
-  const chrComposed = new Map<string, HTMLCanvasElement>();
-  const chrPicture = (c: ChronItem) => {
-    const hit = chrComposed.get(c.file);
+  // Хроніка (chronicle.lay, 0x507990): сімейство, рік повзунка — перша колонка таблиці; відкриті картинки клітинки
+  // (chroniclepicture/chroniclemedia: n = 1…4 файли року й варіанта).
+  let chrFam = '356';
+  let chrYear = CHRON_FIRST_YEAR;
+  const chrFamily = () => CHRON_FAMILIES.find((f) => f.callback === chrFam) ?? CHRON_FAMILIES[2];
+  let chrOpenFiles: string[] = [];
+  let chrOpenAt = 0;
+  /** Зсув картинки в полі перегляду (0x508310: тягнеться «рукою»; при зміні картинки не скидається, лише обмежується). */
+  const chrPan = { x: 0, y: 0 };
+  let chrPanDrag: { x: number; y: number; px: number; py: number } | null = null;
+  /** Перетягування повзунка: x натиску й рік на той момент. */
+  let chrDrag: { x: number; year: number } | null = null;
+  const chrIcons = () => getShapes(`${chrFamily().icons}.fsh`, 'Chron');
+  const chrIndexes = new Map<string, ChronIndex>();
+  const chrIdx = (): ChronIndex | null => {
+    const f = chrFamily();
+    const hit = chrIndexes.get(f.icons);
     if (hit) return hit;
-    const sh = getShapes(`${c.file}.fsh`, 'Chron');
+    const sh = chrIcons();
+    if (!sh) return null;
+    const idx = chronIndex(Array.from({ length: sh.count }, (_, k) => sh.get(k)!.image));
+    chrIndexes.set(f.icons, idx);
+    return idx;
+  };
+  /** Клітинки таблиці: 5 колонок × (фото, преса) — синтетичні пункти для підсвітки й натиску. */
+  const chrCells = Array.from({ length: 10 }, (_, k): LayItem => ({ index: 950 + k, id: 'NFS5.ChronicleCell', name: `ID_OWN_CHRCELL_${k}`, props: new Map() }));
+  const chrComposed = new Map<string, HTMLCanvasElement>();
+  const chrPicture = (file: string) => {
+    const hit = chrComposed.get(file);
+    if (hit) return hit;
+    const sh = getShapes(`${file}.fsh`, 'Chron');
     if (!sh) return null;
     const pic = composeChron(sh);
-    chrComposed.set(c.file, pic);
+    chrComposed.set(file, pic);
     return pic;
   };
-  /** Синтетичні кнопки хроніки: мініатюри (порожній текст), гортання. */
-  const chrButtons = new Map<LayItem, () => void>();
-  const chrLabels = new Map<LayItem, string>();
-  const chrButton = (x: number, y: number, w: number, h: number, label: string, run: () => void): LayItem => {
-    const it = ownButton(`ID_OWN_CHR_${chrButtons.size}`, x, y, w);
-    it.props.set('height', String(h));
-    chrButtons.set(it, run);
-    chrLabels.set(it, label);
-    return it;
-  };
-  const chrOpenItem = (c: ChronItem) => {
-    chrOpen = c;
-    chrScroll = 0;
-    void show(c.kind === 'p' ? 'chrphoto' : 'chrpress', current === 'chronicle');
-  };
-  /** Кнопки екрана хроніки (будуються заново при кожному показі). */
-  const chronicleItems = (name: ScreenName): LayItem[] => {
-    chrButtons.clear();
-    chrLabels.clear();
-    if (name === 'chronicle') {
-      const items: LayItem[] = [];
-      (['p', 'M'] as const).forEach((kind, r) => {
-        chrRow(kind).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE).forEach((c, k) => {
-          items.push(chrButton(98 + k * 45, 226 + r * 64, 41, 25, '', () => chrOpenItem(c)));
-        });
-      });
-      // Гортання — у полі відео (MOVIEBOX 93,379 454×46; відео поки немає).
-      if (chrPage > 0) items.push(chrButton(100, 392, 120, 21, OWN.chronEarlier, () => ((chrPage--), void show('chronicle', false))));
-      if (chrPage < chrPages() - 1) items.push(chrButton(420, 392, 120, 21, OWN.chronLater, () => ((chrPage++), void show('chronicle', false))));
-      // Відео: в оригіналі — невидима GOTOBUTTON на весь MOVIEBOX (93,379 454×46); тут — своя кнопка між гортанням.
-      items.push(chrButton(245, 397, 150, 21, OWN.chronVideos, () => void show('chrmovie')));
-      return items;
-    }
-    if (name === 'chrmovie') {
-      const step = (d: number) => () => {
-        chrMovie = ((chrMovie - 1 + d + CHRON_MOVIES) % CHRON_MOVIES) + 1;
-        stopBoxMovie();
-        void show('chrmovie', false);
-      };
-      return [chrButton(91, 406, 130, 20, OWN.chronPrevMovie, step(-1)), chrButton(419, 406, 130, 20, OWN.chronNextMovie, step(1))];
-    }
-    if (!chrOpen) return [];
-    const list = chrRow(chrOpen.kind);
-    const k = list.indexOf(chrOpen);
-    const step = (d: number) => () => chrOpenItem(list[(k + d + list.length) % list.length]);
-    const items = [chrButton(91, 408, 130, 18, OWN.chronPrev, step(-1)), chrButton(419, 408, 130, 18, OWN.chronNext, step(1))];
-    // Гортання — для сторінок, вищих за поле (преса, деякі фото з трьох рядків).
-    const pic = chrPicture(chrOpen);
-    if (!pic || pic.height * (CHRON_WIDTH / pic.width) > 290) items.push(chrButton(245, 408, 150, 18, OWN.chronScroll, () => (chrScroll += 200)));
-    return items;
+  /** Клітинка таблиці → перегляд (0x5074a0): лише якщо є хоч одна картинка. */
+  const chrOpenCell = (kind: 'p' | 'M', year: number, variant: number) => {
+    const files = chronCellFiles(NFS5_CHRON, kind, chrFamily().letter, year, variant);
+    if (!files.length) return;
+    chrOpenFiles = files;
+    chrOpenAt = 0;
+    void show(kind === 'p' ? 'chrphoto' : 'chrpress');
   };
 
   /** Кар'єра: випадкові машини з дозволених подією (*гіпотеза* — машин суперників з nfs5.trn не розібрано). */
@@ -1618,13 +1589,12 @@ export async function runFrontEnd(
   const press = (it: LayItem): void => {
     navOffset = layNum(it, 'offset', 0);
     queueMicrotask(() => (navOffset = 0));
-    const chrRun = chrButtons.get(it);
-    if (chrRun) return chrRun();
-    const family = current === 'chronicle' ? CHRON_FAMILY[it.props.get('callback') ?? ''] : undefined;
+    // Сімейство хроніки: кнопка стає «вибраною», повзунок — на перший рік сімейства (0x507690).
+    const family = current === 'chronicle' ? CHRON_FAMILIES.find((f) => f.callback === it.props.get('callback')) : undefined;
     if (family) {
-      chrFamily = family;
-      chrPage = 0;
-      return void show('chronicle', false);
+      chrFam = family.callback;
+      chrYear = family.first;
+      return;
     }
     if (it === FREE) {
       s.opponents = 0;
@@ -2032,6 +2002,7 @@ export async function runFrontEnd(
     if (push) playSfx(SFX.screen);
     if (push && name !== current) stack.push(current);
     if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
+    if (name !== 'chronicle') stopStripMovie();
     if (name !== 'endofera') eraT0 = 0;
     current = name;
     const base = await assets.layout(LAYOUT[name]);
@@ -2048,17 +2019,6 @@ export async function runFrontEnd(
     if (name === 'single' && !layout.items.includes(FREE)) layout.items.push(FREE);
     if (name === 'factory' && !layout.items.includes(MISSION_PICK)) layout.items.unshift(MISSION_PICK);
     if (KO_SCREENS.includes(name) && name !== 'koinfo' && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
-    if (name === 'chronicle') {
-      // Невидима кнопка відео оригіналу перекривала б гортання — її замінює своя «відео...».
-      for (let i = layout.items.length - 1; i >= 0; i--)
-        if (layout.items[i].props.get('destination') === 'chroniclemoviemain') layout.items.splice(i, 1);
-    }
-    if (name === 'chronicle' || name === 'chrphoto' || name === 'chrpress' || name === 'chrmovie') {
-      // Макет кешується (той самий об'єкт малює ScreenPainter) — замінюємо свої кнопки на місці.
-      for (let i = layout.items.length - 1; i >= 0; i--) if (layout.items[i].name.startsWith('ID_OWN_CHR_')) layout.items.splice(i, 1);
-      // Першими: painter малює секції від останньої до першої, тож перші — зверху (над чорною смугою під картинкою).
-      layout.items.unshift(...chronicleItems(name));
-    }
     if (name === 'compare') void loadSpecs();
     if (name === 'dealer' || name === 'garage' || name === 'location') {
       // Панель машини/траси (x ≥ 320, y 413…456) стоїть упритул до «опції...» нижньої смуги (y 452): на телефоні
@@ -2079,7 +2039,8 @@ export async function runFrontEnd(
       select,
       watch,
       format,
-      custom: (g, it, x, y, hits) => drawCustom(g, name, it, x, y, hits),
+      custom: (g, it, x, y, hits, st) => drawCustom(g, name, it, x, y, hits, st),
+      selected: (it) => name === 'chronicle' && !!it.props.get('callback') && it.props.get('callback') === chrFam,
       level: (src) => {
         const dw = damageWatch(src);
         return dw ? dw.cond / 100 : (metric(src)?.level ?? null);
@@ -2095,8 +2056,6 @@ export async function runFrontEnd(
         if (it === FREE) return OWN.freeRide;
         if (it === MISSION_PICK) return OWN.factMission;
         if (it === KO_NEW) return OWN.koNew;
-        const chrLabel = chrLabels.get(it);
-        if (chrLabel !== undefined) return chrLabel;
         if (it.name === 'ID_OWN_OPTIONSHEADER') return OWN.options;
         if (name === 'compare' && it.id === 'REAL.LABEL') {
           const row = [10702, 10701, 10700, 10706, 10705].indexOf(layNum(it, 'stringID', 0));
@@ -2204,7 +2163,12 @@ export async function runFrontEnd(
         // перша, align=2 — правим краєм до x.
         if (careerScreen()) drawEraTabs(g);
         for (const it of layout.items) {
-          if (it.id !== 'NFS5.CarLogo' || name.startsWith('chr')) continue;
+          if (it.id !== 'NFS5.CarLogo') continue;
+          if (name === 'chrphoto' || name === 'chrpress') {
+            drawChronLogo(g, layPair(it, 'pos')?.[0] ?? 320, layPair(it, 'pos')?.[1] ?? 86);
+            continue;
+          }
+          if (name.startsWith('chr')) continue;
           const [lx, ly] = layPair(it, 'pos') ?? [0, 0];
           const [lw, lh] = layPair(it, 'size') ?? [100, 30];
           const fc = name === 'fprize' ? prizeCar() : name === 'factory' ? carById(mission()?.car ?? -1) : undefined;
@@ -2217,9 +2181,8 @@ export async function runFrontEnd(
         }
         if (name === 'location' && menuRoom.id !== 'ID_TRACK') drawTrackArt(g);
         if (name === 'records') drawRecords(g, layout);
-        if (name === 'chronicle') drawChronicle(g);
-        if (name === 'chrphoto' || name === 'chrpress') drawChronPicture(g);
         if (name === 'chrmovie') drawChronMovie(g);
+        if (name === 'chronicle') drawChronStrip(g);
         if (name === 'career') drawRaces(g);
         if (name === 'factory') drawMissionInfo(g);
         if (name === 'flicense' || name === 'fbadge') drawRank(g);
@@ -2544,11 +2507,23 @@ export async function runFrontEnd(
   const PAINT_HIDDEN = new Set<string>([]);
   const SETUP_HIDDEN = new Set(['ID_INSTALLBUTTON', 'ID_UNINSTALLBUTTON', 'ID_PARTSDESC', 'LOADSETTINGS', 'SAVESETTINGS']);
 
-  const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[]) => {
+  const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[], st: DrawState) => {
     const [w, h] = layPair(it, 'size') ?? [0, 0];
     const prof = profile();
     const pic = prof?.picture ?? 8;
     switch (it.id) {
+      case 'NFS5.ChronicleMainBoxControl':
+        drawChronTable(g, x, y, hits, st);
+        break;
+      case 'NFS5.CHRONICLESLIDER':
+        drawChronSlider(g, it, x, y, w, h, hits);
+        break;
+      case 'NFS5.ChroniclePicture':
+        drawChronPicture(g, it, x, y, w, h, hits);
+        break;
+      case 'NFS5.ChroniclePictureIcon':
+        drawChronIcon(g, it, x, y, hits, st);
+        break;
       case 'NFS5.FACTORYPIC': {
         const m = mission();
         const k = name === 'fteam' ? TEAM_FACE[teamIdx] : m ? TEAM_FACE[narrator(m)] : 2;
@@ -2935,45 +2910,91 @@ export async function runFrontEnd(
     });
   };
 
-  /** Мініатюри хроніки (рядки «фото» й «преса» в ChronicleMainBoxControl 92,175 456×160) і роки під ними. */
-  const drawChronicle = (g: CanvasRenderingContext2D) => {
-    const f = smallFont;
-    (['p', 'M'] as const).forEach((kind, r) => {
-      const row = chrRow(kind).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE);
-      if (!row.length) f.draw(g, OWN.chronEmpty, 98, 232 + r * 64, '#808080');
-      row.forEach((c, k) => {
-        const x = 98 + k * 45;
-        const y = 226 + r * 64;
-        const sh = getShapes(`${c.file}.fsh`, 'Chron');
-        const icon = sh && chronIcon(sh);
-        if (icon) g.drawImage(icon, x, y);
-        else {
-          g.fillStyle = 'rgba(255,255,255,0.1)';
-          g.fillRect(x, y, 41, 25);
-        }
-        const yr = String(c.year);
-        f.draw(g, yr, Math.round(x + 20 - f.measure(yr) / 2), y + 28, '#202020');
+  /**
+   * Таблиця хроніки (ChronicleMainBoxControl 92,175; 0x507990): рядок років (білий α 0x80, рамка), назв моделей і
+   * мініатюр фото й преси (червоний 0xBC0000 α 0x80); 5 колонок по 91 від року повзунка; рік — стільки колонок,
+   * скільки варіантів. Порожні клітинки — логотипи макета (timeline.fsh #8) під червоним. Під мишею — кольорова мініатюра.
+   */
+  const drawChronTable = (g: CanvasRenderingContext2D, x0: number, y0: number, hits: Hit[], st: DrawState) => {
+    const idx = chrIdx();
+    const sh = chrIcons();
+    g.fillStyle = 'rgba(255,255,255,0.5)';
+    g.fillRect(x0, y0, 454, 16);
+    g.strokeStyle = '#000';
+    g.lineWidth = 1;
+    g.strokeRect(x0 + 0.5, y0 + 0.5, 454, 15);
+    g.fillStyle = 'rgba(188,0,0,0.5)';
+    g.fillRect(x0, y0 + 16, 454, 20);
+    g.fillRect(x0, y0 + 38, 454, 60);
+    g.fillRect(x0, y0 + 100, 454, 60);
+    const cols = idx ? chronTableColumns(idx, chrYear) : Array.from({ length: 5 }, (_, i) => ({ year: chrYear + i, variant: 0 }));
+    cols.forEach((c, i) => {
+      const x = x0 + 91 * i;
+      const yr = String(c.year);
+      smallFont.draw(g, yr, Math.round(x + 45 - smallFont.measure(yr) / 2), y0 + 2, '#000');
+      g.strokeRect(x + 0.5, y0 + 16.5, 89, 19);
+      const e = idx?.get(c.year);
+      const photo = e?.p[c.variant];
+      const press = e?.m[c.variant];
+      const label = photo?.text?.toUpperCase();
+      if (label === '356 ROADSTER NO1') {
+        // Перша машина — картинка «356R» замість тексту.
+        const r = getShapes('weeicons.fsh')?.get(39)?.canvas;
+        if (r) g.drawImage(r, x + 3, y0 + 22);
+      } else if (label) {
+        tinyFont.draw(g, label, Math.round(x + 46 - tinyFont.measure(label) / 2), y0 + 21, '#fff');
+      }
+      ([[photo, 'p', y0 + 39, 0], [press, 'M', y0 + 101, 1]] as const).forEach(([th, kind, ty, row]) => {
+        if (!th || !sh) return;
+        const cell = chrCells[i * 2 + row];
+        const img = sh.get(st.hover === cell ? th.colour : th.gray)?.canvas;
+        if (img) g.drawImage(img, x + 1, ty);
+        g.strokeRect(x + 0.5, ty - 0.5, 89, 59);
+        if (chronCellFiles(NFS5_CHRON, kind, chrFamily().letter, c.year, c.variant).length)
+          hits.push({ x: x + 1, y: ty, w: 88, h: 58, item: cell, run: () => chrOpenCell(kind, c.year, c.variant), help: '' });
       });
     });
-    // Роки видимої сторінки — підсвітка на шкалі timeline.fsh (1948 ≈ x 152, 2000 ≈ x 483; *заміряно* на знімку).
-    const page = (['p', 'M'] as const).flatMap((k) => chrRow(k).slice(chrPage * CHRON_PAGE, (chrPage + 1) * CHRON_PAGE));
-    if (page.length) {
-      const yx = (y: number) => 152 + ((y - 1948) * 331) / 52;
-      const a = Math.min(...page.map((c) => c.year));
-      const b = Math.max(...page.map((c) => c.year));
-      g.fillStyle = 'rgba(255,187,0,0.35)';
-      g.fillRect(yx(a) - 3, 352, yx(b) - yx(a) + 6, 16);
-      const t = `${a} – ${b}   ${chrPage + 1}/${chrPages()}`;
-      f.draw(g, t, Math.round(320 - f.measure(t) / 2), 384, '#202020');
-    }
+  };
+
+  /**
+   * Повзунок років (CHRONICLESLIDER 150,350 342×21; ChronicleSlider.ctr): `weeicons.fsh` #38 у x = 150 + idx·289/(N−1),
+   * N — років від 1948 до останнього року сімейства. Тягнеться за повзунок; натиск на шкалі ставить повзунок лівим краєм
+   * під палець (0x4d0f20). Шкала з підписами — картинки макета weeicons #36/#37.
+   */
+  const drawChronSlider = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, w: number, h: number, hits: Hit[]) => {
+    const last = chrFamily().last;
+    const n = last - CHRON_FIRST_YEAR + 1;
+    const knobX = (yr: number) => x + ((yr - CHRON_FIRST_YEAR) * 289) / (n - 1);
+    const yearAt = (px: number) => CHRON_FIRST_YEAR + Math.round(((px - x) * (n - 1)) / 289);
+    const clampYear = (yr: number) => Math.max(CHRON_FIRST_YEAR, Math.min(last, yr));
+    chrYear = clampYear(chrYear);
+    const knob = getShapes('weeicons.fsh')?.get(38)?.canvas;
+    if (knob) g.drawImage(knob, Math.round(knobX(chrYear)), y);
+    hits.push({
+      x, y, w, h, item: it, run: () => {}, help: '',
+      drag: (mx, _my, phase) => {
+        if (phase === 0) {
+          const k = knobX(chrYear);
+          chrDrag = { x: mx, year: mx >= k && mx <= k + 53 ? chrYear : clampYear(yearAt(mx)) };
+        }
+        const d = chrDrag;
+        if (!d) return;
+        const yr = clampYear(d.year + Math.round(((mx - d.x) * (n - 1)) / 289));
+        if (yr !== chrYear) {
+          chrYear = yr;
+          if (phase === 1) playSfx(SFX.slider);
+        }
+        if (phase === 2) chrDrag = null;
+      },
+    });
   };
 
   /** Відкрита картинка хроніки в полі ChroniclePicture 91,121 458×286; сторінки преси — з прокруткою. */
   /** Поле відео хроніки (MOVIEBOX 93,123 454×280): кадр ролика з полями чи заглушка без програвача. */
   const drawChronMovie = (g: CanvasRenderingContext2D) => {
     const [bx, by, bw, bh] = [96, 126, 448, 274];
-    // ch6 — без звуку (порада «Вигляду»).
-    const movie = boxMovie(MOVIES.chronicle(chrMovie), chrMovie === 6);
+    // Ролик вибраного сімейства зі звуком (0x4cd190, audio=1); перемикання роликів в оригіналі немає.
+    const movie = boxMovie(MOVIES.chronicle(chrFamily().movie));
     const frame = movie?.frame();
     g.fillStyle = '#000';
     g.fillRect(bx, by, bw, bh);
@@ -2987,24 +3008,93 @@ export async function runFrontEnd(
       const t = movie ? (movie.ended ? OWN.chronVideoFailed : OWN.chronVideoLoading) : OWN.chronNoVideo;
       smallFont.draw(g, t, Math.round(bx + (bw - smallFont.measure(t)) / 2), by + bh / 2 - 4, '#808080');
     }
-    const label = OWN.chronMovie(chrMovie, CHRON_MOVIES);
-    smallFont.draw(g, label, Math.round(320 - smallFont.measure(label) / 2), 411, '#ffffff');
   };
 
-  const drawChronPicture = (g: CanvasRenderingContext2D) => {
-    if (!chrOpen) return;
-    const pic = chrPicture(chrOpen);
-    const f = smallFont;
-    const cap = `${chrOpen.kind === 'p' ? OWN.chronPhoto : OWN.chronPress}, ${chrOpen.year}`;
-    f.draw(g, cap, Math.round(320 - f.measure(cap) / 2), 106, '#202020');
+  /**
+   * Смужка відео під таблицею (MOVIEBOX 93,379 454×46, color 0x80000000): ролик сімейства по колу без звуку,
+   * на ширину смужки, середня смуга кадру, притемнений. Натиск на смужку — екран відео (невидима GOTOBUTTON макета).
+   */
+  const drawChronStrip = (g: CanvasRenderingContext2D) => {
+    const frame = stripMovie(MOVIES.chronicle(chrFamily().movie))?.frame();
+    if (!frame) return;
+    const [bx, by, bw, bh] = [93, 379, 454, 46];
+    const fw = (frame as { width: number }).width || bw;
+    const fh = (frame as { height: number }).height || bh;
+    const k = bw / fw;
+    const sh = Math.min(fh, bh / k);
+    g.save();
+    g.globalAlpha = 0.5;
+    g.drawImage(frame, 0, (fh - sh) / 2, fw, sh, bx, by, bw, sh * k);
+    g.restore();
+  };
+
+  /**
+   * Картинка хроніки в полі ChroniclePicture (91,121 458×286; 0x508310): у власному розмірі, тягнеться «рукою» в межах
+   * [0, W−458] × [0, H−286] (фото 458 завширшки — лише вертикально, якщо вищі; сторінки преси — в обидва боки).
+   * Вужчі й нижчі за поле — по центру.
+   */
+  const drawChronPicture = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, w: number, h: number, hits: Hit[]) => {
+    const file = chrOpenFiles[chrOpenAt];
+    const pic = file ? chrPicture(file) : null;
     if (!pic) return;
-    // На ширину поля 458 (сторінки преси бувають ширші); вище за поле — прокрутка «гортати сторінку».
-    const k = CHRON_WIDTH / pic.width;
-    const h = 286;
-    const maxScroll = Math.max(0, pic.height * k - h);
-    if (chrScroll > maxScroll) chrScroll = chrScroll - 200 >= maxScroll ? 0 : maxScroll;
-    const sh = Math.min(h, pic.height * k);
-    g.drawImage(pic, 0, chrScroll / k, pic.width, sh / k, 91, 121, CHRON_WIDTH, sh);
+    const mx = Math.max(0, pic.width - w);
+    const my = Math.max(0, pic.height - h);
+    chrPan.x = Math.max(0, Math.min(mx, chrPan.x));
+    chrPan.y = Math.max(0, Math.min(my, chrPan.y));
+    const sw = Math.min(w, pic.width);
+    const sh = Math.min(h, pic.height);
+    g.drawImage(pic, chrPan.x, chrPan.y, sw, sh, x + Math.round((w - sw) / 2), y + Math.round((h - sh) / 2), sw, sh);
+    if (!mx && !my) return;
+    hits.push({
+      x, y, w, h, item: it, run: () => {}, help: '',
+      drag: (px, py, phase) => {
+        if (phase === 0) chrPanDrag = { x: px, y: py, px: chrPan.x, py: chrPan.y };
+        const d = chrPanDrag;
+        if (!d) return;
+        chrPan.x = Math.max(0, Math.min(mx, d.px - (px - d.x)));
+        chrPan.y = Math.max(0, Math.min(my, d.py - (py - d.y)));
+        if (phase === 2) chrPanDrag = null;
+      },
+    });
+  };
+
+  /**
+   * Значок картинки клітинки (ChroniclePictureIcon 41×25, `number` 0…3 знизу вгору; 0x508a…): зображення 0 файлу
+   * (сіре), під мишею — 1; під мишею рамка втиснута (фаска 3 пікс), інакше тінь 4 пікс; підпис — вкладення 0x6F
+   * зображення 0 («COUPE»), Univers7b, чорний, на y+27. Натиск — ця картинка стає поточною.
+   */
+  const drawChronIcon = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], st: DrawState) => {
+    const n = layNum(it, 'number', 0);
+    const file = chrOpenFiles[n];
+    if (!file) return;
+    const sh = getShapes(`${file}.fsh`, 'Chron');
+    const hot = st.hover === it;
+    const img = sh?.get(hot ? 1 : 0)?.canvas ?? sh?.get(0)?.canvas;
+    if (!hot) {
+      g.fillStyle = 'rgba(0,0,0,0.5)';
+      g.fillRect(x + 4, y + 4, 41, 25);
+    }
+    if (img) g.drawImage(img, x, y, 41, 25);
+    if (hot) {
+      g.fillStyle = 'rgba(0,0,0,0.6)';
+      g.fillRect(x - 3, y - 3, 47, 3);
+      g.fillRect(x - 3, y, 3, 28);
+      g.fillStyle = 'rgba(255,255,255,0.6)';
+      g.fillRect(x - 3, y + 25, 47, 3);
+      g.fillRect(x + 41, y - 3, 3, 28);
+    }
+    const label = sh?.get(0)?.image.text?.toUpperCase();
+    if (label) tinyFont.draw(g, label, Math.round(x + 20 - tinyFont.measure(label) / 2), y + 27, '#000');
+    hits.push({ x, y, w: 41, h: 25, item: it, run: () => (chrOpenAt = n), help: '' });
+  };
+
+  /** Логотип моделі над картинкою (CarLogo othersource=Chron): вкладення 0x6F зображення 1 — «NNfinallogosK» (0x4c1660). */
+  const drawChronLogo = (g: CanvasRenderingContext2D, cx: number, y: number) => {
+    const file = chrOpenFiles[chrOpenAt];
+    const tag = file ? getShapes(`${file}.fsh`, 'Chron')?.get(1)?.image.text : undefined;
+    const m = tag && /^(\d+)(finallogos\d)$/i.exec(tag);
+    if (!m) return;
+    drawLogo(g, { logo: m[2], logoIndex: Number(m[1]) }, cx, y, 640, 30, 'center');
   };
 
   /**
@@ -3027,7 +3117,7 @@ export async function runFrontEnd(
 
   /** Логотип машини (`finallogos*.fsh`, два шматки поруч — 2k і 2k+1; k — u16 0x1F6 `nfs5.car`). */
   const drawLogo = (
-    g: CanvasRenderingContext2D, c: CarRecord, x: number, y: number, w: number, h: number,
+    g: CanvasRenderingContext2D, c: Pick<CarRecord, 'logo' | 'logoIndex'>, x: number, y: number, w: number, h: number,
     align: 'left' | 'center' | 'right' = 'left',
   ) => {
     const sh = getShapes(`${c.logo}.fsh`);

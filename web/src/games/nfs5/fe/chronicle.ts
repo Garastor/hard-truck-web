@@ -1,7 +1,7 @@
 /**
  * Хроніка Porsche (`FEData/Chron/*.fsh`; екрани `chronicle.lay`, `chroniclepicture.lay`, `chroniclemedia.lay`).
  * Підписів у даних немає — лише картинки. Ім'я файлу: `p` — фото («beauty shots»), `M` — преса («print media»);
- * літера сімейства (A — 356, B — 911, C — 914/928/Boxster, D — 924/944/968, E — гоночні; кнопки chronicle.lay),
+ * літера сімейства (A — 356, B — 911, C — гоночні, D — 924/944/968, E — 914/928/Boxster; кнопки chronicle.lay),
  * дві цифри року (48 → 1948, 00 → 2000), номер і варіант (`pB651a` — 911, 1965, перше фото).
  *
  * FSH — атлас шматків (позиції `x/y` у файлі для складання не годяться): спершу 1–2 значки 41×25 (мініатюра; у
@@ -21,8 +21,87 @@ export interface ChronItem {
   year: number;
 }
 
-/** Сімейства за кнопками chronicle.lay (callback → літера). */
-export const CHRON_FAMILY: Record<string, string> = { 356: 'A', 911: 'B', 914: 'C', 924: 'D', RACEMODEL: 'E' };
+/**
+ * Сімейства за кнопками chronicle.lay (рядок 0x5b8b04 `"CBADE"` — порядок race, 911, 356, 924, 914): літера файлів,
+ * мініатюри таблиці `Chron/<icons>.fsh`, ролик смужки й екрана відео, перший рік (повзунок стрибає на нього при
+ * виборі), останній рік повзунка (0x5089f0: 2000, у 911 — 2001).
+ */
+export interface ChronFamily {
+  callback: string;
+  letter: string;
+  icons: string;
+  movie: number;
+  first: number;
+  last: number;
+}
+
+export const CHRON_FAMILIES: ChronFamily[] = [
+  { callback: 'RACEMODEL', letter: 'C', icons: 'iconsRace', movie: 5, first: 1954, last: 2000 },
+  { callback: '911', letter: 'B', icons: 'icons911', movie: 3, first: 1965, last: 2001 },
+  { callback: '356', letter: 'A', icons: 'icons356', movie: 1, first: 1948, last: 2000 },
+  { callback: '924', letter: 'D', icons: 'icons924', movie: 2, first: 1976, last: 2000 },
+  { callback: '914', letter: 'E', icons: 'icons914', movie: 4, first: 1970, last: 2000 },
+];
+
+/** Перший рік повзунка (Chronicle.Year). */
+export const CHRON_FIRST_YEAR = 1948;
+
+/** Мініатюра таблиці: номери зображень у `icons*.fsh` (сіра — звичайна, кольорова — під мишею) і підпис (вкладення 0x6F сірої). */
+export interface ChronThumb {
+  gray: number;
+  colour: number;
+  text?: string;
+}
+
+/** Рядки таблиці: p — фото (beauty shots), m — преса (print media), v — відео (не малюється). */
+export type ChronRowKind = 'p' | 'm' | 'v';
+export type ChronIndex = Map<number, Record<ChronRowKind, ChronThumb[]>>;
+
+const fullYear = (yy: number) => (yy < 47 ? 2000 + yy : 1900 + yy);
+
+/**
+ * Індекс мініатюр (0x506fe0): зображення 88×58 парами (сіре, кольорове) з іменем `yyT` (T — p/m/v); порядок пар
+ * одного року й типу — варіант 0, 1, 2… (літери a, b, c файлів).
+ */
+export function chronIndex(images: { name: string; text?: string }[]): ChronIndex {
+  const idx: ChronIndex = new Map();
+  for (let i = 0; i + 1 < images.length; i += 2) {
+    const m = /^(\d\d)([pmv])/.exec(images[i].name);
+    if (!m) continue;
+    const year = fullYear(Number(m[1]));
+    let e = idx.get(year);
+    if (!e) idx.set(year, (e = { p: [], m: [], v: [] }));
+    e[m[2] as ChronRowKind].push({ gray: i, colour: i + 1, ...(images[i].text ? { text: images[i].text } : {}) });
+  }
+  return idx;
+}
+
+/** Колонки таблиці від року повзунка (0x507990): рік займає стільки колонок, скільки має варіантів (принаймні одну). */
+export function chronTableColumns(idx: ChronIndex, start: number, n = 5): { year: number; variant: number }[] {
+  const out: { year: number; variant: number }[] = [];
+  for (let year = start; out.length < n; year++) {
+    const e = idx.get(year);
+    const count = Math.max(1, e ? Math.max(e.p.length, e.m.length, e.v.length) : 0);
+    for (let v = 0; v < count && out.length < n; v++) out.push({ year, variant: v });
+  }
+  return out;
+}
+
+/**
+ * Картинки клітинки (0x5074a0): `Chron/<p|M><літера><yy><n><варіант>.fsh`, n = 1…4 підряд до першого відсутнього.
+ * `names` — імена файлів без `.fsh` (регістр як у теці).
+ */
+export function chronCellFiles(names: readonly string[], kind: 'p' | 'M', letter: string, year: number, variant: number): string[] {
+  const have = new Set(names.map((x) => x.toLowerCase()));
+  const yy = String(year % 100).padStart(2, '0');
+  const out: string[] = [];
+  for (let n = 1; n <= 4; n++) {
+    const f = `${kind}${letter}${yy}${n}${String.fromCharCode(97 + variant)}`;
+    if (!have.has(f.toLowerCase())) break;
+    out.push(names.find((x) => x.toLowerCase() === f.toLowerCase())!);
+  }
+  return out;
+}
 
 export const CHRON_WIDTH = 458;
 

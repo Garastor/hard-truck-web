@@ -59,6 +59,8 @@ export interface Bindings {
   press(item: LayItem): void;
   /** Чи доступна кнопка (недоступна — `disabledcolor`, без натискання). */
   enabled?(item: LayItem): boolean;
+  /** Кнопка у стані «вибрана» (колір hovercolor без відблиску; сімейство хроніки — 0x5077d0). */
+  selected?(item: LayItem): boolean;
   /** Перекрити текст елемента (власні пункти, «скоро»). */
   text?(item: LayItem): string | null;
   /** Перекрити рядок підказки елемента (власні пункти). */
@@ -91,6 +93,11 @@ export interface Hit {
   /** Список: x роздільника між підписом і значенням. */
   split?: number;
   help: string;
+  /**
+   * Перетягування (повзунок і картинка хроніки): натиск у зоні — фаза 0, рух — 1, відпускання — 2; x, y — логічні
+   * координати. Замість `run` після відпускання.
+   */
+  drag?(x: number, y: number, phase: 0 | 1 | 2): void;
 }
 
 /** Ресурси, потрібні для малювання макета (завантажуються наперед, малювання — синхронне). */
@@ -463,7 +470,8 @@ export class ScreenPainter {
     const t = this.str(it);
     const on = this.bind.enabled ? this.bind.enabled(it) : true;
     const hot = st.hover === it && on;
-    const argb = !on ? layNum(it, 'disabledcolor', 0x30ff0000) : hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000);
+    const sel = on && !!this.bind.selected?.(it);
+    const argb = !on ? layNum(it, 'disabledcolor', 0x30ff0000) : hot || sel ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000);
     bar(g, it, x, y, w, h, argb >>> 0);
     if (hot) glint(g, x, y, w, 1, st.time, it.index);
     const ty = y + Math.round((h - f.height) / 2);

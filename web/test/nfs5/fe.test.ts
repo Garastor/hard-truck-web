@@ -18,7 +18,7 @@ import { parsePrt } from '@nfs5/formats/prt';
 import { parseBnk } from '@nfs5/formats/bnk';
 import { decodeChannels, SFX } from '@nfs5/fe/sfx';
 import { NFS5_CARS, NFS5_CAR_LOCALE, NFS5_CHRON, NFS5_TRACKS } from '@nfs5/files';
-import { chronItems, chronRows } from '@nfs5/fe/chronicle';
+import { CHRON_FAMILIES, chronCellFiles, chronIndex, chronItems, chronRows, chronTableColumns } from '@nfs5/fe/chronicle';
 import { FACTORY_UK } from '@nfs5/fe/factoryStrings';
 import { NFS5_DIR } from '../gameDirs';
 
@@ -251,6 +251,23 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
     expect([1, 2, 3].map((l) => fac.find((x) => x.level === l)!.prizeCar)).toEqual([222, 221, 223]);
     // Коди завдань — файли розкладки `<траса>_st<код>.scn`.
     expect(fac.find((x) => x.name === '1m01')!.code).toBe(11);
+  });
+
+  it('хроніка: таблиця timeline — мініатюри icons*.fsh, назви моделей, колонки й файли клітинок (0x507990)', () => {
+    const idx356 = chronIndex(parseFsh(read('FEData/Chron/icons356.fsh')).images);
+    expect(idx356.get(1962)!.p[0].text).toBe('356B CARRERA 2');
+    expect(idx356.get(1956)!.p.map((t) => t.text)).toEqual(['356A', '356 A SPEEDSTER']);
+    // 1956 має два варіанти — дві колонки.
+    expect(chronTableColumns(idx356, 1955)).toEqual([
+      { year: 1955, variant: 0 }, { year: 1956, variant: 0 }, { year: 1956, variant: 1 }, { year: 1957, variant: 0 }, { year: 1958, variant: 0 },
+    ]);
+    // Літери: race — C (550 Spyder 1954), 914/928/Boxster — E (914/4 1970).
+    const fam = (cb: string) => CHRON_FAMILIES.find((f) => f.callback === cb)!;
+    expect(chronIndex(parseFsh(read('FEData/Chron/iconsRace.fsh')).images).get(1954)!.p[0].text).toBe('550A SPYDER');
+    expect(chronCellFiles(NFS5_CHRON, 'p', fam('RACEMODEL').letter, 1954, 0).length).toBeGreaterThan(0);
+    expect(chronCellFiles(NFS5_CHRON, 'p', fam('914').letter, 1970, 0).length).toBeGreaterThan(0);
+    expect(chronCellFiles(NFS5_CHRON, 'p', 'A', 1956, 0)).toEqual(['pA561a', 'pA562a']);
+    expect(chronCellFiles(NFS5_CHRON, 'p', 'A', 1956, 1)).toEqual(['pA561b', 'pA562b', 'pA563b']);
   });
 
   it('хроніка: усі картинки Chron у списку, шматки складаються в рядки (період ширин)', () => {
