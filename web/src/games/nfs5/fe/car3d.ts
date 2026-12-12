@@ -12,6 +12,7 @@ import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
+import { DOOR_JOINTS, doorExtents } from '../render/carDoors';
 import { buildCar, fshTexture, type CarScene } from '../render/crpScene';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
@@ -87,6 +88,7 @@ export class Car3d {
       paint: paint ? { kit, ...paint } : null,
       // Водія в меню немає: у гаражі оригіналу салон порожній (знімки 20261212-0213*, двері відчинені).
       driver: null,
+      extraJoints: DOOR_JOINTS,
     });
     // Як в оригіналі в меню (re/notes/nfs5/look.md §6н): сферична карта «FE  » на кузові й склі, білборди ламп з
     // блиском хрому коліс і ручки капота (лампа 9), фари 0,8, стопи 0,6.
@@ -94,6 +96,7 @@ export class Car3d {
       built.light.sphereMap.value = looks.sphere;
       built.light.sphereOn.value = 1;
     }
+    built.doorExtents = doorExtents(tpg.ini.get('header'));
     if (looks.common) {
       built.glares = buildCarGlares(crpData, looks.common, true);
       built.group.add(built.glares.object);

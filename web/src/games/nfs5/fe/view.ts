@@ -57,6 +57,15 @@ export class FeView {
   onFrame: ((time: number) => void) | null = null;
   /** Escape / системне «назад». */
   onBack: (() => void) | null = null;
+  /**
+   * 3D-машина під меню (гараж: дверцята, капот, лупа): точки — координати макета 640×480. `hover` — CSS-курсор над
+   * порожнім місцем (null — звичайний), `tap` — натискання поза кнопками.
+   */
+  scene3d: { hover(x: number, y: number): string | null; tap(x: number, y: number, touch: boolean): void } | null = null;
+  private down3d: { x: number; y: number } | null = null;
+  private cursor = '';
+  /** Остання точка миші (макет 640×480) — курсор над машиною оновлюється щокадру (рука анімується, машина обертається). */
+  private mouse3d: [number, number] | null = null;
   /** Поле введення тексту (INPUTBOX): справжній `<input>` поверх сцени — на телефоні відкриває клавіатуру. */
   private field: { el: HTMLInputElement; x: number; y: number; w: number; h: number } | null = null;
 
@@ -80,6 +89,7 @@ export class FeView {
     this.canvas.addEventListener('pointermove', this.onMove);
     this.canvas.addEventListener('pointerup', this.onUp);
     this.canvas.addEventListener('pointercancel', () => (this.down = null));
+    this.canvas.addEventListener('pointerleave', () => (this.mouse3d = null));
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', this.onKey);
@@ -185,6 +195,7 @@ export class FeView {
 
   private render(): void {
     this.resize();
+    if (this.mouse3d && !this.hover && !this.list) this.setCursor(this.scene3d?.hover(...this.mouse3d) || '');
     const time = (performance.now() - this.t0) / 1000;
     const fg = this.fg;
     fg.clearRect(0, 0, W, H);
@@ -247,7 +258,14 @@ export class FeView {
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
     this.down = h;
     this.hover = h?.hit.item ?? null;
+    this.down3d = h ? null : { x: e.clientX, y: e.clientY };
   };
+
+  private setCursor(c: string): void {
+    if (c === this.cursor) return;
+    this.cursor = c;
+    this.canvas.style.cursor = c;
+  }
 
   private onMove = (e: PointerEvent): void => {
     const [x, y] = this.toLogical(e);
@@ -261,6 +279,8 @@ export class FeView {
       const hv = this.hitAt(x, y, false)?.hit.item ?? null;
       if (hv && hv !== this.hover) playSfx(SFX.hover);
       this.hover = hv;
+      this.mouse3d = [x, y];
+      this.setCursor((!hv && this.scene3d?.hover(...this.mouse3d)) || '');
     }
   };
 
@@ -275,6 +295,11 @@ export class FeView {
     }
     const d = this.down;
     this.down = null;
+    const d3 = this.down3d;
+    this.down3d = null;
+    if (d3 && Math.hypot(e.clientX - d3.x, e.clientY - d3.y) < 12) {
+      this.scene3d?.tap(x, y, e.pointerType !== 'mouse');
+    }
     if (!d) return;
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
     if (h && h.hit.item === d.hit.item) {

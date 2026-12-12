@@ -620,6 +620,8 @@ export interface CarLook {
    * підлога салону) — змішування без запису глибини.
    */
   room?: { joints: ReadonlySet<number>; blendPages: ReadonlySet<number> };
+  /** Ще рухомі суглоби, крім салонних (машина в гаражі меню: дверцята 6/7, капот 8, багажник 9 — render/carDoors.ts). */
+  extraJoints?: ReadonlySet<number>;
   /**
    * Рівні деталізації за розміром на екрані, як в оригіналі (render/carLod.ts): true — CarDetail 2, число — CarDetail
    * 0…2. Лише для злитої моделі в грі (не меню). Для перевірки — `&carLod=2` в адресі.
@@ -858,6 +860,8 @@ export interface CarScene {
   driverRig: CarDriver | null;
   /** Відблиски ламп машини в меню (fe/car3d.ts: `buildCarGlares(…, chrome = true)`; кімната кличе `update`). */
   glares?: CarGlares | null;
+  /** Кути відчиненого капота й багажника, оберти (`hoodextent`/`trunkextent` `.tpg`; гараж меню — render/carDoors.ts). */
+  doorExtents?: { hood: number; trunk: number };
   /**
    * Кут, на який кисті водія ходять по ободу між крайніми кадрами (`CarDriver.wheelTurn`, радіани; 993 — 57,8°,
    * 356a — 59°) — для перевірки; кермо крутиться на `STEER_TURN`, як оригінал. null — кистей чи керма немає.
@@ -1376,7 +1380,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     const basePart = a.parts.find((p) => p.tag === 'Base');
     const joint = basePart && basePart.length > 0x4b ? dv.getUint8(basePart.offset + 0x4b) : 0;
     // Рухомі деталі салону: геометрія в осях статті, матриця — на вузлі (F·M·F, F — дзеркалення z).
-    const movable = matrix && (look.room?.joints ?? COCKPIT_JOINTS).has(joint);
+    const movable = matrix && ((look.room?.joints ?? COCKPIT_JOINTS).has(joint) || !!look.extraJoints?.has(joint));
     if (movable) {
       const base = FLIP_Z.clone().multiply(matrix).multiply(FLIP_Z);
       node.matrixAutoUpdate = false;
