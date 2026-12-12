@@ -50,6 +50,11 @@ export interface CrpMaterial {
   /** Машини: номер сторінки текстур з 0 (`.tpg`); траси: ці ж байти — ім'я текстури у FSH траси. */
   page: number;
   texture: string;
+  /**
+   * Сила відблиску (параметри екземпляра матеріалу машини, `mt`+0x120, id 7; 0 / 0,5 / 1): шари 0x8100–0x8102 беруть
+   * рівень 0 (< 0,05), 1 (< 0,95) чи 2 — текстуру `FEDU`/`FE  `/`FESH` у меню, `SPC1–3` на трасі. Лише в машин.
+   */
+  specular?: number;
 }
 
 export interface Crp {
@@ -125,6 +130,7 @@ export function parseCrp(raw: Uint8Array): Crp {
         name: str(m.offset + 0x10, Math.min(16, nameEnd - m.offset - 0x10)),
         page: v.getInt32(m.offset + 0x28, true),
         texture: str(m.offset + 0x28, 4),
+        ...(m.length >= 0x138 ? { specular: v.getFloat32(m.offset + 0x120, true) } : {}),
       };
     });
   const fsh = new Map<number, Uint8Array>();

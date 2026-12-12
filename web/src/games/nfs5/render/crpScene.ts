@@ -972,6 +972,13 @@ export const STEER_TURN = (4.5 / 23) * 2 * Math.PI;
 /** Матеріали машини зі сферичною картою відблисків (шар 0x8100; 356_1: `CarExtEnv`, `CarExtEnvNS`, `CarWindow`). */
 const SPHERE_MATERIALS = new Set(['CarExtEnv', 'CarExtEnvNS', 'CarWindow']);
 
+/** Рівень сферичної карти матеріалу (0x8100, пороги 0x5b38b0/b4): 0 — немає, 1 — `FE  `/SPC2, 2 — `FESH`/SPC3. */
+function sphereLevel(def: CrpMaterial | undefined): number {
+  if (!def || !SPHERE_MATERIALS.has(def.name)) return 0;
+  const f = def.specular ?? 0.5;
+  return f < 0.05 ? 0 : f < 0.95 ? 1 : 2;
+}
+
 export interface CarJoint {
   /** Номер суглоба з `Base` (+0x4B): 5 — кермо, 11/12 — стрілки. */
   joint: number;
@@ -1392,7 +1399,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${SPHERE_MATERIALS.has(def.name)}|${bias}`
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`
         : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
@@ -1422,9 +1429,9 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       depthWrite: !glass,
       side: THREE.FrontSide,
     });
-    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', !!def && SPHERE_MATERIALS.has(def.name));
+    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def));
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${bias}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
     basic.userData.bias = bias;
