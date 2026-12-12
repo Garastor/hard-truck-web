@@ -153,6 +153,8 @@ export class Car {
   /** Перемикання: тіки, що лишилися, і напрям (1 — угору, −1 — униз). */
   private shiftTicks = 0;
   private shiftDir = 0;
+  /** Перемикання з нейтралі (`car+0xd81 == 1`): оберти не скидаються. */
+  private fromNeutral = false;
   /** Відсічка палива на обмежувачі, тіки. */
   private cut = 0;
   /**
@@ -247,6 +249,7 @@ export class Car {
     const g = Math.max(-1, Math.min(this.gearCount, gear));
     if (g === this.gear) return;
     this.shiftDir = g > this.gear ? 1 : -1;
+    this.fromNeutral = this.gear === 0;
     this.gear = g;
     this.shiftTicks = g === 0 ? 0 : this.p.shiftTicks;
   }
@@ -375,13 +378,17 @@ export class Car {
     const free = this.gear === 0 || this.shiftTicks > 0;
     const target = throttle * (red + (free ? 250 : 100));
     if (free) {
-      // Двигун від'єднано: вільні оберти до цілі (+250/тік); при перемиканні — скидання чи підгазовка.
-      if (this.shiftTicks > 0) {
+      // Двигун від'єднано: вільні оберти до цілі (+250/тік, спад −200/тік); при перемиканні між передачами —
+      // скидання чи підгазовка, з нейтралі — оберти не ростуть, лише спадають до цілі (запис 114308: 6750 на старті).
+      if (this.shiftTicks > 0 && !this.fromNeutral) {
         this.shiftTicks--;
         if (this.shiftDir > 0) this.rpm -= this.gear >= 4 ? 200 : 100;
         else this.rpm = Math.min(red, this.rpm + (BLIP[Math.max(0, gi - 2)] ?? 125));
+      } else if (this.shiftTicks > 0) {
+        this.shiftTicks--;
+        if (this.rpm >= target) this.rpm = Math.max(target, this.rpm - 200);
       } else if (this.rpm < target) this.rpm = Math.min(target, this.rpm + 250);
-      else this.rpm = Math.max(target, this.rpm - 250); // ГІПОТЕЗА: спад вільних обертів 250/тік
+      else this.rpm = Math.max(target, this.rpm - 200);
       this.rpm = Math.max(0, this.rpm);
       return 0;
     }
@@ -398,9 +405,18 @@ export class Car {
       a = -vf * 32;
       this.rpm = 0;
     } else if (this.rpm - aW > 250 && throttle > 0) {
-      // Зчеплення ковзає: оберти спадають до коліс, на колеса — повний момент (ГІПОТЕЗА: без члена навантаження).
-      const rate = 100 / Math.max(throttle, 0.3) + (1 - throttle) * 100;
-      this.rpm = Math.max(aW, this.rpm - rate);
+      // Зчеплення ковзає (`0x49e440`): на колеса — повний момент; оберти тягнуться до коліс на
+      // min(різниця, (1 − газ)·100 + (100 − (|a|·15 − Σмеж ведучих коліс))/max(газ, 0,3)) за тік (повний привід —
+      // 120 і 4 колеса). Коли момент більший за зчеплення, крок від'ємний — оберти ростуть (рушання на 6000+).
+      // Газ < 0,5 — спад на різниця/6; час перемикання < 5 тіків і передача ≥ 2 — ще різниця/6.
+      const diff = this.rpm - aW;
+      const w = this.wheels;
+      const four = p.frontDrive > 0;
+      const grip = four ? w[0].load + w[1].load + w[2].load + w[3].load : w[2].load + w[3].load;
+      const drop = (four ? 120 : 100) - (Math.abs(aFull * 15) - grip);
+      if (p.shiftTicks < 5 && this.gear >= 2) this.rpm -= diff / 6;
+      if (throttle < 0.5) this.rpm -= diff / 6;
+      else this.rpm -= Math.min(diff, (1 - throttle) * 100 + drop / Math.max(throttle, 0.3));
       a = aFull;
     } else if (aW < target) {
       // Розгін: оберти до коліс кроками 200.
@@ -490,6 +506,9 @@ export class Car {
 
     // Кермо: наздоганяє введення ≤12 од./тік; кут коліс — від швидкості.
     let want = -c.steer * 127;
+    // Ухил дороги (`0x49dd20`): до керма додається round(g_бік·8), ±64 — бічна складова тяжіння в площині дороги
+    // (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82).
+    want += Math.max(-64, Math.min(64, Math.round(-G * ly * 8)));
     const dmg = this.damage;
     this.ticks++;
     if (dmg) {
@@ -550,11 +569,12 @@ export class Car {
     const aero = this.damage ? Math.max(0, 1 - this.damage.aero * 0.005) : 1;
     this.gravityK = 1.16 + (vf > 5 && this.bodyUpDot(u) > 0.939 ? 8 * aero * p.downforceRear * vf : 0);
     if (vf > 5) {
-      // ГІПОТЕЗА: притискна сила ×base (інакше f51·0,001·v мізерна).
-      lim[0] += (aero * p.downforceFront * vf * base) / 2;
-      lim[1] += (aero * p.downforceFront * vf * base) / 2;
-      lim[2] += (aero * p.downforceRear * vf * base) / 2;
-      lim[3] += (aero * p.downforceRear * vf * base) / 2;
+      // Притискна сила `f51·0,001·v` (як в оригіналі — мала: у записі 114308 сума меж коліс ≈18,5 від місця до
+      // 180 км/год; з колишнім ×base порт мав +12 % зчеплення на 120–180 км/год). Поділ на колеса осі — ГІПОТЕЗА.
+      lim[0] += (aero * p.downforceFront * vf) / 2;
+      lim[1] += (aero * p.downforceFront * vf) / 2;
+      lim[2] += (aero * p.downforceRear * vf) / 2;
+      lim[3] += (aero * p.downforceRear * vf) / 2;
     }
     if (this.damage) {
       const k = Math.max(0, 1 - this.damage.tires * 0.005);
@@ -686,6 +706,41 @@ export class Car {
 
     if (this.bodyMotion) this.body(n);
     this.integrate(dt, walls);
+  }
+
+  private carrySpeed = 0;
+
+  /**
+   * Кузов машини, яку веде кінематика (трафік, `0x408840`): положення в площині й курс задано ззовні, а висоту,
+   * тангаж і крен рахує та сама 4-колісна вертикаль (`0x49bd40` → `0x499a70`), що в гравця (реверс: трафік має
+   * її теж, з `default.sim`). `fresh` — машина щойно з'явилась: кузов уздовж площини дороги.
+   * ГІПОТЕЗА: бічне прискорення для крену (`dc8`) у трафіку — 0, поздовжнє — зі зміни швидкості.
+   */
+  carry(ground: Ground, x: number, y: number, z: number, yaw: number, speed: number, fresh: boolean): void {
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    if (fresh) {
+      this.place(ground, x, y, z, fx, fz);
+      this.carrySpeed = speed;
+    }
+    this.pos[0] = x;
+    this.pos[2] = z;
+    this.yaw = yaw;
+    this.yawRate = 0;
+    this.vel[0] = fx * speed;
+    this.vel[2] = fz * speed;
+    const n = this.sample(ground);
+    const up = [0, 1, 0];
+    const road = n ? this.plane(up) : -Infinity;
+    this.vertical(n, road, up);
+    this.lastLong = (speed - this.carrySpeed) / STEP;
+    this.lastLat = 0;
+    this.carrySpeed = speed;
+    this.body(n);
+    this.pos[1] += this.vel[1] * STEP;
+    const a = 2 * Math.PI * STEP;
+    this.pitch = Math.max(-1.2, Math.min(1.2, this.pitch + this.pitchRate * a));
+    this.roll = Math.max(-1.2, Math.min(1.2, this.roll - this.rollRate * a));
+    this.orient();
   }
 
   private integrate(dt: number, walls: Walls | null): void {
@@ -864,53 +919,63 @@ export class Car {
   }
 
   /**
-   * Межі траси `.edg`: кузов — три кола вздовж машини радіусом пів ширини. Коло за відрізком виштовхуємо, швидкість у
-   * бік стіни гасимо з відскоком 0,2 і тертям (ГІПОТЕЗА: удари оригіналу не розібрано).
+   * Межі траси `.edg` (`0x495020` → `0x494000` → `0x493f10`). Кути коробки кузова — 4 на всю довжину й 4 на половину
+   * (у оригіналі — низ і верх кузова); промінь від центру до кута, що перетнув ребро, означає удар. Тоді:
+   * - зсув назовні до лінії ребра ×1,01·1,05 (лише в площині XZ);
+   * - нормальна швидкість −v·n = c > 0 обертається з відскоком 0,1 (`v += n·c·1,1`), тертя вздовж стіни немає;
+   * - рискання **задається** (не додається), якщо c < 15 м/с або швидкість уперед < 20 м/с:
+   *   ±0,25·min(|n·вперед|, |n·вправо|) об/с, ззаду ×0,5, знак — від стіни (кут, що вдарився, відходить);
+   * - швидкість ×0,998; сила для пошкоджень 3·c (якщо c < |v|/8 — 3·|v|/12).
+   * ГІПОТЕЗА: перевірку «точка після зсуву на дорозі» (`0x474060`) не відтворено — зсув завжди.
    */
   private collideWalls(walls: Walls): void {
-    const p = this.p;
-    const [w, , len] = p.geo.size;
-    const half = len / 2 - w / 2;
-    const rad = w / 2;
+    const [w, , len] = this.p.geo.size;
+    const W = w / 2, L = len / 2;
     const s = walls.seg;
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    // Момент інерції рискання на одиницю маси: (L² + W²)/12.
-    const inertia = (len * len + w * w) / 12;
+    const rx = -fz, rz = fx; // «вправо» машини (у порту z дзеркальна)
+    const cx = this.pos[0], cz = this.pos[2];
+    const vf0 = this.vel[0] * fx + this.vel[2] * fz;
     this.impact = 0;
-    for (const off of [half, 0, -half]) {
-      const cx = this.pos[0] + fx * off;
-      const cz = this.pos[2] + fz * off;
-      for (const i of walls.near(cx, cz)) {
+    for (const [lf, lr] of [[L, W], [L, -W], [-L, W], [-L, -W], [L / 2, W], [L / 2, -W], [-L / 2, W], [-L / 2, -W]]) {
+      const kx = cx + fx * lf + rx * lr, kz = cz + fz * lf + rz * lr;
+      const dx = kx - cx, dz = kz - cz;
+      for (const i of walls.near(kx, kz)) {
         const o = i * WALL_STRIDE;
-        const ax = s[o], az = s[o + 1], bx = s[o + 2], bz = s[o + 3];
-        const ex = bx - ax, ez = bz - az;
-        const len2 = ex * ex + ez * ez;
-        if (len2 < 1e-6) continue;
-        const t = Math.max(0, Math.min(1, ((cx - ax) * ex + (cz - az) * ez) / len2));
-        if (Math.abs(s[o + 4] + (s[o + 5] - s[o + 4]) * t - this.pos[1]) > WALL_HEIGHT) continue;
-        let nx = cx - (ax + ex * t), nz = cz - (az + ez * t);
-        const dd = Math.hypot(nx, nz);
-        if (dd >= rad || dd < 1e-6) continue;
-        nx /= dd;
-        nz /= dd;
-        this.pos[0] += nx * (rad - dd);
-        this.pos[2] += nz * (rad - dd);
-        const rx = fx * off, rz = fz * off;
-        const pvx = this.vel[0] + this.yawRate * rz;
-        const pvz = this.vel[2] - this.yawRate * rx;
-        const vn = pvx * nx + pvz * nz;
-        if (vn >= 0) continue;
-        const j = -1.2 * vn * 0.6;
-        const tx = -nz, tz = nx;
-        const vt = pvx * tx + pvz * tz;
-        const jt = Math.max(-0.3 * j, Math.min(0.3 * j, -vt * 0.3));
-        const ix = nx * j + tx * jt, iz = nz * j + tz * jt;
-        this.vel[0] += ix;
-        this.vel[2] += iz;
-        this.yawRate += ((rz * ix - rx * iz) / inertia) * 0.5;
-        this.impact = Math.max(this.impact, j);
-        // Пошкодження від стіни: сила 3·|v·n| (0x498380).
-        this.damage?.hit(nx, nz, this.yaw, -3 * vn);
+        const ax = s[o], az = s[o + 1], ex = s[o + 2] - ax, ez = s[o + 3] - az;
+        const den = dx * ez - dz * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        // Перетин відрізків центр→кут і A→B.
+        const t = ((ax - cx) * ez - (az - cz) * ex) / den;
+        const u = ((ax - cx) * dz - (az - cz) * dx) / den;
+        if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+        if (Math.abs(s[o + 4] + (s[o + 5] - s[o + 4]) * u - this.pos[1]) > WALL_HEIGHT) continue;
+        // Нормаль ребра в бік центру машини.
+        const el = Math.hypot(ex, ez);
+        let nx = -ez / el, nz = ex / el;
+        if (nx * (cx - ax) + nz * (cz - az) < 0) (nx = -nx), (nz = -nz);
+        const c = -(this.vel[0] * nx + this.vel[2] * nz);
+        if (c <= 0) continue;
+        // Кут до лінії ребра: глибина = (A − K)·n.
+        const depth = (ax - kx) * nx + (az - kz) * nz;
+        const v = approxLen(this.vel[0], this.vel[2]);
+        const force = c >= 0.125 * v ? 3 * c : (3 * v) / 12;
+        this.vel[0] += nx * c * 1.1;
+        this.vel[2] += nz * c * 1.1;
+        this.pos[0] += nx * depth * 1.01 * 1.05;
+        this.pos[2] += nz * depth * 1.01 * 1.05;
+        if (c < 15 || vf0 < 20) {
+          const a = nx * fx + nz * fz, b = nx * rx + nz * rz;
+          let m = Math.min(Math.abs(a), Math.abs(b)) * 0.25;
+          if (a >= 0) m = (b > 0 ? -m : m) * 0.5;
+          else if (b < 0) m = -m;
+          // Оригінал: додатне рискання — праворуч, у порту yawRate (рад/с) зі зворотним знаком. Запис 114308: удар на
+          // 78 с (передній лівий кут, m = 0,075 об/с) — +0,52 рад/с, як тут.
+          this.yawRate = -2 * Math.PI * m;
+        }
+        for (let k = 0; k < 3; k++) this.vel[k] *= 0.998;
+        this.impact = Math.max(this.impact, c);
+        this.damage?.hit(nx, nz, this.yaw, force);
       }
     }
   }

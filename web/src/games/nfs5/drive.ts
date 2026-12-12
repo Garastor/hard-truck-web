@@ -767,6 +767,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const copSpots = (copFile ?? []).flatMap((r) => (r.a === 1 && routeIndex.has(r.slice) ? [{ k: routeIndex.get(r.slice)!, ambush: r.c === 0 }] : []));
   const trafficOn = trafficWanted || copSpots.length > 0;
   let traffic: Traffic | null = null;
+  // Кузови трафіку (`Car.carry`): тангаж і крен — 4-колісна вертикаль `0x499a70` з `default.sim`, як в оригіналі.
+  const trafficBodies: Car[] = [];
+  const trafficFresh: boolean[] = [];
   const trafficViews: { root: THREE.Group; light: CarLight }[] = [];
   if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
     const yy = Number(/^'(\d\d)/.exec(record?.name ?? '')?.[1] ?? 99);
@@ -845,6 +848,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const a = path.pts[Math.max(0, i - 1)], b = path.pts[Math.min(path.pts.length - 1, i + 1)];
         traffic.direction = (b.x - a.x) * course.start.dx + (b.z - a.z) * course.start.dz < 0 ? -1 : 1;
       }
+      const defaultSim = parseSim(await source.read(simPath(null)));
       for (const c of traffic.cars) {
         const { m, minY, cz, cx } = scenes[c.model];
         const k = trafficViews.length;
@@ -852,7 +856,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         // Трафік — без гоночного номера (`race: false`) і без знака.
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, race: false, lod: carLod, driver: null });
         showNeedles(sc, false);
-        for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
+        const tg = carGeometry(sc.group);
+        for (const n of tg.views.driver) n.visible = n.userData.shown !== false;
+        const body = new Car(carSpec(defaultSim, tg.geo, false));
+        trafficBodies.push(body);
+        trafficFresh.push(true);
         sc.group.position.set(-cx, -minY, -cz);
         const root = new THREE.Group();
         root.add(sc.group);
@@ -1317,6 +1325,18 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
     input.update(STEP, car.speed);
     traffic?.step(STEP, car, opponents.map((o) => o.car));
+    traffic?.cars.forEach((t, i) => {
+      const b = trafficBodies[i];
+      if (!b) return;
+      if (t.hidden) {
+        trafficFresh[i] = true;
+        return;
+      }
+      b.carry(ground, t.x, t.y, t.z, t.yaw, t.speed, trafficFresh[i]);
+      trafficFresh[i] = false;
+      t.pitch = b.pitch;
+      t.roll = b.roll;
+    });
     const c = car.controls;
     if (race) {
       if (!autopilot) {
