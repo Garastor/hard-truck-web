@@ -75,7 +75,7 @@ interface Entry {
 const ENTRIES: Record<string, Entry> = {
   ht1: { title: 'Дальнобойщики', description: 'Порт «Дальнобійників» (1998) у браузер. Потрібні файли оригінальної гри.', icon: 'icon' },
   ht2: { title: 'Дальнобойщики 2', description: 'Порт «Дальнобійників 2» (2001) у браузер. Потрібні файли оригінальної гри.', icon: 'icon' },
-  nfs5: { title: 'Porsche Unleashed', description: 'Переглядач трас і машин «Need for Speed: Porsche Unleashed» (2000). Потрібні файли оригінальної гри.', icon: 'icon' },
+  nfs5: { title: 'Porsche Unleashed', description: 'Порт «Need for Speed: Porsche Unleashed» (2000) у браузер. Потрібні файли оригінальної гри.', icon: 'icon' },
 };
 
 function entryHtml(html: string, e: Entry): string {
