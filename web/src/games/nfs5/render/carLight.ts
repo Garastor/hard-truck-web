@@ -41,7 +41,7 @@ export interface CarLight {
   envParams: { value: THREE.Vector4 };
   /**
    * Сферична карта відблисків (`R3DSpecularTextureLayer`, 0x8100, 0x445520) на `CarExtEnv`, `CarExtEnvNS`, `CarWindow`:
-   * у меню — «FE  » з `CarModel/carcmn.fsh` (плями ламп), у заїзді — SPC1–3 (не відтворено). sphereOn 0 — вимкнено.
+   * у меню — «FE  »/`FESH` з `CarModel/carcmn.fsh` (плями ламп), у заїзді — `SPC2`/`SPC3` (ставить `buildCar`). sphereOn 0 — вимкнено.
    */
   sphereMap: { value: THREE.Texture | null };
   /** Рівень 2 («хром», сила матеріалу ≥ 0,95): у меню — `FESH`. */
