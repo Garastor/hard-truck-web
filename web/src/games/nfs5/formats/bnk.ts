@@ -8,7 +8,10 @@
  * кінець розділу, 0xFF — кінець. Теги: 0x80 версія (1), 0x82 канали (типово 1), 0x83 кодек (типово EA-XA v2 для
  * PC), 0x84 частота (типово 22050), 0x85 кількість відліків, 0x86 початок петлі, 0x87 кінець петлі (останній
  * відлік), 0x88 зсув даних від початку банку; 0x07 — «нота» запису (MIDI, ГІПОТЕЗА: основний тон), 0x06, 0x0A, 0x0E,
- * 0x10, 0x13 — параметри відтворення (не розібрані).
+ * 0x10, 0x13 — параметри відтворення (не розібрані); 0xA0 — кодек даних: 8 — PCM s16 LE, 9 — PCM s8 (знаковий),
+ * немає — EA-XA v2 (мова `Speech/zzzxeng.viv` — переважно s8 11025 Гц, шари двигуна `sd*.viv` — усі три; перевірено
+ * гладкістю сигналу й тим, що звуки банку лежать упритул). У банках мови з s8 зсув 0x88 удвічі більший за розмір
+ * заголовка й дані за ним не вміщаються у файл — тоді дані беруться відразу за заголовком (ГІПОТЕЗА, усі 156 банків).
  *
  * EA-XA v2 (моно): кадри по 28 відліків. Байт кадру 0xEE — несжатий кадр: 2 × s16 BE історія, 28 × s16 BE
  * (61 байт). Інакше — ADPCM: старші 4 біти — пара коефіцієнтів, молодші + 8 — зсув, 14 байт півбайтів (старший
@@ -27,6 +30,8 @@ export interface BnkSound {
   loopEnd: number | null;
   /** «Нота» запису (тег 0x07) чи null. */
   note: number | null;
+  /** Кодек даних (тег 0xA0): 8 — PCM s16 LE, 9 — PCM s8, −1 — EA-XA v2. */
+  codec2: number;
   /** Зсув даних у банку. */
   dataOffset: number;
   tags: Map<number, number>;
@@ -44,6 +49,7 @@ export function parseBnk(d: Uint8Array): Bnk {
   const magic = String.fromCharCode(d[0], d[1], d[2], d[3]);
   if (magic !== 'BNKl') throw new Error(`BNK: сигнатура ${magic}`);
   const count = v.getUint16(6, true);
+  const headerSize = v.getUint32(8, true);
   const sounds: (BnkSound | null)[] = [];
   for (let i = 0; i < count; i++) {
     const field = 20 + 4 * i;
@@ -54,16 +60,22 @@ export function parseBnk(d: Uint8Array): Bnk {
     }
     const tags = parsePt(d, field + rel);
     const get = (t: number, def: number) => tags.get(t) ?? def;
+    const codec2 = get(0xa0, -1);
+    const samples = get(0x85, 0);
+    let dataOffset = get(0x88, 0);
+    const bytes = codec2 === 8 ? 2 * samples : codec2 === 9 ? samples : Math.ceil(samples / 28) * 15;
+    if (dataOffset + bytes > d.length && headerSize + bytes <= d.length) dataOffset = headerSize;
     sounds.push({
       index: i,
       rate: get(0x84, 22050),
       channels: get(0x82, 1),
       codec: get(0x83, -1),
-      samples: get(0x85, 0),
+      samples,
       loopStart: tags.has(0x86) ? tags.get(0x86)! : null,
       loopEnd: tags.has(0x87) ? tags.get(0x87)! : null,
       note: tags.has(0x07) ? tags.get(0x07)! : null,
-      dataOffset: get(0x88, 0),
+      codec2,
+      dataOffset,
       tags,
     });
   }
@@ -71,6 +83,8 @@ export function parseBnk(d: Uint8Array): Bnk {
     sounds,
     decode: (s) => {
       if (s.channels !== 1) throw new Error(`BNK: звук ${s.index} — ${s.channels} канали`);
+      if (s.codec2 === 8) return decodePcm16(d, s.dataOffset, s.samples);
+      if (s.codec2 === 9) return decodePcm8(d, s.dataOffset, s.samples);
       return decodeEaXaV2(d, s.dataOffset, s.samples);
     },
   };
@@ -95,6 +109,20 @@ function parsePt(d: Uint8Array, o: number): Map<number, number> {
     if (!tags.has(t)) tags.set(t, val);
   }
   return tags;
+}
+
+/** PCM s16 little-endian, n відліків з позиції o. */
+export function decodePcm16(d: Uint8Array, o: number, n: number): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(n);
+  for (let k = 0; k < n && o + 2 * k + 1 < d.length; k++) out[k] = (((d[o + 2 * k + 1] << 8) | d[o + 2 * k]) << 16 >> 16) / 32768;
+  return out;
+}
+
+/** PCM s8 (знаковий), n відліків з позиції o. */
+export function decodePcm8(d: Uint8Array, o: number, n: number): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(n);
+  for (let k = 0; k < n && o + k < d.length; k++) out[k] = ((d[o + k] << 24) >> 24) / 128;
+  return out;
 }
 
 const XA_COEF1 = [0, 240, 460, 392];

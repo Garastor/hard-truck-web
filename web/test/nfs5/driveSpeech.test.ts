@@ -21,6 +21,19 @@ describe.skipIf(!existsSync(FILE))('NFS5: коментатор (Speech/zzzxeng.v
     for (const [g, list] of t) for (const n of list) if (!n.startsWith('static')) expect(viv.get(n), `${g}: ${n}`).not.toBeNull();
   });
 
+  it('кодек фраз: відлік — PCM s8 11025 Гц, дані відразу за заголовком (зсув 0x88 подвоєний)', () => {
+    for (const n of ['sor-a-3', 'sor-a-2', 'sor-a-1', 'sor-a-go']) {
+      const raw = viv.get(`${n}.bnk`)!;
+      const bank = parseBnk(raw);
+      const s = bank.sounds.find((x) => x)!;
+      const header = new DataView(raw.buffer, raw.byteOffset).getUint32(8, true);
+      expect([s.codec2, s.rate, s.tags.get(0x88), s.dataOffset, header + s.samples], n).toEqual([9, 11025, 2 * header, header, raw.length]);
+      // s8: відліки — рівно байти даних зі знаком.
+      const pcm = bank.decode(s);
+      expect(pcm[100] * 128, n).toBe((raw[header + 100] << 24) >> 24);
+    }
+  });
+
   it('фрази подій декодуються в чутний звук', () => {
     const names = ['sor-a-3', 'sor-a-go', 'lap-2nd', 'lap-final', 'place-youin1st', 'place-youplace2nd', 'place-youwonrace'];
     for (const n of names) {
