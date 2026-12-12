@@ -36,6 +36,8 @@ import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
 import { loadPaintKit } from './render/carPaint';
 import { articleTypeCode, buildCar, buildTrack, inStyle, isTemplate, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
+import { partLooks, partsStyle } from './render/carParts';
+import { parsePrt } from './formats/prt';
 import { randomDriver, type CarDriver, type DriverMode, type DriverView } from './render/carDriver';
 import { buildSkidMarks, type CarSkids } from './render/skidMarks';
 import type { ClrSection } from './formats/clr';
@@ -637,7 +639,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const racing = !testDrive && (oppWanted > 0 || missionRace) && path.pts.length > 1;
   // Водій (render/carDriver.ts): варіант за портретом профілю меню (8 — не вибрано); у Factory Driver (місія) — шолом.
   const driverMode: DriverMode = mission ? 'factory' : 'normal';
-  const carScene = buildCar(carCrp, tpg, carStyle, shared, {
+  // Вигляд від деталей тюнінгу (render/carParts.ts, «Тюнінг»): бампери, спойлери, диски — гравцю `parts`, суперникам
+  // `opponentParts[i]`, як фізика нижче.
+  const lookIds = opts.parts ?? parseIdList(params.get('parts'));
+  const lookOppIds = opts.opponentParts ?? params.get('opponentParts')?.split('|').map((s) => parseIdList(s) ?? []);
+  const prtLooks = lookIds?.length || lookOppIds?.some((l) => l.length)
+    ? await source.read('FEData/Data/nfs5.prt').then((d) => parsePrt(d)).catch(() => null)
+    : null;
+  const playerLook = partsStyle(carCrp, tpg, opts.style, prtLooks ? partLooks(lookIds, prtLooks) : []);
+  const carScene = buildCar(carCrp, tpg, playerLook.style, shared, {
+    options: playerLook.options,
     // З меню — кольори, смуги й номер машини (у швидких перегонах номера немає, 0x4ee3b0); без меню — секція `.clr`.
     paint: menuPaint
       ? { colors: menuPaint.colors, package: menuPaint.package, license: plateText(currentPlayerName()), raceNumber: menuPaint.raceNumber }
@@ -741,7 +752,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (particles) scene.add(particles.object);
     return { glares, particles, popup: new PopupLamps(look, headlightExtent(header), raised), wing: new SpeedWing(look) };
   };
-  const playerFx = makeFx(carCrp, carScene, tpg.ini.get('header'), 1, carStyle, lightsOn);
+  const playerFx = makeFx(carCrp, carScene, tpg.ini.get('header'), 1, playerLook.style ?? carStyle, lightsOn);
 
   // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
   if (damageOn) {
@@ -819,7 +830,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         ? opponentPaint(oppRec, want !== undefined && Number.isFinite(want) ? seededRandom(want * 7919 + i * 104729 + 1) : Math.random)
         : null);
       oppHudColors.push(look ? `rgb(${look.colors[0].r},${look.colors[0].g},${look.colors[0].b})` : clrCss(color));
-      const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, {
+      const oppLook = partsStyle(opp.crp, opp.tpg, Math.max(0, opp.tpg.styles.indexOf(opp.style!)), prtLooks ? partLooks(lookOppIds?.[i], prtLooks) : []);
+      const sc = buildCar(opp.crp, opp.tpg, oppLook.style, shared, {
+        options: oppLook.options,
         paint: look ? { colors: look.colors, package: look.package, raceNumber: look.raceNumber } : color ? { section: color, raceNumber: i + 2 } : null,
         race: true,
         scratches: await loadScratches(opp.name, color, look?.colors),
@@ -841,7 +854,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       oc.human = false;
       // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
       // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc, opp.tpg.ini.get('header'), 0.5, opp.style, nightTrack), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc, opp.tpg.ini.get('header'), 0.5, oppLook.style ?? opp.style, nightTrack), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.

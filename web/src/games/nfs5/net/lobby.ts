@@ -128,6 +128,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     carId: o.carId ?? 0, crp: o.car, style: o.style, color: o.color, ...(o.paint ? { paint: o.paint } : {}),
     label: api && o.carId !== undefined ? api.carLabel(o.carId) : o.car,
     transmission: o.transmission ?? 0, abs: o.abs ?? 1, traction: o.traction ?? 1,
+    ...(o.parts?.length ? { parts: o.parts.slice(0, 20) } : {}),
   });
   const setupOf = (o: Omit<DriveOptions, 'onExit'>): NetSetup => ({
     track: o.track, reverse: o.reverse, laps: pref.laps, damage: o.damage ?? 0, collision: pref.collision,
@@ -289,12 +290,15 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
       track: setup.track, reverse: setup.reverse, laps: setup.laps, damage: setup.damage,
       car: myCar.crp, style: myCar.style, color: myCar.color, ...(myCar.paint ? { paint: myCar.paint } : {}), carId: myCar.carId,
       transmission: myCar.transmission, abs: myCar.abs, traction: myCar.traction,
+      ...(myCar.parts?.length ? { parts: myCar.parts } : {}),
       // Суперники: машини інших гравців (за номерами), далі боти; решітка — гравці за номерами, боти — позаду.
       opponents: others.length + bots.length,
       opponentCars: [...others.map((p) => fallback(p).carId), ...bots.map((b) => b.carId)],
       opponentColors: [...others.map((p) => fallback(p).color), ...bots.map((b) => b.color)],
       // Без фарби — з палітри запису за кольором і місцем (зерно однакове в усіх), як у суперників одиночної гри.
       opponentPaints: others.map((p) => fallback(p).paint) as DrivePaint[],
+      // Деталі машин гравців — їхній вигляд (боти — заводські, без деталей).
+      opponentParts: [...others.map((p) => (Array.isArray(fallback(p).parts) ? fallback(p).parts!.filter(Number.isInteger).slice(0, 20) : [])), ...bots.map(() => [])],
       grid: mine + 1,
       // Складність — для водія ботів (веде їх лише господар).
       traffic: 0, cops: false, difficulty: setup.difficulty ?? 1,

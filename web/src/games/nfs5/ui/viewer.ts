@@ -28,6 +28,8 @@ import { parseCarDb } from '../formats/carDb';
 import { parseCarGauges } from '../formats/carGauges';
 import { createHud } from './hud';
 import { gameUrl } from '../driveUrl';
+import { parsePrt } from '../formats/prt';
+import { partLooks, partsStyle } from '../render/carParts';
 
 const STYLE = `
 .nfs5-hud { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px;
@@ -169,7 +171,12 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
     const paint = colors[colorIndex] ? { section: colors[colorIndex] } : null;
     const v = scratchVariant(paint);
     const scratchRaw = await source.read(`CarModel/${name}${v}.fsh`).catch(() => source.read(`CarModel/${name}${v.toLowerCase()}.fsh`)).catch(() => null);
-    const c = buildCar(carCrp, carTpg, carTpg.styles[styleIndex] ?? null, shared, {
+    // `&parts=117,711` — деталі тюнінгу `nfs5.prt` (render/carParts.ts): бампери, спойлери, диски.
+    const partIds = (new URLSearchParams(location.search).get('parts') ?? '').split(',').filter(Boolean).map(Number);
+    const prt = partIds.length ? await source.read('FEData/Data/nfs5.prt').then(parsePrt).catch(() => []) : [];
+    const look = partsStyle(carCrp, carTpg, styleIndex, partLooks(partIds, prt));
+    const c = buildCar(carCrp, carTpg, look.style, shared, {
+      options: look.options,
       paint,
       scratches: scratchRaw ? parseFsh(scratchRaw) : null,
     });
