@@ -6,6 +6,11 @@
  * (локалізована графіка рос. видання; `loadscrn.fsh` у ньому — заставка запуску гри, `Loading.fsh` — стара англійська
  * картинка, exe її не вантажить). Порт замальовує напис чорним і пише свій тим самим жовтим (240,180,2), праворуч до
  * x 291; код малює лише заповнення смуги (189,97,0). Кадр — 4 : 3 по центру, поля чорні, як у меню.
+ * Ера (0x4a4a70): 0 — одиночна гра, в «Еволюції» — ера кар'єри 1…3 (класична, золота, сучасна). Друга половина
+ * завантаження (етап 5 оригіналу; у порту — етап «машини») — розмита `era<N>tr.fsh` і поверх неї з
+ * `FEData/TrackArt/<траса>.fsh`: карта (зображення 0), табличка з назвою (1), прапорець старту (2; зворотний напрямок —
+ * 3), кожне — у точці зі свого заголовка FSH (поле `extra`, |cx|,|cy|). Factory Driver другої картинки не має.
+ * Смуга оригіналу стрибає етапами (12,4 px на етап із 10); у порту — плавно за прочитаними файлами.
  *
  * Прогрес — за справжнім завантаженням: етапи, що їзда повідомляє через `setStatus` (траса → машини → готово), і
  * частка прочитаних файлів усередині етапу. Штучної затримки немає (оригінал на швидкому ПК — менше секунди).
@@ -40,8 +45,26 @@ export interface LoadingScreen {
   remove(): void;
 }
 
-/** era — картинка 0…3 (`era<N>.fsh`). */
-export function createLoadingScreen(source: FileSource, label: string, era = 0): LoadingScreen {
+export interface LoadingOptions {
+  /** Картинка 0…3 (`era<N>.fsh`): 0 — одиночна гра, 1…3 — ера кар'єри. */
+  era?: number;
+  /** Траса (`FEData/TrackArt/<траса>.fsh`) для другої половини; без неї — лише розмита картинка. */
+  track?: string;
+  reverse?: boolean;
+  /** Друга половина (розмита картинка й карта траси); Factory Driver — ні. */
+  trackMap?: boolean;
+}
+
+/** Файл карти траси в `FEData/TrackArt` (Монако — з великої, скідпеду немає). */
+export function trackArtFile(track: string): string | null {
+  const t = track.toLowerCase();
+  if (/^monaco[1-5]$/.test(t)) return `Monaco${t.slice(-1)}.fsh`;
+  return TRACK_ART.includes(t) ? `${t}.fsh` : null;
+}
+const TRACK_ART = ['alps', 'autobahn', 'canyon', 'castle', 'coastal', 'farmland', 'foothills', 'forest', 'industrial'];
+
+export function createLoadingScreen(source: FileSource, label: string, o: LoadingOptions = {}): LoadingScreen {
+  const era = Math.max(0, Math.min(3, (o.era ?? 0) | 0));
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -62,7 +85,25 @@ export function createLoadingScreen(source: FileSource, label: string, era = 0):
   let shown = 0;
   let removed = false;
   let back: HTMLCanvasElement | null = null;
+  /** Друга половина: розмита картинка з картою (готується наперед, показується з етапом «машини»). */
+  let second: Promise<HTMLCanvasElement | null> | null = null;
   let font: FeFont | null = null;
+  const tiles = async (name: string, art?: string): Promise<HTMLCanvasElement> => {
+    const fsh = parseFsh(await source.read(feePath('Art', name)));
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const cg = c.getContext('2d')!;
+    for (const im of fsh.images) cg.drawImage(imageCanvas(im), im.x, im.y);
+    if (art) {
+      const map = parseFsh(await source.read(feePath('TrackArt', art)));
+      for (const i of [0, 1, o.reverse ? 3 : 2]) {
+        const im = map.images[i];
+        if (im) cg.drawImage(imageCanvas(im), Math.abs(im.extra[0]), Math.abs(im.extra[1]));
+      }
+    }
+    return c;
+  };
 
   const progress = () => {
     const s = started - stageStart.started;
@@ -100,13 +141,9 @@ export function createLoadingScreen(source: FileSource, label: string, era = 0):
   // Картинка й шрифт — до лічильника читань (вони не частина завантаження заїзду).
   void (async () => {
     try {
-      const fsh = parseFsh(await source.read(feePath('Art', `era${Math.max(0, Math.min(3, era | 0))}.fsh`)));
-      const c = document.createElement('canvas');
-      c.width = W;
-      c.height = H;
-      const cg = c.getContext('2d')!;
-      for (const im of fsh.images) cg.drawImage(imageCanvas(im), im.x, im.y);
-      back = c;
+      const first = await tiles(`era${era}.fsh`);
+      // Етап «машини» міг настати раніше, ніж перша картинка — тоді вона вже не потрібна.
+      if (!back) back = first;
     } catch {
       // Без картинки — чорне тло з написом і смугою.
     }
@@ -147,6 +184,13 @@ export function createLoadingScreen(source: FileSource, label: string, era = 0):
         return;
       }
       const st = STAGES.find(([re]) => re.test(text));
+      if (st === STAGES[1] && o.trackMap !== false && !second) {
+        const art = o.track ? trackArtFile(o.track) : null;
+        second = tiles(`era${era}tr.fsh`, art ?? undefined).catch(() => null);
+        void second.then((c) => {
+          if (c) back = c;
+        });
+      }
       if (st && st[1] >= stage[0]) {
         progress();
         stage = [Math.max(st[1], shown), st[2]];

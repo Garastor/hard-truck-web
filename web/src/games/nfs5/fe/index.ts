@@ -1306,7 +1306,10 @@ export async function runFrontEnd(
     car3dB.destroy();
     menuRoom.destroy();
     const oppCars = eventOpponentCars(e);
+    // Ера події для екрана завантаження (0x4a4a70: класична → 1, золота → 2, сучасна → 3; бонусні клуби — так само).
+    const eraIdx = Math.max(ERAS.indexOf(e.era as (typeof ERAS)[number]), CLUBS.indexOf(e.era as (typeof CLUBS)[number]));
     start({
+      era: 1 + (eraIdx >= 0 ? eraIdx : cs.era),
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse, ...drivePaint(carPaint(c, o.color, o)),
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       // Складність — події, не гравця: в оригіналі кар'єра не має вибору складності (лише Tournament(DIFFICULTY) події).

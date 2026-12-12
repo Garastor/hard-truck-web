@@ -11,7 +11,7 @@ import type { DriveOptions } from './drive';
 import { gameUrl, paintParam, parseIdList, parseWear, wearParam } from './driveUrl';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
-const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill'] as const;
+const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill', 'era'] as const;
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
   const source = cachedSource(nfs5DevSource, NFS5_FILES);
@@ -48,7 +48,9 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
     if (drivers) opts.opponentDrivers = drivers;
     // Екран завантаження оригіналу (ui/loading.ts): прогрес — за етапами `setStatus` їзди й прочитаними файлами.
     const { createLoadingScreen } = await import('./ui/loading');
-    const loading = createLoadingScreen(source, 'ЗАВАНТАЖУЮ');
+    const loading = createLoadingScreen(source, 'ЗАВАНТАЖУЮ', {
+      era: opts.era, track: opts.track, reverse: opts.reverse, trackMap: !opts.mission,
+    });
     try {
       return await (await import('./drive')).runDrive({ ...ctx, setStatus: (t) => loading.status(t) }, loading.source, opts);
     } catch (e) {

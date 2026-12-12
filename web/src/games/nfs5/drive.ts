@@ -74,6 +74,8 @@ import { branchRoute, buildJunctions, type BranchChoice } from './race/junctions
 import { parseJnc } from './formats/jnc';
 
 export interface DriveOptions {
+  /** Ера кар'єри «Еволюція» 1…3 (екран завантаження `era<N>.fsh`, рестарт з паузи не діє); немає — одиночна гра. */
+  era?: number;
   /** Траса (NFS5_TRACKS). */
   track: string;
   /** Машина гравця (NFS5_CARS) і стиль кузова (номер з 0 у `.tpg`). */
@@ -1013,7 +1015,31 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   // Меню паузи оригіналу (ui/pauseMenu.ts): Esc/P і кнопка ⏸ на телефоні. Пауза зупиняє фізику, таймер, звук
   // двигуна й сирену (AudioContext), музику; рестарт — той самий заїзд заново (адреса їзди та сама).
-  const pauseMenu = createPauseMenu(source, { resume: () => setPaused(false), restart: () => location.reload(), exit: () => exit() }, volumes().sound);
+  const pauseMenu = createPauseMenu(source, {
+    resume: () => setPaused(false),
+    // В «Еволюції» й нокауті кнопка є, але не діє (як в оригіналі).
+    restart: opts.era || opts.grid !== undefined ? null : () => location.reload(),
+    // «Перегляд повтору»: заїзд закінчується (як вихід), запис зберігається, далі — та сама адреса з `&replay=`.
+    replay: race && !missionRun ? () => void viewReplay() : null,
+    exit: () => exit(),
+    quit: ctx.exit
+      ? () => {
+          if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
+          ctx.exit?.();
+        }
+      : null,
+  }, volumes().sound);
+  const viewReplay = async () => {
+    if (!recorder || replay) return exit();
+    if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
+    saveRecorded();
+    // Збереження асинхронне (стиснення); короткий запис (< 32 кроків) не зберігається — тоді просто вихід.
+    for (let i = 0; i < 50 && !replaySaved; i++) await new Promise((r) => setTimeout(r, 100));
+    if (!replaySaved) return exit();
+    const u = new URL(location.href);
+    u.searchParams.set('replay', replaySaved);
+    location.href = u.toString();
+  };
   const setPaused = (p: boolean) => {
     if (p === paused) return;
     paused = p;

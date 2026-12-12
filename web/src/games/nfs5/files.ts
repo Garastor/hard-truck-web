@@ -217,8 +217,10 @@ export const NFS5_MENU_FILES: string[] = [
     'UniversC12b.ffn', 'curve4backgrd.fsh', 'optwht2.fsh', 'Extras.fsh', 'Chwhtblkbg.fsh', 'logoAn.fsh',
     'timeline.fsh', 'weeicons.fsh', 'ALLdrivr.fsh', 'FactoryPeople.fsh', 'License.fsh', 'License2.fsh', 'License3.fsh',
     'License4.fsh', 'LicenseShadow.fsh', 'leader.fsh', 'FDmaps.fsh', 'PopUp.fsh', 'careertabs.fsh',
-    // Екран завантаження заїзду (ui/loading.ts).
-    'era0.fsh', 'era1.fsh', 'era2.fsh', 'era3.fsh'].map((f) => `FEData/Art/${f}`),
+    // Екран завантаження заїзду (ui/loading.ts): картинки ер, розмиті — з картою траси.
+    'era0.fsh', 'era1.fsh', 'era2.fsh', 'era3.fsh', 'era0tr.fsh', 'era1tr.fsh', 'era2tr.fsh', 'era3tr.fsh'].map((f) => `FEData/Art/${f}`),
+  ...['alps', 'autobahn', 'canyon', 'castle', 'coastal', 'farmland', 'foothills', 'forest', 'industrial', 'Monaco1',
+    'Monaco2', 'Monaco3', 'Monaco4', 'Monaco5'].map((f) => `FEData/TrackArt/${f}.fsh`),
   ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
     'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare', 'trackrecords',
     'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',
