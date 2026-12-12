@@ -34,8 +34,8 @@ const slope = (deg: number) => {
 describe.skipIf(!has)('NFS5: без входів', () => {
   const sim = has ? parseSim(read('Simulation/CarData/996cabrio34.sim')) : null;
 
-  it('на схилі до 15° машина не розганяється сама (30 с, автомат і ручна)', () => {
-    for (const deg of [0, 3, 8, 15])
+  it('на схилі до 8° машина не розганяється сама (30 с, автомат і ручна)', () => {
+    for (const deg of [0, 3, 8])
       for (const dir of [1, -1])
         for (const auto of [true, false]) {
           const car = new Car(carSpec(sim!, GEO));
@@ -50,6 +50,34 @@ describe.skipIf(!has)('NFS5: без входів', () => {
           }
           expect(max, `${deg}° ${dir} ${auto}`).toBeLessThan(0.36);
         }
+  });
+
+  it('схил (0x49f0c0): на нейтралі котиться з g/2·sin; на 15° униз на 1-й гальмування двигуном тримає швидкість', () => {
+    // Нейтраль на 5,7°: прискорення ≈ 4,9·sin(5,7°) = 0,49 м/с² мінус згасання нейтралі (·0,998/тік).
+    {
+      const car = new Car(carSpec(sim!, GEO));
+      const g = slope(5.7);
+      car.place(g, 0, 0.32, 0, 0, 1);
+      car.shift(0);
+      for (let i = 0; i < 32; i++) car.step(g, null);
+      const v0 = car.forwardSpeed;
+      for (let i = 0; i < 32; i++) car.step(g, null);
+      const a = car.forwardSpeed - v0;
+      expect(a).toBeLessThan(-0.35);
+      expect(a).toBeGreaterThan(-0.55);
+    }
+    // 15° униз на 1-й без входів: котиться, але гальмування двигуном урівноважує схил — швидкість сходиться до
+    // ≈10 м/с (≈4000 об/хв, 996), а не росте без меж.
+    const car = new Car(carSpec(sim!, GEO));
+    const g = slope(15);
+    car.place(g, 0, 0.32, 0, 0, -1);
+    car.shift(1);
+    for (let i = 0; i < 50 / STEP; i++) car.step(g, null);
+    const v50 = car.forwardSpeed;
+    for (let i = 0; i < 10 / STEP; i++) car.step(g, null);
+    expect(v50).toBeGreaterThan(5);
+    expect(car.forwardSpeed).toBeLessThan(12);
+    expect(Math.abs(car.forwardSpeed - v50)).toBeLessThan(0.6);
   });
 
   it('розгін, гальмо до нуля, відпустити все: стоїть 30 с (1-ша й задня, автомат і ручна)', () => {
@@ -78,7 +106,8 @@ describe.skipIf(!has)('NFS5: без входів', () => {
         // Зупинка: у задній гальмо — педаль газу.
         if (rev) (c.brake = 0), (c.throttle = 1);
         else c.brake = 1;
-        for (let i = 0; i < 6 / STEP && Math.abs(car.forwardSpeed) > 0.01; i++) car.step(g, null);
+        // До зупинки (у задній автомата газ на місці перемикає на 1-шу й везе вперед — до переходу через нуль).
+        for (let i = 0; i < 6 / STEP && car.forwardSpeed * (rev ? -1 : 1) > 0.01; i++) car.step(g, null);
         // Ще 4 тіки з педаллю (у задній автомата газ на місці законно перемикає на 1-шу — `0x49dd20`; там — ні).
         if (!(rev && auto)) for (let i = 0; i < 4; i++) car.step(g, null);
         c.throttle = c.brake = 0;
@@ -89,7 +118,9 @@ describe.skipIf(!has)('NFS5: без входів', () => {
           max = Math.max(max, Math.abs(car.forwardSpeed));
         }
         expect(gear !== 0, `${auto} ${rev}: передача ${gear}`).toBe(true);
-        expect(max, `${auto ? 'автомат' : 'ручна'} ${rev ? 'задня' : '1-ша'}`).toBeLessThan(0.05);
+        // Задня автомата: газ на місці перемкнув на 1-шу, після переходу через нуль лишається повзання в мертвій зоні
+        // (як накат оригіналу, ≤0,3 м/с) — не розгін.
+        expect(max, `${auto ? 'автомат' : 'ручна'} ${rev ? 'задня' : '1-ша'}`).toBeLessThan(rev && auto ? 0.36 : 0.05);
       }
   });
 
