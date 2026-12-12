@@ -18,7 +18,7 @@ import { MenuRoom, roomOf } from './menuRoom';
 import { attachGarage } from './garageCursors';
 import { useScreenColors } from '../render/screenColors';
 import { deleteReplay, listReplays, refreshReplays, replayUrl, type ReplayMeta } from '../race/replay';
-import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie, stopStripMovie, stripMovie } from './movies';
+import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, ovalMovieCycle, setMoviePlayer, stopBoxMovie, stopOvalMovie, stopStripMovie, stripMovie } from './movies';
 import { moviePlayer } from '../render/movie';
 import type { DriveOptions } from '../drive';
 import type { TestDriveKind } from '../driveUrl';
@@ -2263,7 +2263,7 @@ export async function runFrontEnd(
           return;
         }
         // Відео (коли «Вигляд» під'єднає програвач — fe/movies.ts): ролик ери замість картинки.
-        const mv = ovalMovie(eraMovie(car().year))?.frame();
+        const mv = ovalMovieCycle(eraMovie(car().year))?.frame();
         if (mv) {
           g.save();
           g.beginPath();

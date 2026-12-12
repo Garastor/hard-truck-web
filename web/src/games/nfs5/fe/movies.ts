@@ -38,7 +38,7 @@ export function setMoviePlayer(p: PlayMovie | null): void {
 
 export const hasMovies = () => player !== null;
 
-let oval: { path: string; handle: MovieHandle } | null = null;
+let oval: { path: string; loop: boolean; handle: MovieHandle } | null = null;
 
 /**
  * Відео в овалі головних екранів (MOVIECIRCLE, де в оригіналі — ролик): ролик ери вибраної машини, по колу, без
@@ -47,10 +47,31 @@ let oval: { path: string; handle: MovieHandle } | null = null;
 export function ovalMovie(era: number): MovieHandle | null {
   if (!player) return null;
   const path = MOVIES.era(Math.max(1, Math.min(4, era)));
-  if (oval?.path !== path) {
+  if (oval?.path !== path || !oval.loop) {
     oval?.handle.stop();
     const handle = player(path, { loop: true, muted: true });
-    oval = handle ? { path, handle } : null;
+    oval = handle ? { path, loop: true, handle } : null;
+  }
+  return oval?.handle ?? null;
+}
+
+/** Ера, чий ролик зараз іде в овалі головних екранів (`ovalMovieCycle`); 0 — ще не починали. */
+let cycleEra = 0;
+
+/**
+ * Овал головних екранів: ролики всіх чотирьох ер по черзі, почавши з ери вибраної машини (власне, на прохання
+ * користувача 2026-12-13 — різноманітніше; оригінал крутить по колу лише ролик ери машини, як `ovalMovie`).
+ * Кожен ролик — один раз, після кінця — наступна ера (4 → 1). Черга не скидається між екранами меню.
+ */
+export function ovalMovieCycle(startEra: number): MovieHandle | null {
+  if (!player) return null;
+  if (!cycleEra) cycleEra = Math.max(1, Math.min(4, startEra));
+  if (oval && !oval.loop && oval.path === MOVIES.era(cycleEra) && oval.handle.ended) cycleEra = (cycleEra % 4) + 1;
+  const path = MOVIES.era(cycleEra);
+  if (oval?.path !== path || oval.loop) {
+    oval?.handle.stop();
+    const handle = player(path, { loop: false, muted: true });
+    oval = handle ? { path, loop: false, handle } : null;
   }
   return oval?.handle ?? null;
 }
