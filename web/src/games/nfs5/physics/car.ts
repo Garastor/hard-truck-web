@@ -365,13 +365,20 @@ export class Car {
   private engine(vf: number, throttle: number): number {
     const p = this.p;
     const red = p.redline;
+    // Відсічка цього тіку (газ 0) — і коли лічильник саме дійшов до нуля.
+    let cutting = this.cut > 0;
     if (this.cut > 0) {
       this.cut--;
       throttle = 0;
     } else if (this.rpm >= red && this.rpm < red + 250 && throttle > 0) {
-      // Обмежувач: оберти f21+50 і відсічка палива.
+      // Обмежувач: оберти f21+50 і відсічка палива (`0x49e440`, лічильник `0x548`): на нейтралі чи в повітрі — 2–3 тіки,
+      // на передачі — номер передачі оригіналу (1-ша — 2)·3 + 0…1 (1-ша — 6–7 тіків, 2-га — 9–10); цей тік — перший.
+      // Записи 114308, 134936: гравець на нейтралі — 2–3 тіки (раніше порт давав людині 10–29 — так оригінал робить
+      // лише до 416-го тіку заїзду машинам без прапорця `0x52c & 4`, ГІПОТЕЗА: не гравцю), GT1 на 1-й — 6.
       this.rpm = red + 50;
-      this.cut = this.human ? 10 + Math.floor(this.random() * 20) : 2 + Math.floor(this.random() * 2);
+      const n = this.gear === 0 || !this.onGround ? 2 + Math.floor(this.random() * 2) : Math.floor(this.random() * 2) + (this.gear + 1) * 3;
+      this.cut = n - 1;
+      cutting = true;
       throttle = 0;
     }
     const gi = this.gear + 1;
@@ -404,8 +411,11 @@ export class Car {
       // Котиться назад на передній передачі — зупинка (оберти «від'ємні»).
       a = -vf * 32;
       this.rpm = 0;
-    } else if (this.rpm - aW > 250 && throttle > 0) {
-      // Зчеплення ковзає (`0x49e440`): на колеса — повний момент; оберти тягнуться до коліс на
+    } else if (this.rpm - aW > 250 && (throttle > 0 || cutting)) {
+      // Зчеплення ковзає (`0x49e440`): на відсічці обмежувача (газ 0) оберти теж спадають лише на різниця/6, а не до
+      // коліс одразу — інакше GT1 на рушанні з відсічкою глухла до 0 об/хв (запис 134936). Умова оригіналу газу не
+      // перевіряє; без газу й без відсічки порт лишає гальмування двигуном (ГІПОТЕЗА: інакше після перемикання без газу
+      // повний момент рушав би машину зі стоянки). На колеса — повний момент; оберти тягнуться до коліс на
       // min(різниця, (1 − газ)·100 + (100 − (|a|·15 − Σмеж ведучих коліс))/max(газ, 0,3)) за тік (повний привід —
       // 120 і 4 колеса). Коли момент більший за зчеплення, крок від'ємний — оберти ростуть (рушання на 6000+).
       // Газ < 0,5 — спад на різниця/6; час перемикання < 5 тіків і передача ≥ 2 — ще різниця/6.
@@ -514,27 +524,29 @@ export class Car {
     if (this.gear < 0) [throttle, brake] = [brake, throttle];
     if (this.automatic) this.autoShift(v, throttle, slip);
 
-    // Кермо: наздоганяє введення ≤12 од./тік; кут коліс — від швидкості.
-    let want = -c.steer * 127;
-    // Ухил дороги (`0x49dd20`): до керма додається round(g_бік·8), ±64 — бічна складова тяжіння в площині дороги
-    // (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82).
-    want += Math.max(-64, Math.min(64, Math.round(-G * ly * 8)));
+    // Кермо (`0x49dd20`, `car+0xd94`): наздоганяє введення ≤12 од./тік.
+    this.steerUnits += Math.max(-12, Math.min(12, -c.steer * 127 - this.steerUnits));
+    // Уже після обмеження швидкості (`0x49f160`): ухил дороги round(g_бік·8), ±64 — бічна складова тяжіння в площині
+    // дороги (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82), тяга вбік
+    // від різниці передніх кутів і смикання від підвіски раз на 4 тіки (`0x493bc0`); сума обрізається до ±127. Раніше
+    // доданки йшли в ціль керма без обрізки: на повному кермі в повороті з ухилом порт мав до 137 од. — +8 % кута.
+    let extra = 0;
     const dmg = this.damage;
     this.ticks++;
     if (dmg) {
-      // Кермо тягне вбік від різниці передніх кутів (0x49f160) і смикається від підвіски раз на 4 тіки (0x493bc0).
-      want += (dmg.zones[2] - dmg.zones[0]) * 0.25;
+      extra += (dmg.zones[2] - dmg.zones[0]) * 0.25;
       const S = dmg.suspension;
-      if (S > 0 && this.ticks % 4 === 0) want += (this.random() - 0.5) * S * 0.5 * (v < 15 ? v / 15 : 1);
+      if (S > 0 && this.ticks % 4 === 0) extra += (this.random() - 0.5) * S * 0.5 * (v < 15 ? v / 15 : 1);
     }
-    this.steerUnits += Math.max(-12, Math.min(12, want - this.steerUnits));
+    const slope = Math.max(-64, Math.min(64, Math.round(-G * ly * 8)));
+    const steerTotal = Math.max(-127, Math.min(127, Math.round(extra) + this.steerUnits + slope));
     let lock = this.steerMax / 127;
     if (vf > 80) lock *= 80 / vf;
     const toe = p.toe; // ГІПОТЕЗА: додатне сходження звертає колеса досередини
     // Пошкоджені передні кути зменшують кут свого колеса (зона 0 — ліве, 2 — праве, ×(1 − зона/512)).
-    const dl = (this.steerUnits - toe) * lock * (dmg ? 1 - dmg.zones[0] / 512 : 1);
-    const dr = (this.steerUnits + toe) * lock * (dmg ? 1 - dmg.zones[2] / 512 : 1);
-    this.steerAngle = (this.steerAngle + this.steerUnits * lock) / 2;
+    const dl = (steerTotal - toe) * lock * (dmg ? 1 - dmg.zones[0] / 512 : 1);
+    const dr = (steerTotal + toe) * lock * (dmg ? 1 - dmg.zones[2] / 512 : 1);
+    this.steerAngle = (this.steerAngle + steerTotal * lock) / 2;
 
     // Двигун і опір повітря.
     const aEng = this.engine(vf, throttle);
