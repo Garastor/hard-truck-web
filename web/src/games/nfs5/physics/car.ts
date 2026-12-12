@@ -19,6 +19,13 @@ const G = 9.8;
 const AIR_G = 9.8 * 1.16;
 /** Пружність удару об землю за поверхнями (`0x5d0b98`, 16 чисел з Porsche.exe). */
 const BOUNCE = [0.5, 0.4, 0.7, 0.6, 0.5, 0.6, 0.5, 0.4, 0.7, 0.6, 0.5, 0.25, 0.5, 0.4, 0.4, 0.1];
+/**
+ * Перекинута машина: скільки чекати, поки гра поставить її на дорогу (`0x40f740`, лічильник `car+0x1100` = 192 виклики).
+ * ГІПОТЕЗА: частота виклику невідома; запис 202240 — від up_y < 0,1 (58,33 с) до скидання (60,81 с) ≈ 2,5 с.
+ */
+export const OVERTURN_WAIT = 2.5;
+/** Межа кутової швидкості кузова твердого тіла: ±0,75 об/с на вісь (`0x4964d0`, `0x5b260c`). */
+const OMEGA_MAX = 0.75 * 2 * Math.PI;
 /** 1/256 оберту в радіанах — одиниця кутів оригіналу. */
 const UNIT = (2 * Math.PI) / 256;
 /** Крок інтегрування рискання (1/48; в «аркадному» режимі 1/32) і перевід кутової швидкості гри в рад/с. */
@@ -106,6 +113,11 @@ function quatFromBasis(x: number[], y: number[], z: number[]): Quat {
 }
 
 const clamp = (x: number, m: number): number => Math.max(-m, Math.min(m, x));
+
+function normQuat(q: Quat): Quat {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
 
 /** y-складова вектора (x, y, z), поверненого кватерніоном q. */
 function rotY(q: Quat, x: number, y: number, z: number): number {
@@ -199,6 +211,20 @@ export class Car {
    */
   bodyMotion = true;
   /**
+   * Тверде тіло (`0x496610` → `0x495f30`): нахилена машина (up·n < 0,939) торкається землі кузовом чи перекидається в
+   * повітрі. Орієнтацію веде кватерніон і кутова швидкість `omega` (світ, рад/с), а не рискання/тангаж/крен.
+   */
+  free = false;
+  readonly omega = [0, 0, 0];
+  /** Двигун заглух: машина перевернулась (up·n < 0, `0x49bd40`); запускає його лише скидання на дорогу. */
+  stalled = false;
+  /** Лишилось до скидання перекинутої машини, с (0 — не перекинута). */
+  private overturnLeft = 0;
+  /** Перекинулась і сама не встала — час поставити на дорогу (`0x40f540`). */
+  needsReset = false;
+  /** Точки кузова для дотику з землею (локальні): низ 4 коліс і 4 кути даху. */
+  private readonly bodyPts: [number, number, number][];
+  /**
    * Вертикаль гравця (`0x49bd40` → `0x499a70` → `0x49a900`): висота дороги під машиною минулого тіку (`car+0x41c`),
    * множник гравітації `car+0x84`, просвіт `car+0x424` (м, + — над дорогою) і прапорці «колесо в повітрі» (`+0x83c`).
    */
@@ -235,6 +261,13 @@ export class Car {
     this.offs = w.map((x) => [x[0] - cx, x[2] - cz]);
     this.track = Math.abs(w[0][0] - w[1][0]) || 1.5;
     this.wheels = w.map(() => ({ compression: 0, contact: false, omega: 0, spin: 0, load: 0, fLat: 0, fLong: 0, slip: 0, slipAngle: 0, material: 0, surface: 1, locked: false }));
+    // Точки дотику кузова (`car+0x1dc`, кількість `0x32c` з моделі): низ коліс і кути даху. ГІПОТЕЗА: дах — висота
+    // моделі над землею мінус радіус колеса (pos — на висоті центрів коліс), кути — 0,85 колії й 0,75 бази.
+    const R = p.geo.wheelRadius, roof = Math.max(0.6, p.geo.size[1] - R);
+    this.bodyPts = [
+      ...this.offs.map(([ox, oz]) => [ox, -R, oz] as [number, number, number]),
+      ...this.offs.map(([ox, oz]) => [ox * 0.85, roof, oz * 0.75] as [number, number, number]),
+    ];
   }
 
   /** Центр коліс у системі моделі — сюди drive.ts зсуває модель. */
@@ -383,6 +416,11 @@ export class Car {
     this.steerUnits = 0;
     this.lastLat = this.lastLong = this.dc4 = this.dc8 = 0;
     this.pitch = this.roll = 0;
+    this.free = false;
+    this.omega.fill(0);
+    this.stalled = false;
+    this.overturnLeft = 0;
+    this.needsReset = false;
     for (const w of this.wheels) w.compression = 0;
     // Кузов уздовж площини дороги під колесами (раніше нулі після levelBody ставили машину горизонтально на схилі).
     this.levelBody();
@@ -514,8 +552,11 @@ export class Car {
     const up = [0, 1, 0];
     const road = n ? this.plane(up) : -Infinity;
     const target = road + R;
-    if (this.bodyMotion) this.vertical(n, road, up);
-    else if (n && this.pos[1] <= target + (this.onGround ? 0.25 : 0)) {
+    if (this.bodyMotion) {
+      if (this.free) this.rigid(n, road, up);
+      else this.vertical(n, road, up);
+      this.overturn();
+    } else if (n && this.pos[1] <= target + (this.onGround ? 0.25 : 0)) {
       if (!this.onGround) {
         // Приземлення: нормальну складову швидкості гасимо (ГІПОТЕЗА: відскок `0.4·surf·Δv` не відтворено).
         const vn = this.vel[0] * up[0] + this.vel[1] * up[1] + this.vel[2] * up[2];
@@ -579,16 +620,21 @@ export class Car {
     this.steerAngle = (this.steerAngle + steerTotal * lock) / 2;
 
     // Двигун і опір повітря.
-    const aEng = this.engine(vf, throttle);
+    // Перекинута (up·n < 0,5, `0x49fd30`): шин немає, оберти −500 за тік до нуля (запис 202240: 7200 → 0 за 0,5 с);
+    // заглухлий двигун не тягне, поки машину не поставлять на дорогу.
+    const flipped = this.free && this.bodyUpDot(u) < 0.5;
+    const aEng = this.stalled || flipped ? ((this.rpm = Math.max(0, this.rpm - 500)), 0) : this.engine(vf, throttle);
     const aDrag = p.dragS * vf * vf * vf;
 
-    if (!this.onGround) {
+    if (!this.onGround || flipped) {
       // Обидві осі в повітрі: сил шин немає, `0x4a1900` не викликається — множник гравітації лишається з землі.
-      this.airTime += dt;
+      // Кузов на землі (перекинута машина лежить) — не політ.
+      if (this.clearance > 0.05) this.airTime += dt;
+      else this.airTime = 0;
       if (!this.bodyMotion) this.vel[1] -= AIR_G * dt;
       this.vel[0] -= fx * aDrag * dt;
       this.vel[2] -= fz * aDrag * dt;
-      this.yawRate *= 0.99;
+      if (!this.free) this.yawRate *= 0.99;
       for (const w of this.wheels) {
         w.contact = false;
         w.spin += w.omega * dt;
@@ -753,11 +799,16 @@ export class Car {
       const fk = k === 0 ? fx : k === 1 ? fy : fz;
       this.vel[k] += (lk * aLat + fk * aLong) * dt;
     }
-    this.yawRate += YAW_RAD * M * YAW_DT;
+    const dYaw = YAW_RAD * M * YAW_DT;
+    if (this.free) {
+      // Тверде тіло: момент шин — навколо осі «вгору» кузова.
+      const bu = rotVec(this.q, 0, 1, 0);
+      for (let k = 0; k < 3; k++) this.omega[k] += bu[k] * dYaw;
+    } else this.yawRate += dYaw;
     // Нейтраль: повільне згасання (`·0,998`); ручник на місці — зупинка.
     if (this.gear === 0 && brake === 0) {
       for (let k = 0; k < 3; k++) this.vel[k] *= 0.998;
-      this.yawRate *= 0.99;
+      if (!this.free) this.yawRate *= 0.99;
     }
     if (c.handbrake && v < 1) for (let k = 0; k < 3; k++) this.vel[k] *= 0.5;
     // Суперники: на дорозі швидкість лишається в її площині (ГІПОТЕЗА: модуль зберігаємо). Гравцеві вертикальну
@@ -770,7 +821,7 @@ export class Car {
       if (sp1 > 1e-6) for (let k = 0; k < 3; k++) this.vel[k] *= sp0 / sp1;
     }
 
-    if (this.bodyMotion) this.body(n);
+    if (this.bodyMotion && !this.free) this.body(n);
     this.integrate(dt, walls);
   }
 
@@ -811,16 +862,199 @@ export class Car {
 
   private integrate(dt: number, walls: Walls | null): void {
     for (let k = 0; k < 3; k++) this.pos[k] += this.vel[k] * dt;
+    if (this.free) {
+      // Тверде тіло: поворот на ω·dt (`0x49b8e0`), рискання й кути — з кватерніона (для стін, камери, шин).
+      const w = this.omega, a = Math.hypot(w[0], w[1], w[2]) * dt;
+      if (a > 1e-9) {
+        const s = Math.sin(a / 2) / (a / dt);
+        this.q = normQuat(mulQuat([w[0] * s, w[1] * s, w[2] * s, Math.cos(a / 2)], this.q));
+      }
+      this.anglesFromQuat();
+      if (walls) {
+        // Стіни задають рискання (`0x493f10`) — у твердому тілі це складова ω навколо вертикалі.
+        const yr = (this.yawRate = w[1]);
+        this.collideWalls(walls);
+        if (this.yawRate !== yr) w[1] = this.yawRate;
+      }
+      return;
+    }
     this.yaw += this.yawRate * dt;
     if (walls) this.collideWalls(walls);
     if (this.bodyMotion) {
       // Кут — кутова швидкість в обертах за секунду на тік (`0x49b8e0`; ГІПОТЕЗА: два кроки по 1/64 на тік 1/32).
       // Кути — абсолютні (кузов не прив'язаний до площини дороги, як в оригіналі); межа ±1,2 рад — запобіжник порту.
       const a = 2 * Math.PI * dt;
-      this.pitch = Math.max(-1.2, Math.min(1.2, this.pitch + this.pitchRate * a));
-      this.roll = Math.max(-1.2, Math.min(1.2, this.roll - this.rollRate * a));
+      const pitch = this.pitch + this.pitchRate * a, roll = this.roll - this.rollRate * a;
+      // Кузов перевалюється далі за 1,1 рад (у повітрі після трампліна чи удару) — далі тверде тіло, без меж кутів.
+      if (Math.abs(pitch) > 1.1 || Math.abs(roll) > 1.1) {
+        this.enterFree();
+        this.integrate(0, null);
+        return;
+      }
+      this.pitch = pitch;
+      this.roll = roll;
     } else this.pitch = this.roll = 0;
     this.orient();
+  }
+
+  /**
+   * Стан твердого тіла ззовні (стенд запису): осі кузова «ліво», «вгору», «уперед» у світі й ω (рад/с, світ).
+   * Майже рівна машина (вгору·y > 0,7) лишається на кінематиці — тоді кути задає викликач.
+   */
+  setBody(left: number[], up: number[], fwd: number[], omega: number[]): void {
+    this.free = up[1] <= 0.7;
+    this.omega.fill(0);
+    if (!this.free) {
+      // Кінематика: тангаж і крен — складові ω у системі кузова (об/с), рискання — світова y.
+      const [x, y, z, w] = this.q;
+      const b = rotVec([-x, -y, -z, w], omega[0], omega[1], omega[2]);
+      this.pitchRate = clamp(b[0] / (2 * Math.PI), 0.75);
+      this.rollRate = clamp(-b[2] / (2 * Math.PI), 0.75);
+      return;
+    }
+    this.q = quatFromBasis(left, up, fwd);
+    for (let k = 0; k < 3; k++) this.omega[k] = omega[k];
+    this.anglesFromQuat();
+  }
+
+  /** Двигун знову живий, лічильник перекидання скинуто (машину поставили на колеса). */
+  revive(): void {
+    this.stalled = false;
+    this.overturnLeft = 0;
+    this.needsReset = false;
+  }
+
+  /** Перехід у тверде тіло: ω у світі з рискання й кутових швидкостей тангажу та крену. */
+  private enterFree(): void {
+    if (this.free) return;
+    const hy = this.yaw / 2, hp = this.pitch / 2;
+    const qy: Quat = [0, Math.sin(hy), 0, Math.cos(hy)];
+    const ax = rotVec(qy, 1, 0, 0);
+    const az = rotVec(mulQuat(qy, [Math.sin(hp), 0, 0, Math.cos(hp)]), 0, 0, 1);
+    const pr = this.pitchRate * 2 * Math.PI, rr = -this.rollRate * 2 * Math.PI;
+    for (let k = 0; k < 3; k++) this.omega[k] = (k === 1 ? this.yawRate : 0) + ax[k] * pr + az[k] * rr;
+    this.free = true;
+  }
+
+  /** Повернення до кінематики: кути з кватерніона, кутові швидкості — складові ω у системі кузова. */
+  private leaveFree(): void {
+    this.anglesFromQuat();
+    const [x, y, z, w] = this.q;
+    const b = rotVec([-x, -y, -z, w], this.omega[0], this.omega[1], this.omega[2]);
+    this.pitchRate = clamp(b[0] / (2 * Math.PI), 0.75);
+    this.rollRate = clamp(-b[2] / (2 * Math.PI), 0.75);
+    this.yawRate = this.omega[1];
+    this.omega.fill(0);
+    this.free = false;
+    this.orient();
+  }
+
+  /** Рискання, тангаж і крен з кватерніона (q = Ry(рискання)·Rx(тангаж)·Rz(крен)). */
+  private anglesFromQuat(): void {
+    const f = rotVec(this.q, 0, 0, 1), l = rotVec(this.q, 1, 0, 0);
+    this.yaw = Math.atan2(f[0], f[2]);
+    this.pitch = -Math.asin(Math.max(-1, Math.min(1, f[1])));
+    const cp = Math.cos(this.pitch);
+    this.roll = cp > 1e-6 ? Math.asin(Math.max(-1, Math.min(1, l[1] / cp))) : 0;
+    // На даху (вісь «вгору» донизу) крен — понад 90°.
+    if (rotY(this.q, 0, 1, 0) < 0) this.roll = (this.roll >= 0 ? Math.PI : -Math.PI) - this.roll;
+  }
+
+  /**
+   * Тверде тіло на землі (`0x49bd40` → `0x496610` → `0x495f30`): гравітація, поштовх у середній точці дотику кузова
+   * з площиною дороги, тертя, виштовхування. Маса — 1 (ділиться в формулах), момент інерції — 2 (ГІПОТЕЗА: поля
+   * `.sim` для інерції немає; I = 2m дає стрибок кутової швидкості при ударі дахом об укіс, як у записі 202240 на
+   * 58,63 с: 0,45 проти 0,41 об/с; I = 6m — 0,21).
+   */
+  private rigid(n: number, road: number, nrm: number[]): void {
+    if (!n) {
+      this.vel[1] -= 0.30625 * this.gravityK;
+      this.roadPrev = null;
+      this.clearance = 1;
+      this.onGround = false;
+      return;
+    }
+    this.roadPrev = road;
+    const q = this.q, pos = this.pos, v = this.vel, w = this.omega;
+    let minD = Infinity, pen = 0, cnt = 0, wheelTouch = 0;
+    const P = [0, 0, 0];
+    for (let i = 0; i < this.bodyPts.length; i++) {
+      const [bx, by, bz] = this.bodyPts[i];
+      const r = rotVec(q, bx, by, bz);
+      const d = r[0] * nrm[0] + (pos[1] + r[1] - road) * nrm[1] + r[2] * nrm[2];
+      minD = Math.min(minD, d);
+      if (i < 4 && d < 0.05) wheelTouch++;
+      if (d < 0.01) {
+        for (let k = 0; k < 3; k++) P[k] += r[k];
+        cnt++;
+        pen = Math.max(pen, -d);
+      }
+    }
+    this.clearance = minD;
+    // Гравітація — завжди (ГІПОТЕЗА: на рівній гілці `0x49bd40` лише при просвіті > 0,005, тут без неї машина висіла б
+    // на ребрі колеса): тягне центр, а поштовх у точці опори дає момент — машина сама перевалюється.
+    v[1] -= 0.30625 * this.gravityK;
+    this.up.splice(0, 3, ...nrm);
+    const upn = this.bodyUpDot(nrm);
+    this.onGround = wheelTouch >= 2 && upn >= 0.5;
+    this.wheelAir.fill(false);
+    if (cnt) {
+      const r = [P[0] / cnt, P[1] / cnt, P[2] / cnt];
+      const vp = [v[0] + w[1] * r[2] - w[2] * r[1], v[1] + w[2] * r[0] - w[0] * r[2], v[2] + w[0] * r[1] - w[1] * r[0]];
+      const vn = vp[0] * nrm[0] + vp[1] * nrm[1] + vp[2] * nrm[2];
+      const rn = [r[1] * nrm[2] - r[2] * nrm[1], r[2] * nrm[0] - r[0] * nrm[2], r[0] * nrm[1] - r[1] * nrm[0]];
+      const invI = 1 / 2, invM = 1;
+      const j = 0.3 * (-vn / (invI * (rn[0] ** 2 + rn[1] ** 2 + rn[2] ** 2) + invM / 4));
+      if (j >= 0.001) {
+        // Тертя: проти дотичної швидкості точки, μ·j, не більше, ніж її погасити. μ — `0x5d0b94[поверхня]` (на 4 байти
+        // раніше за таблицю відскоку `0x5d0b98`, тобто сусіднє число), при up·n > 0,707 — 0,1.
+        const sf = this.wheels[0].surface & 15;
+        const mu = upn > 0.707 ? 0.1 : sf > 0 ? BOUNCE[sf - 1] : 0.5;
+        const vt = [vp[0] - nrm[0] * vn, vp[1] - nrm[1] * vn, vp[2] - nrm[2] * vn];
+        const vtl = Math.hypot(vt[0], vt[1], vt[2]);
+        const jt = vtl > 1e-6 ? Math.min(mu * j, vtl / (invM / 2)) / vtl : 0;
+        const J = [nrm[0] * j - vt[0] * jt, nrm[1] * j - vt[1] * jt, nrm[2] * j - vt[2] * jt];
+        const tq = [r[1] * J[2] - r[2] * J[1], r[2] * J[0] - r[0] * J[2], r[0] * J[1] - r[1] * J[0]];
+        for (let k = 0; k < 3; k++) {
+          v[k] += (J[k] * invM) / 2;
+          w[k] += 2 * invI * tq[k];
+        }
+        // Спокій: лежить (up·n < 0,2), просвіт малий, поштовх слабкий, обертання повільне — гасне.
+        if (upn < 0.2 && minD < 0.005 && j < 10 && Math.max(...w.map(Math.abs)) < 2 * Math.PI) {
+          for (let k = 0; k < 3; k++) (w[k] *= 0.75), (v[k] *= 0.95);
+        }
+      } else for (let k = 0; k < 3; k++) (v[k] *= 0.9), (w[k] *= 0.9);
+      for (let k = 0; k < 3; k++) {
+        pos[k] += nrm[k] * pen;
+        w[k] = clamp(w[k], OMEGA_MAX);
+      }
+      // Удар кузовом об землю на нахилі: відскок за поверхнею, ковзання й обертання гаснуть (`0x49bd40`).
+      if (upn < 0.707 && v[1] < -2) {
+        v[1] -= BOUNCE[this.wheels[0].surface & 15] * v[1];
+        for (let k = 0; k < 3; k++) w[k] *= 0.95;
+        v[0] *= 0.95;
+        v[2] *= 0.95;
+      }
+    }
+    if (upn < 0) this.stalled = true;
+    // Знову на колесах (up·n ≥ 0,939) — назад до кінематики кузова.
+    if (upn >= 0.939 && wheelTouch >= 3) this.leaveFree();
+  }
+
+  /**
+   * Перекинута машина (`0x40f740`): лічильник стартує, коли вісь «вгору» кузова майже горизонтальна чи донизу
+   * (ГІПОТЕЗА: нормаль зрізу траси `car+0x3c4` — як світова вертикаль); встала сама з живим двигуном — скидається;
+   * дійшов до нуля — `needsReset` (drive ставить машину на дорогу).
+   */
+  private overturn(): void {
+    const upY = rotY(this.q, 0, 1, 0);
+    if (this.overturnLeft <= 0 && upY < 0.1) this.overturnLeft = OVERTURN_WAIT;
+    if (this.overturnLeft <= 0) return;
+    if (upY > 0.75 && !this.stalled) this.overturnLeft = 0;
+    else if ((this.overturnLeft -= STEP) <= 0) {
+      this.overturnLeft = 0;
+      this.needsReset = true;
+    }
   }
 
   /**
@@ -950,7 +1184,12 @@ export class Car {
         // Пружність — за поверхнею під найнижчою точкою (ГІПОТЕЗА: яке колесо бере оригінал, не з'ясовано).
         this.vel[1] = vg + 0.4 * BOUNCE[this.wheels[d.indexOf(min)].surface & 15] * rel;
       }
-    } else settle(); // ГІПОТЕЗА: відгук нахиленої машини `0x496610` (пружність 0,5) не відтворено — як на рівній
+    } else {
+      // Нахилена (up·n < 0,939) і торкається землі — тверде тіло (`0x496610`).
+      this.enterFree();
+      this.rigid(n, road, nrm);
+      return;
+    }
     this.clearance = c;
     this.up.splice(0, 3, ...nrm);
     const air = this.wheelAir;
