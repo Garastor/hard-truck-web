@@ -735,7 +735,10 @@ export class Car {
     // порту на схилі не котилася (нейтраль на 5,7° — ≈0), а гальмування двигуном на задній тягло вгору (запис 135033).
     const [qx, qy, qz, qw] = this.q;
     const bodyFy = 2 * (qy * qz - qw * qx), bodyUy = 1 - 2 * (qx * qx + qz * qz), bodyLy = 2 * (qx * qy + qw * qz);
-    const slopeLong = brake < 64 / 252 ? -4.9 * bodyFy : 0;
+    // Педаль — справжній байт гальма `d80` (клавіша «назад»), а не переставлена на задній: `0x49dd20` міняє місцями
+    // лише числа газу й гальма для двигуна й шин. Інакше на R «гальмом» ставав газ (0), схил тягнув машину вперед,
+    // і запит проти руху (обмежений на N/R) з'їдав тягу назад — машина не рушала назад уже на ухилі 1 %.
+    const slopeLong = c.brake < 64 / 252 ? -4.9 * bodyFy : 0;
     const slopeLat = Math.abs(vl) > 1 || bodyUy < 0.833 ? -19.6 * bodyLy : 0;
     const aLat = sumLat + slopeLat;
     const aLong = sumLong / mu - aDrag + slopeLong;
