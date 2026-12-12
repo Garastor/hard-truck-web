@@ -48,6 +48,7 @@ import { currentPlayerName, currentProfile } from './fe/profiles';
 import { opponentPaint, plateText, seededRandom } from './fe/paint';
 import { initMusic, pauseMusic, playMusic, resumeMusic, setMusicVolume, stopMusic, volumes } from './fe/music';
 import { mixLevels, raceBuses } from './audio/mixer';
+import { startDirection } from './race/startDir';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
@@ -576,10 +577,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const { slices, branches } = parseSlices(crp);
   const start = startText ? parseStart(startText) : { start: null, finish: null };
   // Маршрут заїзду: від старту до фінішу (у `_bstart` матриця та сама, що в прямому, — рух проти рядка 0), кола — від 0-го зрізу.
-  const rev = opts.reverse ? -1 : 1;
-  const startDir: Vec3 | null = start.start
-    ? { x: start.start.forward.x * rev, y: start.start.forward.y * rev, z: start.start.forward.z * rev }
-    : slices.length ? { x: slices[0].forward.x * rev, y: slices[0].forward.y * rev, z: slices[0].forward.z * rev } : null;
+  // Напрям старту — уздовж дороги, знак з тригера (race/startDir.ts).
+  const startDir: Vec3 | null = startDirection(start.start, slices, !!opts.reverse);
   const route = slices.length && startDir
     ? withRunUp(buildRoute(slices, branches, start.start?.pos ?? slices[0].pos, startDir, start.finish?.pos ?? null), slices, branches)
     : { slices: [], loop: false, finished: false, start: 0 };

@@ -134,6 +134,12 @@ export interface TrackStart {
   forward: Vec3;
   /** Кінці лінії старту (поперек дороги). */
   line: [Vec3, Vec3];
+  /**
+   * Напрям руху зі старту, якщо тригер його задає: рядок `0 0 0 0  N x y z` з N ≠ 0 (castle/coastal/autobahn).
+   * ГІПОТЕЗА за даними: вектор — уже напрям заїзду (у `_bstart` теж, без розвороту), і в `autobahn_fstart` він не
+   * збігається з рядком 0 матриці (той дивиться поперек дороги). Без нього — null.
+   */
+  heading: Vec3 | null;
 }
 
 /** Тригери `*_fstart.scn`/`*_bstart.scn`: старт (перший) і фініш (другий, якщо є). */
@@ -145,7 +151,8 @@ export function parseStart(text: string): { start: TrackStart | null; finish: Tr
     const line: [Vec3, Vec3] = ln
       ? [{ x: ln[0], y: ln[1], z: ln[2] }, { x: ln[3], y: ln[4], z: ln[5] }]
       : [e.pos, e.pos];
-    return { pos: e.pos, forward: e.rows[0], line };
+    const hd = e.lines.find((l) => l.length === 8 && l[4] !== 0 && Math.hypot(l[5], l[7]) > 0.5);
+    return { pos: e.pos, forward: e.rows[0], line, heading: hd ? { x: hd[5], y: hd[6], z: hd[7] } : null };
   };
   return { start: toStart(triggers[0]), finish: toStart(triggers[1]) };
 }
