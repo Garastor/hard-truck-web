@@ -1358,8 +1358,8 @@ export async function runFrontEnd(
   const needPlayer = (then: () => void) => {
     if (profile()) return then();
     afterPlayer = then;
-    say(OWN.playerNeed);
     void show('players');
+    say(OWN.playerNeed);
   };
   const openCareer = () => {
     if (!cs) {
@@ -1401,6 +1401,8 @@ export async function runFrontEnd(
   view.onBack = back;
 
   const press = (it: LayItem): void => {
+    navOffset = layNum(it, 'offset', 0);
+    queueMicrotask(() => (navOffset = 0));
     const chrRun = chrButtons.get(it);
     if (chrRun) return chrRun();
     const family = current === 'chronicle' ? CHRON_FAMILY[it.props.get('callback') ?? ''] : undefined;
@@ -1525,10 +1527,12 @@ export async function runFrontEnd(
           if (!cs.garage.some((o) => o.carId === c.id)) cs.garage.push({ carId: c.id, color: 0, paid: 0 });
           if (cs.current < 0) cs.current = 0;
           saveCareer(cs);
-          say(`${c.name}: ${OWN.factPrizeTaken}`);
         }
-        if (fs?.prizes.length) return void show('fprize', false);
-        return factoryHub();
+        // Повідомлення — після переходу (show прибирає повідомлення попереднього екрана).
+        if (fs?.prizes.length) void show('fprize', false);
+        else factoryHub();
+        if (fs && c) say(`${c.name}: ${OWN.factPrizeTaken}`);
+        return;
       }
       if (cb === 'FACTORYDRIVERDONECONFIRM') {
         stack.length = 0;
@@ -1756,7 +1760,28 @@ export async function runFrontEnd(
   };
 
   const liftedPanels = new WeakSet<Layout>();
+  /**
+   * Кімната за оригіналом (0x4d1bd0, 0x4d2100): її дає НИЖНІЙ екран стеку. Кнопка з `offset` > 0 кладе екран на
+   * стек — його `room=` не діє (одиночна гра `room=ID_NONE`, відкрита з GameSetup з `offset=1`, лишає гараж).
+   * У порту стек — історія «назад», тож нижній екран — найближчий зверху екран, відкритий не з `offset` > 0;
+   * порожній `room=` кімнати не змінює — шукаємо нижче.
+   */
+  const screenRoom = new Map<ScreenName, ReturnType<typeof roomOf>>();
+  const stackedScreen = new Map<ScreenName, boolean>();
+  /** `offset` кнопки, що зараз переходить (press → show у тому самому кроці). */
+  let navOffset = 0;
+  const baseRoom = () => {
+    for (const n of [current, ...stack.slice().reverse()]) {
+      const r = screenRoom.get(n);
+      if (!stackedScreen.get(n) && r) return r;
+    }
+    return null;
+  };
   async function show(name: ScreenName, push = true): Promise<void> {
+    // Повідомлення належить екрану, де з'явилось (результат завдання — екрану Factory Driver): з переходом зникає.
+    if (name !== current) toast = null;
+    if (push) stackedScreen.set(name, navOffset > 0);
+    navOffset = 0;
     if (push) playSfx(SFX.screen);
     if (push && name !== current) stack.push(current);
     if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
@@ -1765,7 +1790,8 @@ export async function runFrontEnd(
     const base = await assets.layout(LAYOUT[name]);
     const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : name === 'showcase' ? await showcaseLayout(base) : base;
     if (current !== name) return;
-    menuRoom.setScreen(roomOf(base.screen.props.get('room')));
+    screenRoom.set(name, roomOf(base.screen.props.get('room')));
+    menuRoom.setScreen(baseRoom());
     const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
     const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
     const prep = await prepare(assets, layout, ['bottombar']);

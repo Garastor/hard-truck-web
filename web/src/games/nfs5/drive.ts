@@ -499,6 +499,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Фарба: секція `.clr` з 0; файла немає — без фарби.
   const colors = clrRaw ? parseClr(clrRaw) : [];
   const paint = colors.length ? colors[Math.max(0, Math.min(colors.length - 1, opts.color))] : null;
+  /** CSS-колір кузова секції `.clr` (значки мінікарти). */
+  const clrCss = (c: ClrSection | null) => (c?.colors[0] ? `rgb(${c.colors[0].r},${c.colors[0].g},${c.colors[0].b})` : '#fff');
   const carCrp = parseCrp(carRaw);
   // Пошкодження (physics/damage.ts): доставка Factory Driver, `damage` > 0 (меню) чи `&damage=1`.
   const delivery = !!mission && isDelivery(mission);
@@ -668,6 +670,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   );
   const oppAi: (typeof playerAi)[] = [];
   const oppColorIds = opts.opponentColors ?? parseIdList(params.get('opponentColors'));
+  /** Колір кузова суперників — для значків мінікарти (ui/hud.ts). */
+  const oppHudColors: string[] = [];
   if (race) {
     for (let i = 0; i < oppCount; i++) {
       const opp = oppModels[i];
@@ -676,6 +680,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const color = !opp.colors.length ? null
         : want !== undefined && Number.isFinite(want) ? opp.colors[Math.max(0, Math.min(opp.colors.length - 1, want))]
         : opp.colors[(opp.firstColor + opp.used++) % opp.colors.length];
+      oppHudColors.push(clrCss(color));
       const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, {
         paint: color ? { section: color, raceNumber: i + 2 } : null,
         race: true,
@@ -1443,6 +1448,32 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camera.updateProjectionMatrix();
   };
 
+  // Дзеркало заднього виду (HRearview, ui/hud.ts `mirrorRect`): другий прохід у прямокутник табло, камера над
+  // машиною дивиться назад; власна машина на цей прохід схована.
+  const mirrorCam = new THREE.PerspectiveCamera(40, 240 / 84, 1, camera.far);
+  const drawMirror = () => {
+    const mr = lookHud?.mirrorRect();
+    if (!mr || replay) return;
+    const H = renderer.domElement.clientHeight;
+    const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+    mirrorCam.aspect = mr.w / mr.h;
+    mirrorCam.far = camera.far;
+    mirrorCam.updateProjectionMatrix();
+    mirrorCam.position.set(car.pos[0] - fx * 0.3, car.pos[1] + 1.2, car.pos[2] - fz * 0.3);
+    mirrorCam.lookAt(car.pos[0] - fx * 30, car.pos[1] + 0.4, car.pos[2] - fz * 30);
+    const shown = carRoot.visible;
+    carRoot.visible = false;
+    renderer.setScissorTest(true);
+    renderer.setScissor(mr.x, H - mr.y - mr.h, mr.w, mr.h);
+    renderer.setViewport(mr.x, H - mr.y - mr.h, mr.w, mr.h);
+    if (atmosphere) atmosphere.render(renderer, scene, mirrorCam);
+    else renderer.render(scene, mirrorCam);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, renderer.domElement.clientWidth, H);
+    carRoot.visible = shown;
+  };
+
+  const NO_DAMAGE = new Array<number>(10).fill(0);
   const updateHud = () => {
     if (lookHud) {
       const me = race?.racers.find((x) => x.player);
@@ -1456,13 +1487,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         lap: race && me && race.path.loop ? race.lapOf(me) : undefined,
         laps: race && race.path.loop ? race.laps : undefined,
         time: missionRun ? missionRun.total : race && me ? me.finish ?? race.raceTime : simTime,
-        player: { x: car.pos[0], z: car.pos[2], heading: car.yaw },
-        others: opponents.map((o) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw })),
+        // Мінікарта (ui/hud.ts): значки кольору кузова розміром машини; міліція — блимає, трафіку немає.
+        player: { x: car.pos[0], z: car.pos[2], heading: car.yaw, color: clrCss(paint), length: car.p.geo.size[2], width: car.p.geo.size[0] },
+        others: [
+          ...opponents.map((o, i) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw, color: oppHudColors[i], length: o.car.p.geo.size[2], width: o.car.p.geo.size[0] })),
+          ...(traffic?.cars ?? []).filter((c) => !c.hidden && traffic!.cops.has(c.model))
+            .map((c) => ({ x: c.x, z: c.z, heading: c.yaw, cop: true, length: 2 * c.halfLen, width: 2 * c.halfWid })),
+        ],
         // Наступні ворота випробування — ціль на мінікарті (ромб, поза картою — стрілка).
         target: missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
           ? ((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2 }))(missionRun.course.gates[missionRun.next])
           : undefined,
-        damage: hudDamage ? car.damage?.zones : undefined,
+        // Схема пошкоджень є завжди (в оригіналі — і без пошкоджень, зеленою).
+        damage: hudDamage ? car.damage?.zones ?? NO_DAMAGE : undefined,
       });
     }
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
@@ -1788,6 +1825,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       atmosphere.update(camera, dt);
       atmosphere.render(renderer, scene, camera);
     } else renderer.render(scene, camera);
+    drawMirror();
   };
   let acc = 0;
   let last = performance.now();

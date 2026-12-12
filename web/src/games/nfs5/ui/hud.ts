@@ -5,30 +5,36 @@ import { FeFont } from '../fe/font';
 import type { CarGauges, DialSpec } from '../formats/carGauges';
 
 /**
- * Табло заїзду з `GameData/DashHud` (re/notes/nfs5/look.md §6ж, реверс 0x41e170, 0x4212a0, 0x421650, 0x42e710,
- * 0x42f3a0, 0x431ef0). Віджети й розміри — `Config 1` шаблону `FEData/Data/nfs5-1.hud` (екран 640×480):
- * тахометр 128×128, спідометр 128×128, передача 85×35, швидкість цифрами, час 73×35, місце 138×15, мінікарта 120×120.
- * Шкали — `tach.fsh`/`speedK.fsh`/`speedM.fsh` (нічні `*N` — у PU ночі немає) за стилем машини (`nfs5.car`, див.
- * formats/carGauges.ts), підкладка `circletach`, стрілки `needle`/`needle2` за стилем, ковпачок — кадр 5.
- * Кут стрілки для значення i (поділка): θ = start + (N − 1 − i)·крок (°, y угору) — нуль ліворуч, хід за годинниковою.
- * Цифри — колір DISPLAYCOLORS 0 (бурштиновий 0xCCFAB400), панелі — 0x80000080.
+ * Табло заїзду з `GameData/DashHud` за оригіналом (re/notes/nfs5/look.md §6ж, §6и, §6х; реверс 0x41e170, 0x41c740,
+ * 0x4212a0, 0x421650, 0x421e00, 0x42e710, 0x42f3a0, 0x431ef0, 0x434110). Розкладка — `Config 1` шаблону
+ * `FEData/Data/nfs5-1.hud` на віртуальному полотні 640×480: тахометр 128² (512,307), спідометр 128² (392,352),
+ * передача 85×35 (555,444), час 73×35 (427,33) і рекорд над ним, місце 138×15 (502,1), мінікарта 120² (0,358),
+ * дзеркало 240×84 (185,0), схема пошкоджень 127×105 (0,0). Оригінал малює кадр 640×480 і розтягує — тут полотно
+ * масштабується рівномірно (s = min(W/640, H/480)), а на ширшому екрані елементи переносяться за правилом 0x41e480:
+ * ті, що перетинають x = 320, — по центру, праві — до правого краю, нижні — до нижнього.
  *
- * Відступи від оригіналу: підписи українською (`hud.loc` у цій копії — російською); на телефоні (вузький екран чи
- * сенсорний ввід) шкали внизу по центру, щоб не закривати кнопок у кутах (в оригіналі — праворуч унизу);
- * мінікарта — ламана зі слайсів траси (оригінал — вузли й гілки, 0x432230), масштаб — ГІПОТЕЗА.
+ * Плашки віджетів (0x434110): чорний вертикальний градієнт; значення — UniversC12b бурштиновим праворуч угорі,
+ * риска посередині, підпис — сірим ліворуч унизу (0x41c740). Мінікарта: нерухома сітка (крок 20, біла α 0x4C),
+ * траса — біла лінія 1 пікс, курс угору, машини — спрайт `radar.fsh` 0 кольору кузова, квадрат габаритів ×20
+ * (міліція блимає червоним/синім, трафіку немає).
+ *
+ * Телефон (основна платформа): ті самі елементи й вигляд, але розкладка обходить сенсорні кнопки (кнопки — у тому
+ * самому шарі, `button` батьківського елемента): мінікарта — над кермом ліворуч, шкали з передачею — ліворуч від
+ * педалей, час — ліворуч від верхніх кнопок; дзеркало — лише з опцією (зайвий прохід рендера).
+ * Відступи від оригіналу: підписи українською; HPosition (місце) і HLeader не розібрано — місце однорядковим
+ * віджетом; масштаб мінікарти — рівень 0 (185 м до краю).
  */
 export interface HudOptions {
   gauges: CarGauges;
   units?: 'kmh' | 'mph';
   /** Центри слайсів траси (formats/slices.ts) — для мінікарти; без них — без карти. */
   slices?: Float32Array | null;
-  /** Макет: 'phone' — шкали внизу по центру; 'original' — як `Config 1`; без значення — за екраном. */
+  /** Макет: 'phone' — в обхід сенсорних кнопок; 'original' — як `Config 1`; без значення — є кнопки → телефон. */
   layout?: 'phone' | 'original';
-  /**
-   * Оберти відсічки машини (`.sim` f21, carSpecs+0x94): тахометр показує 0…R як 750…R (k = (R − 750)/R, 0x42f3a0).
-   * Без них — поділка = оберти / 10.
-   */
+  /** Оберти відсічки машини (`.sim` f21): тахометр показує 0…R як 750…R (k = (R − 750)/R, 0x42f3a0). */
   redline?: number;
+  /** Дзеркало заднього виду (рамка й `mirrorRect`; картинку малює їзда). Без значення — так, крім телефона. */
+  mirror?: boolean;
 }
 
 export interface HudCar {
@@ -36,8 +42,13 @@ export interface HudCar {
   z: number;
   /** Курс, рад (кут повороту машини навколо Y у порту). */
   heading: number;
-  /** CSS-колір. */
+  /** CSS-колір кузова. */
   color?: string;
+  /** Довжина й ширина машини, м (для значка на мінікарті; без них — 4,4 × 1,8). */
+  length?: number;
+  width?: number;
+  /** Міліція — блимає червоним/синім. */
+  cop?: boolean;
 }
 
 export interface HudInput {
@@ -52,10 +63,12 @@ export interface HudInput {
   laps?: number;
   /** Час заїзду (кола), с. */
   time?: number;
+  /** Рекорд траси, с (HMultiTime «рекорд»); немає — блок не показується. */
+  best?: number;
   /** Машина гравця й суперники — для мінікарти (світові координати порту). */
   player?: HudCar;
   others?: HudCar[];
-  /** Ціль на мінікарті (наступні ворота випробування тощо), світові координати порту: ромб, поза картою — стрілка до неї біля краю. */
+  /** Ціль на мінікарті (наступні ворота випробування тощо): ромб, поза картою — стрілка до неї біля краю. */
   target?: { x: number; z: number; color?: string };
   /** 10 зон пошкоджень 0…100 (`Damage.zones`) — схема машини (HGraphicDamage); без них схеми немає. */
   damage?: ArrayLike<number>;
@@ -64,12 +77,22 @@ export interface HudInput {
 export interface Hud {
   element: HTMLCanvasElement;
   update(s: HudInput): void;
+  /** Де малювати дзеркало (CSS-пікселі вікна); null — дзеркала немає. */
+  mirrorRect(): { x: number; y: number; w: number; h: number } | null;
   dispose(): void;
 }
 
+/** DISPLAYCOLORS 0 (0xCCFAB400) і підпис 0xFFB4B4B4 (0x41c740). */
 const AMBER = 'rgba(250,180,0,0.8)';
-const PANEL = 'rgba(0,0,128,0.5)';
+const AMBER_LINE = 'rgba(250,180,0,0.25)';
 const LABEL = 'rgb(180,180,180)';
+/** Сітка мінікарти 0x4CFFFFFF, крок 20 (запис +0x10C). */
+const GRID = 'rgba(255,255,255,0.3)';
+const GRID_STEP = 20;
+/** Мінікарта: половина видимої сторони на рівні 0, м (масштаб 1/(z·4,15 + 185), 0x433440). */
+const MAP_HALF = 185;
+/** Значок машини — квадрат габаритів × 20 (0x431ef0). */
+const ICON_SCALE = 20;
 
 /** Колір шматка схеми за рівнем floor(зона/10) 0…10 (0x422470): зелений → жовтий → червоний, ARGB. */
 const DAMAGE_COLORS = [
@@ -79,7 +102,7 @@ const DAMAGE_COLORS = [
 const argb = (c: number) => `rgba(${(c >>> 16) & 255},${(c >>> 8) & 255},${c & 255},${((c >>> 24) / 255).toFixed(3)})`;
 
 /**
- * Шматки схеми (`car.fsh`, позиції зашиті в коді 0x420940…0x420b40): номер зображення, x, y, зона верхнього
+ * Шматки схеми (`car.fsh`, позиції зашиті в коді 0x420a90…0x420b40): номер зображення, x, y, зона верхнього
  * примірника, зона нижнього (дзеркального відносно середини силуету 120×54) чи −1.
  */
 const DAMAGE_PIECES: [number, number, number, number, number][] = [
@@ -90,6 +113,21 @@ const DAMAGE_PIECES: [number, number, number, number, number][] = [
   [2, 110, 17, 5, -1],
   [1, 64, 9, 8, -1],
 ];
+
+/** Віджети Config 1 (x, y, w, h на 640×480). */
+const BOX = {
+  damage: [0, 0, 127, 105],
+  mirror: [185, 0, 240, 84],
+  record: [427, 0, 73, 33],
+  time: [427, 33, 73, 35],
+  place: [502, 1, 138, 15],
+  tach: [512, 307, 128, 128],
+  speed: [392, 352, 128, 128],
+  gear: [555, 444, 85, 35],
+  map: [0, 358, 120, 120],
+} as const;
+type BoxName = keyof typeof BOX;
+type Rect = { x: number; y: number; w: number; h: number };
 
 function imageCanvas(im: FshImage): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -110,40 +148,51 @@ interface Dial {
   spec: DialSpec;
 }
 
-/** Табло; додати `element` у документ (поверх полотна гри), щокадру — `update`. */
+/** Біле зображення з альфою, пофарбоване кольором (кешується за ключем). */
+function tinter() {
+  const cache = new Map<string, HTMLCanvasElement>();
+  return (src: HTMLCanvasElement, key: string, color: string) => {
+    const k = `${key} ${color}`;
+    let c = cache.get(k);
+    if (!c) {
+      c = document.createElement('canvas');
+      c.width = src.width;
+      c.height = src.height;
+      const g = c.getContext('2d')!;
+      // Відтінки зображення множаться на непрозорий колір; прозорість кольору — множником альфи зображення.
+      const m = /rgba\((\d+),(\d+),(\d+),([\d.]+)\)/.exec(color);
+      g.drawImage(src, 0, 0);
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = m ? `rgb(${m[1]},${m[2]},${m[3]})` : color;
+      g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = 'destination-in';
+      g.globalAlpha = m ? Number(m[4]) : 1;
+      g.drawImage(src, 0, 0);
+      cache.set(k, c);
+    }
+    return c;
+  };
+}
+
+/** Табло; додати `element` у документ (поверх полотна гри, у шар сенсорних кнопок), щокадру — `update`. */
 export async function createHud(source: FileSource, opts: HudOptions): Promise<Hud> {
   const read = async (f: string) => parseFsh(await source.read(`DashHud/${f}`));
+  const font = (f: string) => source.read(`DashHud/${f}`).then((d) => new FeFont(parseFfn(d)));
   const units = opts.units ?? 'kmh';
-  const [tach, speed, needleT, needleS, circle, big, small, carFsh] = await Promise.all([
+  const [tach, speed, needleT, needleS, circle, big, italic, carFsh, radar] = await Promise.all([
     read('tach.fsh'),
     read(units === 'kmh' ? 'speedK.fsh' : 'speedM.fsh'),
     read('needle.fsh'),
     read('needle2.fsh'),
     read('circletach.fsh'),
-    source.read('DashHud/UniversC12b.ffn').then((d) => new FeFont(parseFfn(d))),
-    source.read('DashHud/unviers9b.ffn').then((d) => new FeFont(parseFfn(d))),
+    font('UniversC12b.ffn'),
+    font('unviers9bi.ffn').catch(() => null),
     read('car.fsh').catch(() => null),
+    read('radar.fsh').catch(() => null),
   ]);
   const carParts = carFsh ? carFsh.images.map(imageCanvas) : [];
-  const tinted = new Map<string, HTMLCanvasElement>();
-  /** Біле зображення з альфою, пофарбоване кольором (кешується). */
-  const tint = (i: number, color: string) => {
-    const key = `${i} ${color}`;
-    let c = tinted.get(key);
-    if (!c) {
-      const src = carParts[i];
-      c = document.createElement('canvas');
-      c.width = src.width;
-      c.height = src.height;
-      const g = c.getContext('2d')!;
-      g.drawImage(src, 0, 0);
-      g.globalCompositeOperation = 'source-in';
-      g.fillStyle = color;
-      g.fillRect(0, 0, c.width, c.height);
-      tinted.set(key, c);
-    }
-    return c;
-  };
+  const carIcon = radar ? pick(radar, 0) : null;
+  const tint = tinter();
   const rpmK = opts.redline && opts.redline > 750 ? (opts.redline - 750) / opts.redline : 0;
   const under = pick(circle, 0);
   const sSpec = units === 'kmh' ? opts.gauges.kmh : opts.gauges.mph;
@@ -158,14 +207,42 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   Object.assign(canvas.style, { position: 'fixed', left: '0', top: '0', width: '100vw', height: '100vh', pointerEvents: 'none', zIndex: '14' });
   const ctx = canvas.getContext('2d')!;
 
-  const drawDial = (d: Dial, x: number, y: number, value: number) => {
-    if (d.under) ctx.drawImage(d.under, x, y, 128, 128);
-    if (d.face) ctx.drawImage(d.face, x, y, 128, 128);
+  /** Плашка віджета (0x434110): чорний градієнт згори вниз. */
+  const panel = (r: Rect) => {
+    const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
+    g.addColorStop(0, 'rgba(0,0,0,0.25)');
+    g.addColorStop(1, 'rgba(0,0,0,0.8)');
+    ctx.fillStyle = g;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+  };
+  const hline = (x0: number, x1: number, y: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x0, y, x1 - x0, 1);
+  };
+
+  /** Текстовий віджет (0x41c740): значення праворуч угорі, риска посередині, підпис ліворуч унизу. */
+  const box = (r: Rect, label: string, value: string) => {
+    panel(r);
+    big.draw(ctx, value, r.x + r.w - 5 - big.measure(value), r.y + 2, AMBER);
+    hline(r.x, r.x + r.w, Math.round(r.y + r.h / 2), AMBER_LINE);
+    big.draw(ctx, label, r.x + 5, r.y + r.h - 2 - big.height, LABEL);
+  };
+  /** Однорядковий віджет (місце): підпис ліворуч, значення праворуч. */
+  const row = (r: Rect, label: string, value: string) => {
+    panel(r);
+    const y = r.y + (r.h - big.height) / 2;
+    big.draw(ctx, label, r.x + 5, y, LABEL);
+    big.draw(ctx, value, r.x + r.w - 5 - big.measure(value), y, AMBER);
+  };
+
+  const drawDial = (d: Dial, r: Rect, value: number) => {
+    if (d.under) ctx.drawImage(d.under, r.x, r.y, 128, 128);
+    if (d.face) ctx.drawImage(d.face, r.x, r.y, 128, 128);
     const n = d.spec.units;
     const i = Math.max(0, Math.min(n - 1, Math.floor(value)));
     const theta = ((d.spec.startAngle + (n - 1 - i) * d.spec.degreesPerUnit) * Math.PI) / 180;
-    const cx = x + 64;
-    const cy = y + 64;
+    const cx = r.x + 64;
+    const cy = r.y + 64;
     if (d.needle) {
       const w = d.needle.width;
       const h = d.needle.height;
@@ -178,84 +255,91 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     if (d.cap) ctx.drawImage(d.cap, cx - d.cap.width / 2, cy - d.cap.height / 2);
   };
 
-  /** Текстовий віджет: панель, підпис зверху, значення знизу (0x41c740). */
-  const box = (x: number, y: number, w: number, h: number, label: string, value: string) => {
-    ctx.fillStyle = PANEL;
-    ctx.fillRect(x, y, w, h);
-    small.draw(ctx, label, x + 4, y + 1, LABEL);
-    big.draw(ctx, value, x + w - 4 - big.measure(value), y + h / 2 - 1, AMBER);
-  };
-
-  const drawMap = (x: number, y: number, size: number, s: HudInput) => {
+  /** Мінікарта (0x431ef0): підкладка, нерухома сітка, траса курсом угору, значки машин. */
+  const drawMap = (r: Rect, s: HudInput, t: number) => {
     if (!map || !s.player) return;
-    ctx.fillStyle = PANEL;
-    ctx.fillRect(x, y, size, size);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.fillStyle = GRID;
+    for (let k = GRID_STEP; k < r.w; k += GRID_STEP) ctx.fillRect(r.x + k, r.y, 1, r.h);
+    for (let k = GRID_STEP; k < r.h; k += GRID_STEP) ctx.fillRect(r.x, r.y + k, r.w, 1);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(x, y, size, size);
+    ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
-    // Масштаб: ширина карти ≈ 2·185 м на рівні 0 (0x433440; ГІПОТЕЗА щодо одиниць).
-    const k = size / 370;
+    const k = r.w / (2 * MAP_HALF);
     const p = s.player;
-    ctx.translate(x + size / 2, y + size / 2);
+    ctx.translate(r.x + r.w / 2, r.y + r.h / 2);
     ctx.scale(k, k);
     ctx.rotate(p.heading + Math.PI);
     ctx.translate(-p.x, -p.z);
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = 3 / k;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1 / k;
     ctx.beginPath();
     for (let i = 0; i < map.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, map[i], map[i + 1]);
-    ctx.closePath();
     ctx.stroke();
-    const car = (c: HudCar, color: string) => {
+    const icon = (c: HudCar) => {
+      const len = (c.length ?? 4.4) * ICON_SCALE * 0.5;
+      const wid = (c.width ?? 1.8) * ICON_SCALE * 0.5;
       ctx.save();
       ctx.translate(c.x, c.z);
-      ctx.rotate(-c.heading);
-      ctx.fillStyle = color;
-      ctx.fillRect(-4 / k, -8 / k, 8 / k, 16 / k);
+      ctx.rotate(-c.heading + Math.PI);
+      const color = c.cop ? (Math.floor(t * 2) % 2 ? 'rgb(255,0,0)' : 'rgb(0,0,255)') : c.color ?? '#fff';
+      if (carIcon) ctx.drawImage(tint(carIcon, 'icon', color), -wid / 2, -len / 2, wid, len);
+      else {
+        ctx.fillStyle = color;
+        ctx.fillRect(-wid / 2, -len / 2, wid, len);
+      }
       ctx.restore();
     };
-    for (const o of s.others ?? []) car(o, o.color ?? '#c00');
+    for (const o of s.others ?? []) icon(o);
     if (s.target) {
-      const t = s.target;
-      const dx = t.x - p.x, dz = t.z - p.z;
+      const tg = s.target;
+      const dx = tg.x - p.x, dz = tg.z - p.z;
       const d = Math.hypot(dx, dz) || 1;
-      // Межа видимого кола карти (половина сторони 185 м мінус поле під значок).
-      const edge = 185 - 20 / k;
-      ctx.fillStyle = t.color ?? '#3f3';
+      const edge = MAP_HALF - 20 / k;
+      ctx.fillStyle = tg.color ?? '#3f3';
       ctx.strokeStyle = '#000';
       ctx.lineWidth = 1.5 / k;
       ctx.save();
       if (d <= edge) {
-        ctx.translate(t.x, t.z);
+        ctx.translate(tg.x, tg.z);
         ctx.rotate(-(p.heading + Math.PI));
-        const r = 7 / k;
+        const rr = 7 / k;
         ctx.beginPath();
-        ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0);
+        ctx.moveTo(0, -rr); ctx.lineTo(rr, 0); ctx.lineTo(0, rr); ctx.lineTo(-rr, 0);
       } else {
         ctx.translate(p.x + (dx / d) * edge, p.z + (dz / d) * edge);
         ctx.rotate(Math.atan2(dz, dx));
-        const r = 10 / k;
+        const rr = 10 / k;
         ctx.beginPath();
-        ctx.moveTo(r, 0); ctx.lineTo(-r * 0.7, r * 0.7); ctx.lineTo(-r * 0.3, 0); ctx.lineTo(-r * 0.7, -r * 0.7);
+        ctx.moveTo(rr, 0); ctx.lineTo(-rr * 0.7, rr * 0.7); ctx.lineTo(-rr * 0.3, 0); ctx.lineTo(-rr * 0.7, -rr * 0.7);
       }
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     }
-    car(p, p.color ?? '#ff0');
+    icon(p);
     ctx.restore();
+    // «Коло N/M» малює мінікарта (рядок 0x13): підпис сірим, номер — бурштиновим.
+    if (s.lap !== undefined) {
+      const lbl = 'коло ';
+      big.draw(ctx, lbl, r.x + 4, r.y + 3, LABEL);
+      big.draw(ctx, `${s.lap}/${s.laps ?? '?'}`, r.x + 4 + big.measure(lbl), r.y + 3, AMBER);
+    }
   };
 
-  // Розмір полотна звіряється щокадру (подія resize в емуляції вʼюпорта й при повороті телефона буває запізнілою).
   /**
-   * Схема пошкоджень 120×54 (HGraphicDamage): силует CarN двічі (низ — дзеркально, ГІПОТЕЗА), шматки кольору рівня
-   * зони. Підпис «100%/0%» оригіналу не відтворено.
+   * Схема пошкоджень 127×105 (HGraphicDamage 0x421e00): силует CarN двічі (низ — дзеркально) у (5, 4), шматки
+   * кольору рівня зони; легенда «0%»/«100%» курсивом `unviers9bi` на y = 60, смуга з 6 ліній через піксель
+   * (зелений → жовтий → червоний, α 0xB2), підпис «пошкодження» з рискою.
    */
-  const drawDamage = (x: number, y: number, zones: ArrayLike<number>) => {
+  const drawDamage = (r: Rect, zones: ArrayLike<number>) => {
     if (carParts.length < 7) return;
-    const body = tint(6, 'rgba(0,0,0,0.8)');
+    panel(r);
+    const x = r.x + 5, y = r.y + 4;
+    const body = tint(carParts[6], 'body', 'rgba(0,0,0,0.8)');
     ctx.drawImage(body, x, y);
     ctx.save();
     ctx.translate(x, y + 54);
@@ -265,14 +349,39 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     const color = (z: number) => argb(DAMAGE_COLORS[Math.max(0, Math.min(10, Math.trunc((zones[z] ?? 0) * 0.1)))]);
     for (const [i, px, py, top, bottom] of DAMAGE_PIECES) {
       const im = carParts[i];
-      ctx.drawImage(tint(i, color(top)), x + px, y + py);
+      ctx.drawImage(tint(im, `p${i}`, color(top)), x + px, y + py);
       if (bottom < 0) continue;
       ctx.save();
       ctx.translate(x + px, y + 54 - py);
       ctx.scale(1, -1);
-      ctx.drawImage(tint(i, color(bottom)), 0, 0, im.width, im.height);
+      ctx.drawImage(tint(im, `p${i}`, color(bottom)), 0, 0, im.width, im.height);
       ctx.restore();
     }
+    const f = italic ?? big;
+    f.draw(ctx, '0%', r.x + 5, r.y + 60, AMBER);
+    f.draw(ctx, '100%', r.x + r.w - 6 - f.measure('100%'), r.y + 60, AMBER);
+    const by = r.y + 64 + f.height;
+    const g = ctx.createLinearGradient(r.x + 5, 0, r.x + r.w - 5, 0);
+    g.addColorStop(0, 'rgba(5,130,40,0.7)');
+    g.addColorStop(0.5, 'rgba(255,255,0,0.7)');
+    g.addColorStop(1, 'rgba(220,25,5,0.7)');
+    ctx.fillStyle = g;
+    for (let k = 0; k < 6; k++) ctx.fillRect(r.x + 5, by + 2 * k, r.w - 10, 1);
+    const ly = r.y + r.h - 2 - big.height;
+    hline(r.x, r.x + r.w, ly - 2, AMBER_LINE);
+    big.draw(ctx, 'пошкодження', r.x + 5, ly, LABEL);
+  };
+
+  /**
+   * Рамка дзеркала (0x434110): 4 пікселі назовні; стиль не знайдено — як на знімках оригіналу: світла сіра
+   * з темнішим зовнішнім краєм.
+   */
+  const drawMirrorFrame = (r: Rect) => {
+    ctx.fillStyle = 'rgba(70,70,80,0.9)';
+    ctx.fillRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8);
+    ctx.fillStyle = 'rgba(200,205,215,0.95)';
+    ctx.fillRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
+    ctx.clearRect(r.x, r.y, r.w, r.h);
   };
 
   const resize = () => {
@@ -283,61 +392,114 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     if (canvas.height !== h) canvas.height = h;
   };
 
+  /**
+   * Сенсорні кнопки (input/controls.ts, той самий шар): зони, які табло на телефоні обходить (CSS-пікселі), — за
+   * класами кнопок, не за боком: педалі бувають і ліворуч (налаштування «педалі», `pedalsRight`). `left`/`right` —
+   * нижні групи (кермо й педалі) за тим, з якого боку вони стоять; `top` — верхні кнопки.
+   */
+  let avoidAt = -1;
+  let zones: { left: DOMRect | null; right: DOMRect | null; top: DOMRect | null } = { left: null, right: null, top: null };
+  const readZones = (W: number) => {
+    const union = (a: DOMRect | null, b: DOMRect) =>
+      a ? new DOMRect(Math.min(a.left, b.left), Math.min(a.top, b.top), Math.max(a.right, b.right) - Math.min(a.left, b.left), Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top)) : b;
+    let steer: DOMRect | null = null, pedals: DOMRect | null = null, top: DOMRect | null = null;
+    for (const b of canvas.parentElement?.querySelectorAll('button') ?? []) {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (b.classList.contains('top')) top = union(top, r);
+      else if (b.classList.contains('steer')) steer = union(steer, r);
+      else if (b.classList.contains('gas') || b.classList.contains('brake') || b.classList.contains('hand')) pedals = union(pedals, r);
+    }
+    const isLeft = (r: DOMRect) => r.left + r.right < W;
+    const groups = [steer, pedals].filter((r): r is DOMRect => !!r);
+    zones = { left: groups.find(isLeft) ?? null, right: groups.find((r) => !isLeft(r)) ?? null, top };
+  };
+
+  /** Розкладка: прямокутники елементів у віртуальних одиницях (1 = піксель 640×480 · s). */
+  let layout: { s: number; phone: boolean; at: Record<BoxName, Rect> } | null = null;
+  let layoutKey = '';
+  const place = (W: number, H: number, frame: number) => {
+    if (frame - avoidAt > 30 || avoidAt < 0) {
+      avoidAt = frame;
+      readZones(W);
+    }
+    const touch = !!(zones.left || zones.right);
+    const phone = opts.layout ? opts.layout === 'phone' : touch;
+    const key = `${W}x${H} ${phone} ${[zones.left, zones.right, zones.top].map((r) => (r ? `${r.left},${r.top}` : '-')).join(' ')}`;
+    if (layout && key === layoutKey) return layout;
+    layoutKey = key;
+    const base = Math.min(W / 640, H / 480);
+    const s = base;
+    const vw = W / s, vh = H / s;
+    const at = {} as Record<BoxName, Rect>;
+    // Перенесення Config 1 (0x41e480): через x = 320 — по центру, праві — до правого краю, нижні — до нижнього.
+    for (const name of Object.keys(BOX) as BoxName[]) {
+      const [x, y, w, h] = BOX[name];
+      const nx = x < 320 && x + w > 320 ? x + (vw - 640) / 2 : x >= 320 ? x + vw - 640 : x;
+      const ny = y >= 240 ? y + vh - 480 : y;
+      at[name] = { x: nx, y: ny, w, h };
+    }
+    if (phone) {
+      // Шкали з передачею — групою ліворуч від правої групи кнопок; мінікарта — над лівою; час і місце — ліворуч
+      // від верхніх кнопок (якщо ті праворуч).
+      if (zones.right) {
+        const dx = (zones.right.left - 6) / s - 640 - (vw - 640);
+        for (const n of ['tach', 'speed', 'gear'] as BoxName[]) at[n].x += dx;
+      }
+      if (zones.left) at.map.y = Math.min(at.map.y, (zones.left.top - 6) / s - at.map.h);
+      if (zones.top && zones.top.left + zones.top.right > W) {
+        const dx = Math.min(0, (zones.top.left - 6) / s - 640 - (vw - 640));
+        for (const n of ['record', 'time', 'place'] as BoxName[]) at[n].x += dx;
+        // Місце — під часом (над ним кнопки), а не праворуч.
+        at.place = { x: at.time.x, y: at.time.y + at.time.h + 2, w: at.time.w, h: at.place.h };
+      }
+    }
+    layout = { s, phone, at };
+    return layout;
+  };
+
   const fmtTime = (t: number) => {
     const m = Math.floor(t / 60);
     const sec = t - m * 60;
-    return `${m}:${sec < 10 ? '0' : ''}${sec.toFixed(2)}`;
+    return `${String(m).padStart(2, '0')}:${sec < 10 ? '0' : ''}${sec.toFixed(2)}`;
   };
 
+  let frame = 0;
+  let mirrorOn = false;
+  let clock = 0;
   return {
     element: canvas,
     update(s) {
+      frame++;
+      clock = performance.now() / 1000;
       resize();
       const dpr = canvas.width / Math.max(1, window.innerWidth);
       const W = window.innerWidth;
       const H = window.innerHeight;
-      // Масштаб табло: оригінал — пікселі 640×480; на малих екранах зменшуємо, щоб шкали не займали пів екрана.
-      const scale = Math.min(1, H / 480 + 0.15);
-      ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
-      ctx.clearRect(0, 0, W / scale, H / scale);
-      const w = W / scale;
-      const h = H / scale;
-      const phone = opts.layout ? opts.layout === 'phone' : W < 900 || matchMedia('(pointer: coarse)').matches;
+      const L = place(W, H, frame);
+      const { at } = L;
+      mirrorOn = opts.mirror ?? !L.phone;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(dpr * L.s, 0, 0, dpr * L.s, 0, 0);
       const kmh = units === 'kmh' ? s.speed * 3.6 : s.speed * 2.2374;
       const gear = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : String(s.gear);
-      const spd = String(Math.max(0, Math.round(kmh))).padStart(3, '0');
       // Тахометр (0x42f660): поділка = (оберти·k + 750)/10, k = (R − 750)/R; без R — оберти / 10.
       const rpmUnit = rpmK ? (Math.max(0, s.rpm) * rpmK + 750) / 10 : s.rpm / 10;
-      if (phone) {
-        const y = h - 128 - 4;
-        drawDial(dials.speed, w / 2 - 128 - 2, y, kmh);
-        drawDial(dials.tach, w / 2 + 2, y, rpmUnit);
-        box(w / 2 - 42, y - 37, 84, 35, 'передача', gear);
-        drawMap(4, 4 + 44, 96, s);
-        if (s.damage) drawDamage(4, 48 + (map ? 100 : 0), s.damage);
-      } else {
-        // Config 1, перенесений на екран W×H за правилом 0x41e480 (праві — на W − 640, нижні — на H − 480).
-        const R = w - 640;
-        const B = h - 480;
-        drawDial(dials.tach, 512 + R, 307 + B, rpmUnit);
-        drawDial(dials.speed, 392 + R, 352 + B, kmh);
-        box(555 + R, 444 + B, 85, 35, 'передача', gear);
-        box(460 + R, 444 + B, 73, 35, units === 'kmh' ? 'км/год' : 'миль/год', spd);
-        drawMap(0, 358 + B, 120, s);
-        if (s.damage) drawDamage(4, 4, s.damage);
-      }
-      // Час, коло, місце — угорі праворуч (в оригіналі — час (427, 33), місце (502, 1)).
-      let ty = phone ? 52 : 4;
-      const right = w - 4;
-      if (s.place !== undefined) {
-        box(right - 90, ty, 90, 35, 'місце', `${s.place}/${s.cars ?? '?'}`);
-        ty += 39;
-      }
-      if (s.lap !== undefined) {
-        box(right - 90, ty, 90, 35, 'коло', `${s.lap}/${s.laps ?? '?'}`);
-        ty += 39;
-      }
-      if (s.time !== undefined) box(right - 90, ty, 90, 35, 'час', fmtTime(s.time));
+      drawDial(dials.tach, at.tach, rpmUnit);
+      drawDial(dials.speed, at.speed, kmh);
+      box(at.gear, 'передача', gear);
+      drawMap(at.map, s, clock);
+      if (s.damage) drawDamage(at.damage, s.damage);
+      if (mirrorOn) drawMirrorFrame(at.mirror);
+      if (s.best !== undefined) box(at.record, 'рекорд', fmtTime(s.best));
+      if (s.time !== undefined) box(at.time, 'час', fmtTime(s.time));
+      if (s.place !== undefined) row(at.place, 'місце', `${s.place}/${s.cars ?? '?'}`);
+    },
+    mirrorRect() {
+      if (!mirrorOn || !layout) return null;
+      const r = layout.at.mirror;
+      return { x: r.x * layout.s, y: r.y * layout.s, w: r.w * layout.s, h: r.h * layout.s };
     },
     dispose() {
       canvas.remove();
@@ -345,7 +507,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   };
 }
 
-/** Ламана траси для мінікарти: кожен ~10-й слайс, координати порту (x, z = −z гри). */
+/** Ламана траси для мінікарти (≤ ~400 точок, як 0x432230): координати порту (x, z = −z гри). */
 function simplify(slices: Float32Array): Float32Array {
   const n = slices.length / 3;
   const step = Math.max(1, Math.floor(n / 400));
