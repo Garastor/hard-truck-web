@@ -46,7 +46,8 @@ import { createPauseMenu } from './ui/pauseMenu';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
 import { currentPlayerName, currentProfile } from './fe/profiles';
 import { opponentPaint, plateText, seededRandom } from './fe/paint';
-import { initMusic, pauseMusic, playMusic, resumeMusic, stopMusic, volumes } from './fe/music';
+import { initMusic, pauseMusic, playMusic, resumeMusic, setMusicVolume, stopMusic, volumes } from './fe/music';
+import { mixLevels, raceBuses } from './audio/mixer';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
@@ -1403,6 +1404,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const musicOn = !params.has('mute');
   if (musicOn) {
     initMusic(source);
+    // Музика в гонці — свій рівень (audio/mixer.ts), на виході — знову рівень меню.
+    setMusicVolume(mixLevels().raceMusic);
     void playMusic('race');
   }
   const endMusic = (won: boolean) => {
@@ -2114,24 +2117,23 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const elt = find('.elt');
       if (!bnk || !ect || !elt) return;
       audio = new AudioContext();
-      // Гучність звуків — «Звук» налаштувань меню (`nfs5.fe.v1.soundVolume`).
-      const out = audio.createGain();
-      out.gain.value = volumes().sound;
-      out.connect(audio.destination);
+      // Шини гучності (audio/mixer.ts): мотор, ефекти (удари, сирена), коментатор — рівні з налаштувань меню.
+      const buses = raceBuses(audio);
+      (window as unknown as { nfs5mix?: unknown }).nfs5mix = buses;
       // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду.
       // Коментатор (audio/commentator.ts): гонка; у вільній їзді — лише відлік.
       if (speechRaw) {
         const sp = await speechRaw;
-        if (sp) commentator = new Commentator(audio, out, parseViv(sp));
+        if (sp) commentator = new Commentator(audio, buses.speech, parseViv(sp));
       }
       // Сирена міліції (audio/siren.ts) — лише якщо в трафіку є міліція.
       if (sirenRaw) {
         const sr = await sirenRaw;
-        if (sr) siren = new Siren(audio, out, parseBnk(sr));
+        if (sr) siren = new Siren(audio, buses.effects, parseBnk(sr));
       }
       engineSound = new EngineSound(
         audio,
-        out,
+        buses.engine,
         parseBnk(viv.get(bnk.name)!),
         parseCrd(viv.get(ect.name)!),
         parseCrd(viv.get(elt.name)!),
@@ -2140,7 +2142,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       );
       // Удари (audio/collisionSound.ts) — банк SND_coll.
       const coll = await source.read('Sounds/SND_coll.bnk').catch(() => null);
-      if (coll) collSound = new CollisionSound(audio, out, parseBnk(coll));
+      if (coll) collSound = new CollisionSound(audio, buses.effects, parseBnk(coll));
       await audio.resume();
     } catch (e) {
       console.warn('Звук двигуна не запущено', e);
@@ -2151,6 +2153,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     window.removeEventListener('keydown', startSound);
     document.removeEventListener('visibilitychange', onVisibility);
     engineSound?.dispose();
+    setMusicVolume(mixLevels().menuMusic);
     siren?.stop();
     siren = null;
     void audio?.close();
