@@ -80,14 +80,14 @@ const ICON = {
   gas: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 17l8-11 8 11z"/></svg>',
   brake: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 7l8 11 8-11z"/></svg>',
   // Верхні кнопки — SVG кольору тексту (емодзі ⏸/🎥 на телефонах кольорові й не перефарбовуються в жовтий).
-  // viewBox обрізано по самому значку (без порожніх полів 24×24), розмір — у 1,75 раза більший за попередній; що
-  // не влазить у кнопку 40×40 (усередині 36×36) з полем ≈ 2 пікс — максимально можливий (фари ×1,6: 32 пікс завширшки).
-  pause: '<svg viewBox="6 5 12 14" width="17.5" height="20.4" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
-  camera: '<svg viewBox="3 7 18 10" width="28.9" height="16" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
-  reset: '<svg viewBox="2.8 2.8 17.4 17.4" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
+  // viewBox обрізано по самому значку (без порожніх полів 24×24). Розмір: ×1,75 до початкового виявилось завелико
+  // (користувач) — на 30 % менше (≈ ×1,2 до початкового; фари — ×1,1).
+  pause: '<svg viewBox="6 5 12 14" width="12.3" height="14.3" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
+  camera: '<svg viewBox="3 7 18 10" width="20.2" height="11.2" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
+  reset: '<svg viewBox="2.8 2.8 17.4 17.4" width="19.6" height="19.6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
   // Фари — власний значок (знак фар на щитку): у ресурсах оригіналу (DashHud/hud.psh, FEData/Art/hud.fsh,
   // weeicons.fsh, replay.fsh) значка фар немає — оригінал вмикав їх лише клавішею.
-  lights: '<svg viewBox="2 4 20 16" width="32" height="25.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
+  lights: '<svg viewBox="2 4 20 16" width="22.4" height="17.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
 };
 
 export interface DriveAxes {
