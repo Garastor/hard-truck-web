@@ -571,8 +571,10 @@ export class ScreenPainter {
     // align 0 — значок від posx, текст праворуч; 1 — те саме («✕ exit», як на знімках оригіналу), але вся група
     // прилягає правим краєм тексту до posx.
     const ix = align === 1 ? px - tw - (t ? space : 0) - iw : px;
-    drawFlipped(g, s.canvas, ix, py - (sh === this.shapes('racebutton.fsh') ? 0 : Math.round(ih / 2) - 4), layNum(it, 'flip', 0));
-    const iy = py - (sh === this.shapes('racebutton.fsh') ? 0 : Math.round(ih / 2) - 4);
+    // Верх значка — posy + picoffy (кадри оригіналу: значки 20×20 лежать у чорній смузі 456…480, верх ~458; раніше
+    // порт підіймав їх на 6 пікселів — над смугою).
+    const iy = py;
+    drawFlipped(g, s.canvas, ix, iy, layNum(it, 'flip', 0));
     let x0 = ix;
     let x1 = ix + iw;
     if (t) {
