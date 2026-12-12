@@ -1413,6 +1413,8 @@ export async function runFrontEnd(
       ...drivePaint(quickPaint()),
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
+      // Машина з гаража — з її деталями (їзда й вигляд; і в мережевій грі — іншим гравцям).
+      ...(pickedOwned() ? partsOption(c, pickedOwned()!.o.parts) : {}),
     };
   };
   const play = () => {
@@ -2383,7 +2385,8 @@ export async function runFrontEnd(
         const o = ownedCar();
         const c = ownedRec();
         if (!o || !c) return sl.view3d.hide();
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o));
+        // Деталі тюнінгу на машині (render/carParts.ts): бампери, спойлери, диски — одразу після встановлення.
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts());
       }
       if (acc === 'DealerCar.Car') {
         const c = dealerCar();
@@ -2396,7 +2399,10 @@ export async function runFrontEnd(
         if (!c) return sl.view3d.hide();
         return void sl.view3d.show(c.crp, c.style, carPaint(c, 0));
       }
-      if (!sl.second) return void sl.view3d.show(car().crp, car().style, quickPaint());
+      if (!sl.second) {
+        const po = pickedOwned();
+        return void sl.view3d.show(car().crp, car().style, quickPaint(), po ? installedParts(po.c, po.o.parts, assets.parts, stock) : []);
+      }
       const c = car2();
       if (second2Paint.crp !== c.crp) {
         second2Paint.crp = c.crp;

@@ -99,6 +99,8 @@ export interface NetCar {
   transmission: number;
   abs: number;
   traction: number;
+  /** Деталі тюнінгу машини з гаража (номери `nfs5.prt`): інші бачать її бампери, спойлери й диски (render/carParts.ts). */
+  parts?: number[];
 }
 
 /** Гравець сесії: номер (0 — господар; місце на старті), ім'я, машина, готовність, чи зараз на трасі. */
