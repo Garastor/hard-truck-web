@@ -9,7 +9,8 @@ import { parseTrn } from '@nfs5/formats/trn';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import { parsePrt } from '@nfs5/formats/prt';
 import {
-  applyResult, buyCar, cannotEnter, careerYear, dealerCars, enter, eraEvents, isOpen, newCareer, START_CASH,
+  applyResult, buyCar, cannotEnter, careerYear, CAREER_YEARS, dealerCars, enter, eraEvents, isOpen, newCareer, standing,
+  START_CASH,
 } from '@nfs5/fe/career';
 import { NFS5_DIR } from '../gameDirs';
 
@@ -47,10 +48,55 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     }
     expect(s.active).toBeNull();
     expect(s.completed[e.index]).toBe(1);
-    const prizes = e.races.reduce((a, r) => a + r.prizes[0], 0) + e.prizes[0];
+    // Приз заїзду + повний бонус за 1-ше місце в кожному заїзді, приз турніру за 1-ше місце (реверс 0x503960, 0x4edf00).
+    const prizes = e.races.reduce((a, r) => a + r.prizes[0] + r.bonus, 0) + e.prizes[0];
     expect(s.cash).toBe(START_CASH - c.price - e.entryFee + prizes);
     expect(isOpen(s, events, eraEvents(events, 0)[1])).toBe(true);
     expect(careerYear(s, events, cars)).toBe(1956);
+    expect(s.garage[0].miles).toBe(3000 * e.races.length);
+    expect(s.garage[0].wins).toBe(e.races.length);
+  });
+
+  it('очки 9 − місце, бонус за 2-ге місце — половина, залік: очки, далі призи', () => {
+    const s = newCareer();
+    s.cash = 1e6;
+    const e = eraEvents(events, 0)[0];
+    s.garage.push({ carId: e.cars[0], color: 0, paid: 0 });
+    s.current = 0;
+    enter(s, e);
+    const cash = s.cash;
+    applyResult(s, events, { ts: 1, track: 't', reverse: false, finished: true, place: 2, order: [1, 0, 2, 3, 4, 5, 6, 7] }, cars, name);
+    expect(s.active!.points.slice(0, 3)).toEqual([7, 8, 6]);
+    expect(s.cash - cash).toBe(e.races[0].prizes[1] + e.races[0].bonus / 2);
+    expect(standing(e, s.active!, 0)).toBe(2);
+    expect(standing(e, s.active!, 1)).toBe(1);
+  });
+
+  it('клубна подія зараховується й без трійки; подія «на час» — за сумою часу', () => {
+    const s = newCareer();
+    s.cash = 1e7;
+    const club = events.find((e) => e.club && e.byTime)!;
+    expect(club).toBeTruthy();
+    s.garage.push({ carId: club.cars[0], color: 0, paid: 0 });
+    s.current = 0;
+    for (let k = 0; k < club.races.length; k++) {
+      enter(s, club);
+      // Гравець приїжджає 8-м, але з найменшим часом (уявний випадок) — у заліку «на час» він 1-й.
+      const order = [1, 2, 3, 4, 5, 6, 7, 0];
+      applyResult(s, events, { ts: 1, track: 't', reverse: false, finished: true, place: 8, order, times: [50, 60, 61, 62, 63, 64, 65, 66] }, cars, name);
+    }
+    expect(s.completed[club.index]).toBe(1);
+    expect(s.news.at(-1)).toContain('1-е місце');
+  });
+
+  it('рік кар\'єри — таблиця оригіналу за кількістю пройдених головних подій', () => {
+    const s = newCareer();
+    const main = events.filter((e) => !e.club && !e.bonusEvent);
+    expect(main.length).toBe(CAREER_YEARS.length);
+    main.slice(0, 3).forEach((e) => (s.completed[e.index] = 1));
+    expect(careerYear(s, events)).toBe(1965);
+    main.forEach((e) => (s.completed[e.index] = 2));
+    expect(careerYear(s, events)).toBe(2000);
   });
 
   it('пошкодження заїзду (зони) додаються машині події, і після незавершеного заїзду теж', () => {

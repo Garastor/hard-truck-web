@@ -6,11 +6,14 @@
  * - Три ери (`festrings` 521…523): головні події ери — за зростанням номера (`id`), відкриваються по черзі; коли всі
  *   пройдені (місце 1…3), відкривається бонусна подія ери (одна машина, призів 0 — перемога дає машину) і наступна
  *   ера. Клубні події (524…526) — відкриті, щойно відкрита їхня ера, проходяться скільки завгодно.
- * - Рік кар'єри — рік найстаршої дозволеної машини першої непройденої головної події ери (*гіпотеза*): від нього
- *   залежить, що продає салон (машини років [рік − 5, рік], не гоночні).
- * - Гроші: старт 11 000 $ (реверс 0x501340, шаблон `XXDefXX.sav`: рівно на '50 356 1100), внесок — перед першим заїздом,
- *   приз заїзду — за місце, приз турніру — за підсумкове місце за очками (10, 8, 6, 5, 4, 3, 2, 1 — *гіпотеза*).
- *   Продаж — 70 % від ціни купівлі (*гіпотеза*; знос і ремонт поки не враховуються).
+ * - Рік кар'єри — таблиця оригіналу (`0x5b8670`): кожна головна подія, пройдена вперше, переводить рік на наступний
+ *   (1950, 1956, … 2000; 17 років — 17 головних подій). Від року залежить, що продає салон (машини років [рік − 5, рік],
+ *   не гоночні — *гіпотеза*).
+ * - Гроші й залік — реверс (`0x503960`, `0x503660`, `0x4edf00`, re/notes/nfs5/fe.md): старт 11 000 $ (`0x501340`), внесок —
+ *   перед першим заїздом; за заїзд — приз за місце й бонус гравцеві (1–3 місце: B, B/2, B/4); очки — 9 − місце;
+ *   після останнього заїзду — приз турніру за місцем у заліку (за очками, за рівних — більша сума призів і бонусів,
+ *   далі менший час; події «на час» — за сумарним часом). Головна подія пройдена з місцем 1…3 (інакше результати
+ *   стираються), клубна — щоразу, коли зіграно всі заїзди. Продаж — 70 % від ціни купівлі (*гіпотеза*).
  *
  * Збереження — у слоті вибраного гравця (`nfs5.players.v1`, fe/profiles.ts; раніше — `nfs5.career.v1`). Результат заїзду їзда пише в `nfs5.result.v1`
  * (RaceResult); меню при старті читає його, зараховує до активної події й стирає.
@@ -28,8 +31,14 @@ export const RESULT_KEY = 'nfs5.result.v1';
 export const START_CASH = 11000;
 export const ERAS = [521, 522, 523] as const;
 export const CLUBS = [524, 525, 526] as const;
-/** Очки за місця 1…8 у заїзді (*гіпотеза*). */
-export const POINTS = [10, 8, 6, 5, 4, 3, 2, 1];
+/** Очки за місця 1…8 у заїзді: 9 − місце (реверс `0x503960`). */
+export const POINTS = [8, 7, 6, 5, 4, 3, 2, 1];
+/** Частка бонусу заїзду гравцеві за місця 1…3 (константи `0x5b23f0`, `0x5b2468`). */
+export const BONUS_SHARE = [1, 0.5, 0.25];
+/** Роки кар'єри (`0x5b8670`): рік переходить на наступний за першого проходження кожної головної події. */
+export const CAREER_YEARS = [1950, 1956, 1960, 1965, 1969, 1970, 1973, 1975, 1978, 1982, 1988, 1989, 1993, 1996, 1997, 1999, 2000];
+/** Пробіг машини за заїзд кар'єри (`0x4edf00`: +3000). */
+export const RACE_MILEAGE = 3000;
 /** Частка ціни купівлі при продажу (*гіпотеза*). */
 export const SELL_RATE = 0.7;
 /** Скільки років салон продає машину як нову (*гіпотеза*). */
@@ -43,6 +52,10 @@ export interface OwnedCar {
   paid: number;
   /** Пошкодження груп вузлів 0…100 (fe/repair.ts); немає — машина ціла. */
   wear?: Wear;
+  /** Пробіг (оригінал: +3000 за заїзд кар'єри, `+0x698`); немає — 0. */
+  miles?: number;
+  /** Перемоги машини (`+0x69c`); немає — 0. */
+  wins?: number;
   /** Встановлені деталі (номери `nfs5.prt`, fe/upgrades.ts); немає — заводський набір. */
   parts?: number[];
   /** Налаштування гаража (fe/tuning.ts); немає — заводські. */
@@ -64,11 +77,16 @@ export interface OwnedCar {
   decal?: number;
 }
 
-/** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, очки 8 учасників (0 — гравець). */
+/** Подія в процесі: номер запису `nfs5.trn`, наступний заїзд, залік 8 учасників (0 — гравець). */
 export interface ActiveEvent {
   event: number;
   race: number;
+  /** Сума очок (9 − місце) за зіграні заїзди. */
   points: number[];
+  /** Сума часу, с (у подіях «на час» — залік). */
+  times?: number[];
+  /** Сума призів і бонусів (другий ключ заліку за очками). */
+  money?: number[];
   /** Машина гравця в цій події (номер у гаражі). */
   car: number;
   /** Місця гравця в зіграних заїздах. */
@@ -118,6 +136,8 @@ export interface RaceResult {
   /** Час гравця, с. */
   time?: number;
   order?: number[];
+  /** Час кожного учасника, с (індекс як в `order`: 0 — гравець); хто не доїхав — оцінка за середньою швидкістю. */
+  times?: number[];
   /** Випробування Factory Driver: штрафні секунди, провал, номер запису `nfs5.fac`. */
   penalties?: number;
   failed?: boolean;
@@ -158,8 +178,8 @@ export function takeResult(): RaceResult | null {
   }
 }
 
-/** Бонусна подія ери: одна машина, без призів (550 A, 935 «Moby Dick», GT1). */
-export const isBonus = (e: TrnEvent) => e.cars.length === 1 && e.prizes.every((p) => p === 0);
+/** Бонусна подія ери (`nfs5.trn` 0xE4 = 2: 550 A, 935 «Moby Dick», GT1). */
+export const isBonus = (e: TrnEvent) => e.bonusEvent;
 
 /** Головні події ери за порядком проходження. */
 export function eraEvents(all: TrnEvent[], era: number): TrnEvent[] {
@@ -196,12 +216,14 @@ export function visibleEvents(s: CareerState, all: TrnEvent[]): TrnEvent[] {
   return out;
 }
 
-/** Рік кар'єри (*гіпотеза*): рік найстаршої машини першої непройденої головної події відкритої ери. */
-export function careerYear(s: CareerState, all: TrnEvent[], cars: CarRecord[]): number {
-  const year = (e: TrnEvent) => Math.min(...e.cars.map((id) => cars.find((c) => c.id === id)?.year ?? 9999));
-  const main = eraEvents(all, s.era);
-  const next = main.find((e) => !done(s, e)) ?? main[main.length - 1];
-  return next ? year(next) : 1950;
+/**
+ * Рік кар'єри (`0x5db764`): таблиця `CAREER_YEARS` за кількістю пройдених головних подій (оригінал переводить рік за
+ * першого проходження кожної). `cars` — для сумісності викликів.
+ */
+export function careerYear(s: CareerState, all: TrnEvent[], cars?: CarRecord[]): number {
+  void cars;
+  const n = all.filter((e) => !e.club && !e.bonusEvent && ERAS.includes(e.era as (typeof ERAS)[number]) && done(s, e)).length;
+  return CAREER_YEARS[Math.min(n, CAREER_YEARS.length - 1)];
 }
 
 /** Машини салону: серійні (не гоночні) машини років [рік − NEW_CAR_YEARS, рік]. */
@@ -256,7 +278,8 @@ export function cannotEnter(s: CareerState, all: TrnEvent[], e: TrnEvent): 'lock
 export function enter(s: CareerState, e: TrnEvent): TrnRace {
   if (s.active?.event !== e.index) {
     s.cash -= e.entryFee;
-    s.active = { event: e.index, race: 0, points: Array(e.opponents + 1).fill(0), car: s.current, places: [] };
+    const n = e.opponents + 1;
+    s.active = { event: e.index, race: 0, points: Array(n).fill(0), times: Array(n).fill(0), money: Array(n).fill(0), car: s.current, places: [] };
   }
   return e.races[s.active.race];
 }
@@ -317,24 +340,39 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   }
   const place = Math.max(1, Math.min(n, Math.round(r.place)));
   const order = r.order && r.order.length === n ? r.order : fillOrder(n, place, r.ts);
-  order.forEach((who, k) => (a.points[who] += POINTS[k] ?? 0));
+  const times = raceTimes(order, r);
+  a.times ??= Array(n).fill(0);
+  a.money ??= Array(n).fill(0);
+  // Кожному учаснику (0x503960): очки 9 − місце, час, приз за місце; гравцеві ще бонус за 1…3 місце.
+  order.forEach((who, k) => {
+    a.points[who] += POINTS[k] ?? 0;
+    a.times![who] += times[who] ?? 0;
+    a.money![who] += race.prizes[k] ?? 0;
+  });
   const prize = race.prizes[place - 1] ?? 0;
-  s.cash += prize;
+  const bonus = Math.trunc(race.bonus * (BONUS_SHARE[place - 1] ?? 0));
+  a.money[0] += bonus;
+  s.cash += prize + bonus;
+  if (own) {
+    own.miles = (own.miles ?? 0) + RACE_MILEAGE;
+    // Оригінал додає перемогу за кожного переможця заїзду (і суперника — схоже на помилку); порт — лише за перемогу гравця.
+    if (place === 1) own.wins = (own.wins ?? 0) + 1;
+  }
   a.places.push(place);
   a.race++;
-  s.news.push(`${trackName(r.track)}: ${place}-е місце${prize ? `, приз ${money(prize)}` : ''}`);
+  const got = [prize && `приз ${money(prize)}`, bonus && `бонус ${money(bonus)}`].filter(Boolean).join(', ');
+  s.news.push(`${trackName(r.track)}: ${place}-е місце${got ? `, ${got}` : ''}`);
   if (a.race < e.races.length) return;
 
-  // Підсумок події: місце за очками (за рівних — гравець вище).
-  const me = a.points[0];
-  const rank = 1 + a.points.slice(1).filter((p) => p > me).length;
+  const rank = standing(e, a, 0);
   const total = e.prizes[rank - 1] ?? 0;
   s.cash += total;
   s.active = null;
   s.news.push(`Підсумок: ${rank}-е місце${total ? `, приз ${money(total)}` : ''}`);
   const eraBefore = s.era;
   const eraWasDone = eraEvents(all, eraBefore).every((m) => done(s, m));
-  if (rank <= 3) {
+  // Клубна подія зараховується щоразу (0x503ad0), головна — з місцем 1…3; інакше результати стираються.
+  if (e.club || rank <= 3) {
     s.completed[e.index] = (s.completed[e.index] ?? 0) + 1;
     if (isBonus(e) && rank === 1) {
       const c = cars.find((x) => x.id === e.cars[0]);
@@ -347,6 +385,39 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   if (!eraWasDone && eraEvents(all, eraBefore).every((m) => done(s, m))) s.eraEnd = eraBefore;
   if (s.era < ERAS.length - 1 && eraEvents(all, s.era).every((m) => done(s, m))) s.era++;
   if (s.era !== eraBefore) s.news.push('Відкрито нову еру!');
+}
+
+/**
+ * Час кожного учасника заїзду (індекс — номер учасника, 0 — гравець). Без `r.times` (старі результати) — *гіпотеза*:
+ * гравець — свій час, решта — +1 % за кожне місце від гравця.
+ */
+function raceTimes(order: number[], r: RaceResult): number[] {
+  const out: number[] = [];
+  const base = r.time ?? 0;
+  const at = order.indexOf(0);
+  order.forEach((who, k) => {
+    const t = r.times?.[who];
+    out[who] = t !== undefined && Number.isFinite(t) ? t : base * (1 + 0.01 * (k - at));
+  });
+  return out;
+}
+
+/**
+ * Місце учасника `who` у заліку події (`0x503660` + сортування `0x502880`): за очками — очки спадом, далі сума призів
+ * і бонусів спадом, далі час зростанням; «на час» — час зростанням, далі сума спадом. За повної рівності — нижчий номер
+ * учасника вище (бульбашка оригіналу стабільна).
+ */
+export function standing(e: TrnEvent, a: ActiveEvent, who: number): number {
+  const n = a.points.length;
+  const t = a.times ?? Array(n).fill(0);
+  const m = a.money ?? Array(n).fill(0);
+  const idx = Array.from({ length: n }, (_, i) => i);
+  idx.sort((x, y) =>
+    e.byTime
+      ? t[x] - t[y] || m[y] - m[x] || x - y
+      : a.points[y] - a.points[x] || m[y] - m[x] || t[x] - t[y] || x - y,
+  );
+  return idx.indexOf(who) + 1;
 }
 
 export function money(v: number): string {

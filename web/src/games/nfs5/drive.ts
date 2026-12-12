@@ -1403,6 +1403,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       place: finished ? st.indexOf(me) + 1 : st.length,
       time: finished && me.finish !== null ? me.finish : undefined,
       order: st.map((r) => (r.player ? 0 : race.racers.filter((x) => !x.player).indexOf(r) + 1)),
+      // Час кожного (0 — гравець, далі суперники за стартом) для заліку кар'єри; хто не доїхав — за середньою швидкістю
+      // (*гіпотеза*, fe/career.ts).
+      times: [me, ...race.racers.filter((x) => !x.player)].map((r) => r.finish ?? race.raceTime * (race.laps * race.length) / Math.max(1, r.progress)),
     };
     if (mission) {
       // Перегони Factory Driver: перемога — 1-е місце (з суперниками) і час у межах ліміту.
