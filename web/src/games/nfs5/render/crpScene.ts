@@ -14,9 +14,9 @@ import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import type { Tpg, TpgStyle } from '../formats/tpg';
 import { bandColors, drawFfnText, licenseColor, paintColors, paintKit, paintPixels, raceDecalColor, raceNumberText, type CarPaint } from './carPaint';
 import { carLodIndex, carScreenSize } from './carLod';
-import { buildCarDriver, driverTypes, type CarDriver } from './carDriver';
+import { buildCarDriver, driverTypes, type CarDriver, type DriverMode } from './carDriver';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
-import { buildTrackFlares, trackFlarePoints, type TrackFlarePoint } from './trackFlares';
+import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
 import type { FlareDef } from '../formats/flareDat';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
@@ -59,7 +59,29 @@ export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: bo
   const opaque = name === 'Opaque' || !alpha;
   const blend = !opaque && (name === 'FakeSort' || alpha!.blend);
   const cut = !opaque && !blend && alpha!.cut;
-  return { fullAmbient, uvAnim, blend, cut };
+  return { fullAmbient, uvAnim, blend, cut, opaque };
+}
+
+/**
+ * Чи всі UV сіток у межах [0, 1] (з допуском) — текстура не повторюється, і її краї не треба зшивати повтором.
+ * Таким матеріалам — обрізання на краю (ClampToEdge): з повтором mip-рівні й білінійна вибірка змішують верхній
+ * прозорий ряд з нижнім непрозорим, і над верхівками хрестових дерев (`fhpt`, FakeSort) виникали темні «хрестики» —
+ * верхні краї двох площин (скарга 2026-12-11). В оригіналі mip немає (нотатки §6т), тож слід там не ширший за піксель.
+ */
+export function uvInUnit(meshes: CrpMesh[]): boolean {
+  for (const m of meshes) for (const v of m.uvs) if (v < -0.01 || v > 1.01) return false;
+  return true;
+}
+
+/**
+ * Бік граней траси. Непрозорі — лише лицьовий (зворотні копії стін, де треба, є в даних). Вирізання й змішування
+ * (кущі, листя, дерева, огорожі, сітки) — обидва: у даних у них зворотних копій немає зовсім (Alps 0 з 17 489
+ * трикутників, Autobahn 0 з 16 587, Farmland 22 з 22 817), а в оригіналі кущ видно з будь-якого боку (кадр
+ * 20261211-225954, Alps: кущ BUSH біля скелі, у порту з лицьовим боком — невидимий). ГІПОТЕЗА щодо механізму
+ * (відсікання вимкнене для шарів з альфою) — у коді не знайдено.
+ */
+function trackSide(mode: { cut: boolean; blend: boolean }): THREE.Side {
+  return mode.cut || mode.blend ? THREE.DoubleSide : THREE.FrontSide;
 }
 
 /** Швидкість руху текстури матеріалів UVAnimate, повторів за секунду (гіпотеза: параметр шукати в `RM` CRP). */
@@ -203,7 +225,7 @@ export interface TrackScene {
    * Відблиски ліхтарів траси (render/trackFlares.ts): `flares.setArt(parseFlareDat(Render/flare.dat), common.fsh)`
    * один раз — далі малюються самі (група вже в `group`).
    */
-  flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number };
+  flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number; hidden(): number };
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -309,7 +331,7 @@ function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
  * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
  */
 function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group): void {
-  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
+  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; clamp: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
   const buckets = new Map<string, Bucket>();
   const alpha = new Map<string, { cut: boolean; blend: boolean }>();
   for (const [mi, meshes] of byMaterial) {
@@ -321,9 +343,10 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     const mode = trackMaterialMode(mat.name, a);
     if (mode.uvAnim) continue;
     const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
-    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''} ${im.width}x${im.height}`;
+    const clamp = mode.opaque ? false : uvInUnit(meshes);
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clamp ? 'k' : ''} ${im.width}x${im.height}`;
     let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { key, mode, colors, w: im.width, h: im.height, images: [], meshes: [] }));
+    if (!b) buckets.set(key, (b = { key, mode, colors, clamp, w: im.width, h: im.height, images: [], meshes: [] }));
     let layer = b.images.indexOf(im);
     if (layer < 0) layer = b.images.push(im) - 1;
     for (const m of meshes) b.meshes.push({ m, layer });
@@ -337,7 +360,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     b.images.forEach((im, i) => data.set(im.rgba, i * b.w * b.h * 4));
     const tex = new THREE.DataArrayTexture(data, b.w, b.h, b.images.length);
     tex.format = THREE.RGBAFormat;
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.wrapS = tex.wrapT = b.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.generateMipmaps = true;
@@ -351,7 +374,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
       alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? 0.02 : 0,
       transparent: b.mode.blend,
       depthWrite: !b.mode.blend,
-      side: THREE.FrontSide,
+      side: trackSide(b.mode),
     });
     material.name = `шари ${b.key} (${b.images.length})`;
     material.onBeforeCompile = (shader) => {
@@ -463,6 +486,16 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     if (map && mode.uvAnim) {
       map = map.clone();
       scrolling.push(map);
+    } else if (map && !mode.opaque && uvInUnit(meshes)) {
+      const key = `${mat!.texture}|clamp`;
+      let c = textures.get(key);
+      if (!c) {
+        c = { tex: map.clone(), alpha: t!.alpha };
+        c.tex.wrapS = c.tex.wrapT = THREE.ClampToEdgeWrapping;
+        c.tex.needsUpdate = true;
+        textures.set(key, c);
+      }
+      map = c.tex;
     }
     const material = new THREE.MeshBasicMaterial({
       map,
@@ -471,7 +504,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       alphaTest: mode.cut ? 0.5 : mode.blend ? 0.02 : 0,
       transparent: mode.blend,
       depthWrite: !mode.blend,
-      side: THREE.FrontSide,
+      side: trackSide(mode),
     });
     material.name = mat ? `${mat.name} ${mat.texture}` : `#${mi}`;
     // Злиття за матеріалом і клітинкою TRACK_CELL м (за центром підсітки — трикутники не ріжуться): злита на всю
@@ -540,11 +573,13 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       const tr = articleTransform(crp, a, 0);
       return tr ? new THREE.Matrix4().fromArray(tr) : null;
     }),
+    trackOccluders(crp),
   );
   group.add(flareSet.object);
   const flares: TrackScene['flares'] = {
     points: flareSet.points,
     quads: flareSet.quads,
+    hidden: flareSet.hidden,
     setArt(defs, common) {
       const made = new Map<string, THREE.Texture | null>();
       flareSet.setArt(defs, (name) => {
@@ -590,11 +625,12 @@ export interface CarLook {
    */
   lod?: boolean | 0 | 1 | 2;
   /**
-   * Водій (render/carDriver.ts): індекс k 0…8 вибирає варіант тіла, рук і кистей, як в оригіналі (0x43ae50); типово
-   * 8 — тіло, руки й кисті типу 1, як у стилях `.tpg` (який k у гравця — ГІПОТЕЗА); null — без водія (трафік
-   * оригіналу).
+   * Водій (render/carDriver.ts): портрет k 0…8 вибирає варіант тіла, рук і кистей, як в оригіналі (0x43ae50): гравцю —
+   * `picture` профілю меню (8 — не вибрано, водій у шоломі), суперникам — `randomDriver()`; null — без водія (трафік).
    */
   driver?: number | null;
+  /** Режим водія (`driverTypes`): `factory` — кар'єра Factory Driver (шоломи), інакше `normal`. */
+  driverMode?: DriverMode;
 }
 
 /**
@@ -819,7 +855,19 @@ export interface CarScene {
    * (у `driver`), кисті — окремий вузол, видно лише з кабіни. null — у кімнаті меню.
    */
   driverRig: CarDriver | null;
+  /**
+   * Кут, на який кисті водія ходять по ободу між крайніми кадрами (`CarDriver.wheelTurn`, радіани; 993 — 57,8°,
+   * 356a — 59°) — для перевірки; кермо крутиться на `STEER_TURN`, як оригінал. null — кистей чи керма немає.
+   */
+  steerTurn: number | null;
 }
+
+/**
+ * Кут керма салону при повному повороті (кермо гри ±1 = крайні кадри кистей 0/9), радіани: суглоб 5 = clamp(сума
+ * поворотів передніх коліс, ±4,5/23) **обертів** навколо локальної z статті (0x438440, 0x43c830 → 0x5326c0: кут ×2π)
+ * → ±70,43°. Кисті в даних ходять по ободу на ≈ 58–59° — у оригіналі кермо випереджає їх на ≈ 11° на краю.
+ */
+export const STEER_TURN = (4.5 / 23) * 2 * Math.PI;
 
 export interface CarJoint {
   /** Номер суглоба з `Base` (+0x4B): 5 — кермо, 11/12 — стрілки. */
@@ -836,10 +884,14 @@ const DRIVER = /^(DriverBody|LODDriver|LeftArm|RightArm|Legs|LeftHand|RightHand)
 const FLIP_Z = new THREE.Matrix4().makeScale(1, 1, -1);
 const jointRot = new THREE.Matrix4();
 
-/** Повернути суглоби салону: кермо й стрілки (за номером суглоба), кути — радіани. */
-export function setCockpit(car: CarScene, angles: { steer?: number; needles?: Partial<Record<11 | 12, number>> }): void {
+/**
+ * Повернути суглоби салону: кермо й стрілки (за номером суглоба), кути — радіани. `steerInput` (−1…1, як
+ * `steerUnits / 127`; ±1 — крайні кадри кистей водія) — кермо на ±`STEER_TURN`, як оригінал; `steer` — кут напряму.
+ */
+export function setCockpit(car: CarScene, angles: { steer?: number; steerInput?: number; needles?: Partial<Record<11 | 12, number>> }): void {
+  const steer = angles.steerInput !== undefined ? angles.steerInput * STEER_TURN : angles.steer;
   for (const j of car.joints) {
-    const a = j.joint === 5 ? angles.steer : angles.needles?.[j.joint as 11 | 12];
+    const a = j.joint === 5 ? steer : angles.needles?.[j.joint as 11 | 12];
     if (a === undefined) continue;
     // Поворот навколо локальної осі z гри; дзеркалення z порту міняє знак кута.
     j.node.matrix.multiplyMatrices(j.base, jointRot.makeRotationZ(-a));
@@ -1213,7 +1265,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   // Водій: варіант тіла (9), рук і ніг (43), кистей (56) — за індексом водія, поверх стилю (0x43ae50).
   const rigOn = !look.room;
   if (rigOn) {
-    const types = look.driver === null ? new Map([[9, 0], [43, 0], [56, 0]]) : driverTypes(look.driver ?? 8);
+    const types = look.driver === null ? new Map([[9, 0], [43, 0], [56, 0]]) : driverTypes(look.driver ?? 8, look.driverMode);
     style = { ...(style ?? { name: '' }), types: new Map([...(style?.types ?? []), ...types]) };
   }
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
@@ -1403,5 +1455,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     const update = rig.update;
     rig.update = (pose, dt, view) => update(pose, dt, view === 'outside' && !driverLod() ? 'none' : view);
   }
-  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig };
+  const wheel = joints.find((j) => j.joint === 5);
+  const steerTurn = rig && wheel ? rig.wheelTurn(new THREE.Vector3().setFromMatrixPosition(wheel.base), new THREE.Vector3(0, 0, 1).transformDirection(wheel.base)) : null;
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig, steerTurn };
 }
