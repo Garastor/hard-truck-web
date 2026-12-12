@@ -2092,6 +2092,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const st = atmosphere?.state;
     // Мокро — «опади 1» доріжки атмосфери > 0,1 (look.md §6д).
     const wet = (st?.atmosphere.precip1 ?? 0) > 0.1;
+    // Мокра таблиця зчеплення (`0x4a1900`) — за тими самими опадами (ГІПОТЕЗА: прапорець дощу `0x606ae0`).
+    car.wet = wet;
+    for (const o of opponents) o.car.wet = wet;
     const h = renderer.getDrawingBufferSize(drawSize).y;
     updateFx(car, playerFx, carRoot, wheelNodes, dt, h, lightsOn, wet, playerSkids);
     // Фари гравця на дорозі: ГІПОТЕЗА — горять уночі (як відблиски).
