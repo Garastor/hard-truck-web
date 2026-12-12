@@ -6,7 +6,7 @@
  */
 import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
-import { H, W, type DrawState, type Hit, type RailArea } from './screen';
+import { H, RAIL_BAR_EXTRA, RAIL_BAR_TOP, W, type DrawState, type Hit, type RailArea } from './screen';
 import { playSfx, SFX } from './sfx';
 import type { Modal } from './colorEditor';
 import { DropList, type DropOpts } from './dropList';
@@ -176,7 +176,7 @@ export class FeView {
       const gap = 6;
       const w = Math.min(SIDE_DROP_W, rr.left ? a.r1 - (rr.x + rr.w + gap) : rr.x - gap - a.l0);
       const x = rr.left ? rr.x + rr.w + gap : rr.x - gap - w;
-      o = { ...o, big: true, place: { x, y: 6, w, h: H - 12 } };
+      o = { ...o, big: true, place: { x, y: 6, w, h: RAIL_BAR_TOP - 12 } };
     }
     this.drop = new DropList(o);
   }
@@ -272,8 +272,12 @@ export class FeView {
     const [t, r, b, l] = this.insets;
     const aw = Math.max(1, cw - l - r);
     const ah = Math.max(1, ch - t - b);
-    const s = Math.min(aw / W, ah / H);
-    this.rect = { x: l + (aw - W * s) / 2, y: t + (ah - H * s) / 2, s };
+    // Телефон з бічними кнопками: під сценою — місце для збільшеної нижньої смуги (screen.ts RAIL_BAR_K).
+    const sBar = Math.min(aw / W, ah / (H + RAIL_BAR_EXTRA));
+    const bar = this.railsWanted() && (aw - W * sBar) / 2 / sBar - 12 >= RAIL_MIN_W;
+    const hh = bar ? H + RAIL_BAR_EXTRA : H;
+    const s = Math.min(aw / W, ah / hh);
+    this.rect = { x: l + (aw - W * s) / 2, y: t + (ah - hh * s) / 2, s };
   }
 
   private render(): void {

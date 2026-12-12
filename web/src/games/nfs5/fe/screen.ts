@@ -205,6 +205,15 @@ const BAR_RAIL: LayItem = { index: -1, id: 'NFS5.RAIL', name: 'ID_RAIL', props: 
 
 /** Неактивна бічна кнопка (як `disabledcolor` кнопок оригіналу — напівпрозора). */
 const RAIL_OFF = 0x60bc0000;
+/**
+ * Нижня смуга (`bottombar.lay`, 24 пікселі) на телефоні — у RAIL_BAR_K раз більша й на всю ширину екрана: значки
+ * оригіналу замалі для пальця (власна адаптація). «Назад» і «вихід» — біля країв екрана, решта — на своїх місцях.
+ */
+export const RAIL_BAR_K = 1.5;
+/** Верх нижньої смуги (як в оригіналі, `bottombar.lay`: 0,456); збільшена росте донизу — за межі сцени. */
+export const RAIL_BAR_TOP = 456;
+/** На скільки збільшена смуга виходить за низ сцени 640×480 (view.ts зменшує сцену, щоб вона влізла). */
+export const RAIL_BAR_EXTRA = (H - RAIL_BAR_TOP) * (RAIL_BAR_K - 1);
 /** Бічні кнопки: висота в одиницях макета (×масштаб сцени — css-пікселі; 44 ≈ 34 css на 812×375), проміжок. */
 const RAIL_H = 64;
 const RAIL_MIN_H = 30;
@@ -221,6 +230,8 @@ export class ScreenPainter {
   private gouraud = new Map<LayItem, HTMLCanvasElement>();
   /** Кнопки й списки, замінені бічними кнопками в останньому кадрі (`plates`) — їх малює `drawRails`. */
   private railed: { it: LayItem; hit: Hit; combo: boolean; off?: boolean; value?: string }[] = [];
+  /** Нижня смуга, відкладена з кадру сцени на телефоні (`plates`) — її малює `drawRails`, збільшеною. */
+  private barLayout: Layout | null = null;
   /** Де намальовано бічну кнопку елемента (список розкривається від неї). */
   private railRects = new Map<LayItem, { x: number; y: number; w: number; h: number; left: boolean }>();
 
@@ -267,7 +278,12 @@ export class ScreenPainter {
       g.fillStyle = '#000';
       g.fillRect(0, 0, W, H);
     }
+    this.barLayout = null;
     for (const l of under) {
+      if (st.plates && l.items.some((it) => it.id === 'NFS5.BOTTOMBARBUTTON')) {
+        this.barLayout = l;
+        continue;
+      }
       for (let k = l.items.length - 1; k >= 0; k--) this.item(g, l.items[k], st, hits);
     }
     // Текст з переносом — окремим проходом зверху: у брифінгах Factory Driver секція тексту йде перед градієнтними
@@ -618,6 +634,8 @@ export class ScreenPainter {
   drawRails(g: CanvasRenderingContext2D, st: DrawState, area: RailArea): Hit[] {
     const hits: Hit[] = [];
     this.railRects.clear();
+    const barLay = this.barLayout;
+    if (barLay) this.drawBar(g, st, area, barLay, hits);
     const items = [...this.railed].sort((a, b) => a.hit.y - b.hit.y || a.hit.x - b.hit.x);
     if (!items.length) return hits;
     const cx = (r: { hit: Hit }) => r.hit.x + r.hit.w / 2;
@@ -633,7 +651,7 @@ export class ScreenPainter {
       const w = x1 - x0;
       if (!list.length || w < 40) return;
       const top = 8;
-      const bottom = H - 8;
+      const bottom = barLay ? RAIL_BAR_TOP - 6 : H - 8;
       const n = list.length;
       // Рівномірно на всю висоту смуги (як на розмітці користувача), у порядку табличок згори — лінії не перетинаються.
       const slot = (bottom - top) / n;
@@ -714,6 +732,30 @@ export class ScreenPainter {
     if (!sh) return null;
     const i = sh.fsh.images.findIndex((im) => im.name === name);
     return i >= 0 ? sh.get(i)?.canvas ?? null : null;
+  }
+
+  /**
+   * Збільшена нижня смуга телефона: чорне тло на всю ширину екрана, елементи `bottombar.lay` — у RAIL_BAR_K раз
+   * більші навколо верху смуги посередині (320, 456), донизу — за межі сцени; «назад» (posx < 100) — до лівого краю екрана, «вихід» (> 540) — до правого.
+   */
+  private drawBar(g: CanvasRenderingContext2D, st: DrawState, area: RailArea, bar: Layout, hits: Hit[]): void {
+    const k = RAIL_BAR_K;
+    g.fillStyle = '#000';
+    g.fillRect(area.l0 - 6, RAIL_BAR_TOP, area.r1 - area.l0 + 12, H + RAIL_BAR_EXTRA - RAIL_BAR_TOP);
+    const map = (x: number) => W / 2 + (x - W / 2) * k;
+    for (let n = bar.items.length - 1; n >= 0; n--) {
+      const it = bar.items[n];
+      if (it.id === 'NFS5.Rectangle') continue;
+      const ax = it.id === 'NFS5.BOTTOMBARBUTTON' ? layNum(it, 'posx', 0) : (layPair(it, 'pos') ?? [0, 0])[0];
+      const dx = ax < 100 ? area.l0 - map(ax) : ax > 540 ? area.r1 - map(ax) : 0;
+      const own: Hit[] = [];
+      g.save();
+      g.translate(dx + W / 2 - (W / 2) * k, RAIL_BAR_TOP * (1 - k));
+      g.scale(k, k);
+      this.item(g, it, st, own);
+      g.restore();
+      for (const h of own) hits.push({ ...h, x: dx + map(h.x), y: RAIL_BAR_TOP + (h.y - RAIL_BAR_TOP) * k, w: h.w * k, h: h.h * k });
+    }
   }
 
   private bottomButton(g: CanvasRenderingContext2D, it: LayItem, st: DrawState, hits: Hit[]): void {
