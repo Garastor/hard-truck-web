@@ -56,15 +56,18 @@ export function asfInfo(d: Uint8Array): AsfInfo {
 
 const COEF = [0, 240, 460, 392, 0, 0, -208, -220];
 
-/** Декодувати весь потік у Float32 по каналах (−1…1). */
-export function decodeAsf(d: Uint8Array): { info: AsfInfo; data: Float32Array[] } {
+/**
+ * Декодувати весь потік у Float32 по каналах (−1…1). `into` — куди писати (напр., канали AudioBuffer: без проміжної
+ * копії — трек музики ≈ 60 МБ Float32 замість удвічі більше на піку); масиви ≥ `info.samples`.
+ */
+export function decodeAsf(d: Uint8Array, into?: (info: AsfInfo) => Float32Array[]): { info: AsfInfo; data: Float32Array[] } {
   const info = asfInfo(d);
   if (info.compression !== -1 || info.version !== 1) {
     throw new Error(`ASF: непідтримане стиснення (версія ${info.version}, тип ${info.compression})`);
   }
   const ch = info.channels;
   const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
-  const data = Array.from({ length: ch }, () => new Float32Array(info.samples));
+  const data = into ? into(info) : Array.from({ length: ch }, () => new Float32Array(info.samples));
   let at = 0;
   let pos = 0;
   while (pos + 8 <= d.byteLength) {

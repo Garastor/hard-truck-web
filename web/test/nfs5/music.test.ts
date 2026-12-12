@@ -11,6 +11,17 @@ const MUSIC = join(NFS5_DIR, 'GameData/Music/zzzymus.viv');
 const SPEECH = join(NFS5_DIR, 'GameData/Speech/zzzxeng.viv');
 
 describe.skipIf(!existsSync(MUSIC))('NFS5: музика й мовлення', () => {
+  it('ASF у свої масиви (канали AudioBuffer, fe/music.ts) — те саме, що й у нові', () => {
+    const viv = parseViv(new Uint8Array(readFileSync(MUSIC)));
+    const d = viv.get(viv.entries.find((e) => e.name.toLowerCase().startsWith('menu'))!.name)!;
+    const plain = decodeAsf(d).data;
+    let given: Float32Array[] = [];
+    const into = decodeAsf(d, (info) => (given = Array.from({ length: info.channels }, () => new Float32Array(info.samples))));
+    expect(into.data).toBe(given);
+    expect(into.data.length).toBe(plain.length);
+    into.data.forEach((ch, k) => expect(ch).toEqual(plain[k]));
+  });
+
   it('ASF: усі 28 треків — стерео 32 кГц, EA-XA R1, довжина як у заголовку, без перевантажень', () => {
     const raw = new Uint8Array(readFileSync(MUSIC));
     const viv = parseViv(raw);
