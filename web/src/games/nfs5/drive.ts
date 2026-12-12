@@ -1710,7 +1710,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       sw.pos.y = g ? g.y : sw.pos.y - 0.3;
       fxWheels[i].pos.y -= 0.3;
       fxWheels[i].slip = w.contact ? w.slip : 0;
-      fxWheels[i].surface = surfaceOf(w.material);
+      // Тип поверхні з даних траси; суперники без нього — за назвою текстури.
+      fxWheels[i].surface = w.surface > 1 ? w.surface : surfaceOf(w.material);
       sw.slip = fxWheels[i].slip;
       sw.surface = fxWheels[i].surface;
     }
