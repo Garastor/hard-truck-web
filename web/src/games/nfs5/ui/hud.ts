@@ -72,6 +72,8 @@ export interface HudInput {
   target?: { x: number; z: number; color?: string };
   /** 10 зон пошкоджень 0…100 (`Damage.zones`) — схема машини (HGraphicDamage); без них схеми немає. */
   damage?: ArrayLike<number>;
+  /** Напис посеред екрана в кутиках («Невірний шлях», hud.loc 18159) — блимає 1 с / 0,5 с, поки заданий. */
+  banner?: string;
 }
 
 export interface Hud {
@@ -84,6 +86,11 @@ export interface Hud {
 
 /** DISPLAYCOLORS 0 (0xCCFAB400) і підпис 0xFFB4B4B4 (0x41c740). */
 const AMBER = 'rgba(250,180,0,0.8)';
+/** Напис «Невірний шлях» (віджет 0x436ea0): колір 0xFFFAB400, кутики з плечем 5 пікс за 5 пікс від тексту. */
+const BANNER = 'rgb(250,180,0)';
+const BANNER_PAD = 5;
+const BANNER_ON = 1;
+const BANNER_OFF = 0.5;
 const AMBER_LINE = 'rgba(250,180,0,0.25)';
 const LABEL = 'rgb(180,180,180)';
 /** Сітка мінікарти 0x4CFFFFFF, крок 20 (запис +0x10C). */
@@ -475,6 +482,31 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     return layout;
   };
 
+  /**
+   * Напис у кутиках (0x436f70, розкладка 0x437360): шрифт табла UniversC12b, верх тексту — на середині екрана,
+   * по центру; 8 ліній по 1 пікс — 4 кутики (плече 5) на відстані 5 від тексту; блимає: видно 1 с, сховано 0,5 с
+   * (64/32 тіки). Світіння окремого немає — м'якість дають краї гліфів і масштаб.
+   */
+  let bannerText = '';
+  let bannerAt = 0;
+  const drawBanner = (vw: number, vh: number, text: string | undefined, t: number) => {
+    if (!text) return void (bannerText = '');
+    if (text !== bannerText) [bannerText, bannerAt] = [text, t];
+    if ((t - bannerAt) % (BANNER_ON + BANNER_OFF) >= BANNER_ON) return;
+    const w = big.measure(text);
+    const h = big.height;
+    const cx = Math.round(vw / 2), cy = Math.round(vh / 2);
+    big.draw(ctx, text, cx - w / 2, cy, BANNER);
+    const L = cx - w / 2 - BANNER_PAD, R = cx + w / 2 + BANNER_PAD;
+    const T = cy - BANNER_PAD, B = cy + h + BANNER_PAD;
+    const a = BANNER_PAD;
+    ctx.fillStyle = BANNER;
+    for (const [x, y, dx, dy] of [[L, T, 1, 1], [L, B, 1, -1], [R, T, -1, 1], [R, B, -1, -1]]) {
+      ctx.fillRect(dx > 0 ? x : x - a, dy > 0 ? y : y - 1, a, 1);
+      ctx.fillRect(dx > 0 ? x : x - 1, dy > 0 ? y : y - a, 1, a);
+    }
+  };
+
   const fmtTime = (t: number) => {
     const m = Math.floor(t / 60);
     const sec = t - m * 60;
@@ -508,6 +540,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       box(at.gear, 'передача', gear);
       drawMap(at.map, s, clock, L.phone);
       if (s.damage) drawDamage(at.damage, s.damage);
+      drawBanner(W / L.s, H / L.s, s.banner, clock);
       if (mirrorOn) drawMirrorFrame(at.mirror);
       if (s.best !== undefined) box(at.record, 'рекорд', fmtTime(s.best));
       // Без рекорду час — у його слоті, верхнім краєм урівень із дзеркалом і «місцем» (інакше висить на y 33).
