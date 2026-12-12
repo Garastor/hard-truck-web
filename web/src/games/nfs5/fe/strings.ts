@@ -292,6 +292,7 @@ export const OWN = {
   savImported: 'профіль завантажено',
   savReplaced: 'профіль оновлено з файлу',
   savBad: 'це не профіль Porsche Unleashed',
+  gameFiles: 'файли гри…',
   savExport: 'профіль у файл…',
   savExportHelp: 'зберегти гравця профілем оригінальної гри (.sav) — покласти в SaveData й продовжити в Porsche.exe',
   savExported: 'профіль збережено',

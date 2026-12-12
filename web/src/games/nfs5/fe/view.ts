@@ -264,10 +264,16 @@ export class FeView {
     }
     if (!this.safe.isConnected) document.body.append(this.safe);
     // Відступи читаються лише при зміні розміру (поворот, панелі браузера), не щокадру.
-    if (this.insetsFor !== `${cw}x${ch}`) {
+    // Бік бровки (оболонка, app/platform/notch.ts → `data-notch` на <html>): iOS у ландшафті дає однакові відступи
+    // з обох боків — з протилежного від бровки боку відступ не потрібен, сцена й бічні кнопки зсуваються від бровки
+    // (як у HT2). Поворот на 180° розміру не змінює — тому бік бровки теж у ключі.
+    const notch = document.documentElement.dataset.notch ?? '';
+    if (this.insetsFor !== `${cw}x${ch}:${notch}`) {
       const cs = getComputedStyle(this.safe);
       this.insets = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => parseFloat(v) || 0);
-      this.insetsFor = `${cw}x${ch}`;
+      if (notch === 'left') this.insets[1] = 0;
+      else if (notch === 'right') this.insets[3] = 0;
+      this.insetsFor = `${cw}x${ch}:${notch}`;
     }
     const [t, r, b, l] = this.insets;
     const aw = Math.max(1, cw - l - r);

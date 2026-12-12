@@ -53,6 +53,7 @@ import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired
 import { parseFac, type FacMission } from '../formats/fac';
 import { parseSav } from '../formats/sav';
 import { importSav } from './savImport';
+import { manageGameFiles } from './gameFiles';
 import { exportSav, savFileName } from './savExport';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
@@ -187,6 +188,13 @@ const OPT_PAGE: LayItem = {
     ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00'], ['dropshadow', '1']]),
 };
 
+/** «файли гри…» — повторний імпорт файлів гри (fe/gameFiles.ts; *власний пункт*), праворуч від кнопки сторінок. */
+const GAME_FILES: LayItem = {
+  index: 906, id: 'NFS5.GOTOBUTTON', name: 'ID_OWN_GAMEFILES',
+  props: new Map([['pos', '486,407'], ['width', '110'], ['height', '18'], ['stringID', '0'],
+    ['maincolor', '0xFFBC0000'], ['hovercolor', '0xffffBB00'], ['dropshadow', '1']]),
+};
+
 /** Гучність: 0…100 % кроком 10. */
 const VOLUME = Array.from({ length: 11 }, (_, i) => i / 10);
 
@@ -217,7 +225,7 @@ function displayLayout(settings: Layout): Layout {
 }
 
 function optionsLayout(settings: Layout): Layout {
-  const items: LayItem[] = [OPT_PAGE];
+  const items: LayItem[] = [OPT_PAGE, GAME_FILES];
   for (const it of settings.items) {
     if (it.id === 'NFS5.CarLogo') continue;
     const f = OPTION_FIELDS[it.props.get('accessor') ?? ''];
@@ -1707,6 +1715,7 @@ export async function runFrontEnd(
       return;
     }
     if (it === SAV_IMPORT) return void pickSav();
+    if (it.name === 'ID_OWN_GAMEFILES') return void manageGameFiles(ctx);
     if (it === SAV_EXPORT) return void saveSav();
     if (it === FREE) {
       s.opponents = 0;
@@ -2173,6 +2182,7 @@ export async function runFrontEnd(
           const row = [10702, 10701, 10700, 10706, 10705].indexOf(layNum(it, 'stringID', 0));
           if (row >= 0) return OWN.compareRows[row];
         }
+        if (it.name === 'ID_OWN_GAMEFILES') return OWN.gameFiles;
         if (it.name === 'ID_OWN_OPTPAGE') return name === 'display' ? OWN.optPageControls : OWN.optPageDisplay;
         const f = optField(it);
         return f ? (OWN[f.label] as string) : null;
