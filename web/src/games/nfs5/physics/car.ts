@@ -174,6 +174,8 @@ export class Car {
   gravityK = 1;
   clearance = 0;
   private readonly wheelAir = [false, false, false, false];
+  /** Поточний елемент поверхні на колесо (трекер `car+0x7bc + i·0xc4`). */
+  private readonly surf = [{ elem: -1 }, { elem: -1 }, { elem: -1 }, { elem: -1 }];
   /** Нормаль дороги під машиною. */
   readonly up = [0, 1, 0];
   /** Зсуви коліс від `pos` у системі машини: ліво (x), уперед (z). */
@@ -252,7 +254,15 @@ export class Car {
       // Ліво = (cos ψ, 0, −sin ψ), уперед = (sin ψ, 0, cos ψ).
       const x = this.pos[0] + ox * c + oz * s;
       const z = this.pos[2] - ox * s + oz * c;
-      const h = ground.height(x, z, top, this.hit);
+      // Гравець — поверхня з «липким» елементом на колесо (`0x474060`); запасна (`0x494480`) — якщо елемента немає чи
+      // він далі за 4 м від кузова. Суперники й стенд — промінь униз, як було.
+      let h: GroundHit | null = null;
+      if (this.bodyMotion && 'wheel' in ground) {
+        const wy = this.pos[1] + rotY(this.q, ox, -this.p.geo.wheelRadius, oz);
+        h = ground.wheel(x, z, wy, this.hit, this.surf[i]);
+        if (h && Math.abs(h.y - this.pos[1]) > 4) h = null;
+      }
+      if (!h) h = ground.height(x, z, top, this.hit);
       this.hits[i] = !!h;
       if (h) {
         this.heights[i] = h.y;
@@ -299,6 +309,7 @@ export class Car {
     this.gravityK = 1;
     this.clearance = 0;
     this.wheelAir.fill(false);
+    for (const c of this.surf) c.elem = -1;
     this.levelBody();
     this.onGround = true;
     this.gear = 1;
