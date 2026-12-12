@@ -32,6 +32,7 @@ import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Ve
 import { loadPaintKit } from './render/carPaint';
 import { articleTypeCode, buildCar, buildTrack, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
 import { randomDriver, type CarDriver, type DriverMode, type DriverView } from './render/carDriver';
+import { buildSkidMarks, type CarSkids } from './render/skidMarks';
 import type { ClrSection } from './formats/clr';
 import { createHud, type Hud } from './ui/hud';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
@@ -575,6 +576,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     source.read('Render/night.psh').catch(() => null),
   ]);
   const commonFsh = commonRaw ? parseFsh(commonRaw) : null;
+  // Сліди шин («Вигляд», render/skidMarks.ts): спільні смуги траси, на машину — свої (ширина смуги — 1,5 шини).
+  const skidMarks = commonFsh ? buildSkidMarks(commonFsh) : null;
+  if (skidMarks) scene.add(skidMarks.object);
+  const playerSkids = skidMarks?.car(sim.tireWidth) ?? null;
   // Ліхтарі траси (`Render/flare.dat`, «Вигляд»: render/trackFlares.ts, Docs/nfs5/look.md §10г).
   const flareRaw = await source.read('Render/flare.dat').catch(() => null);
   if (flareRaw && commonFsh) trackScene.flares.setArt(parseFlareDat(flareRaw), commonFsh);
@@ -612,7 +617,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
-  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number; rider: RiderState }
+  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number; rider: RiderState; skids: CarSkids | null }
   const opponents: Opponent[] = [];
   const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
@@ -691,7 +696,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
       oc.bodyMotion = false;
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc) });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
@@ -937,12 +942,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (path.pts.length > 1) resetOnPath(car);
     else placeOnSlice(nearestSlice(car.pos[0], car.pos[1], car.pos[2]));
     camInit = false;
+    playerSkids?.reset();
   };
   const exit = () => {
     if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
     renderer.setAnimationLoop(null);
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
+    skidMarks?.dispose();
     stopSound();
     if (musicOn) stopMusic();
     input.dispose();
@@ -1639,7 +1646,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const fxFwd = new THREE.Vector3();
   const fxVel = new THREE.Vector3();
   const fxWheels = [0, 1, 2, 3].map(() => ({ pos: new THREE.Vector3(), slip: 0, surface: 1 }));
-  const updateFx = (c: Car, fx: CarFx, root: THREE.Object3D, wheels: THREE.Object3D[], dt: number, heightPx: number, night: boolean, wet: boolean) => {
+  const skidWheels = [0, 1, 2, 3].map((i) => ({ pos: new THREE.Vector3(), slip: 0, surface: 1, front: i < 2 }));
+  const skidDir = new THREE.Vector3();
+  const skidHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
+  const updateFx = (c: Car, fx: CarFx, root: THREE.Object3D, wheels: THREE.Object3D[], dt: number, heightPx: number, night: boolean, wet: boolean, skids: CarSkids | null) => {
     root.updateMatrixWorld();
     fx.glares?.update(
       camera,
@@ -1649,17 +1659,26 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       }),
       simTime,
     );
-    if (!fx.particles) return;
+    if (!fx.particles && !skids) return;
     fxFwd.set(0, 0, 1).applyQuaternion(root.quaternion);
     fxVel.set(c.vel[0], c.vel[1], c.vel[2]);
     for (const n of wheels) {
       const i = (n.userData.front ? 0 : 2) + (n.userData.left ? 0 : 1);
       const w = c.wheels[i];
       n.getWorldPosition(fxWheels[i].pos);
+      // Сліди — точка на дорозі під колесом (не центр колеса).
+      const sw = skidWheels[i];
+      sw.pos.copy(fxWheels[i].pos);
+      const g = skids ? ground.height(sw.pos.x, sw.pos.z, sw.pos.y + 0.5, skidHit) : null;
+      sw.pos.y = g ? g.y : sw.pos.y - 0.3;
       fxWheels[i].pos.y -= 0.3;
       fxWheels[i].slip = w.contact ? w.slip : 0;
       fxWheels[i].surface = surfaceOf(w.material);
+      sw.slip = fxWheels[i].slip;
+      sw.surface = fxWheels[i].surface;
     }
+    if (skids) skids.update(skidWheels, skidDir.set(c.vel[0], 0, c.vel[2]), dt);
+    if (!fx.particles) return;
     fx.particles.update({ wheels: fxWheels, velocity: fxVel, forward: fxFwd, speed: c.forwardSpeed, wet }, dt, camera, heightPx);
   };
   const drawSize = new THREE.Vector2();
@@ -1674,7 +1693,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // Мокро — «опади 1» доріжки атмосфери > 0,1 (look.md §6д).
     const wet = (st?.atmosphere.precip1 ?? 0) > 0.1;
     const h = renderer.getDrawingBufferSize(drawSize).y;
-    updateFx(car, playerFx, carRoot, wheelNodes, dt, h, lightsOn, wet);
+    updateFx(car, playerFx, carRoot, wheelNodes, dt, h, lightsOn, wet, playerSkids);
     // Фари гравця на дорозі: ГІПОТЕЗА — горять уночі (як відблиски).
     lightOrigin.copy(carRoot.position);
     lightFwd.set(0, 0, 1).applyQuaternion(carRoot.quaternion);
@@ -1698,7 +1717,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       sirenFwd.set(Math.sin(cop.yaw), 0, Math.cos(cop.yaw));
     }
     trackScene.roadLights.siren(cop ? sirenOrigin : null, sirenFwd, UP, SIREN_SPIN * simTime);
-    for (const o of opponents) updateFx(o.car, o.fx, o.root, o.wheelNodes, dt, h, nightTrack, wet);
+    for (const o of opponents) updateFx(o.car, o.fx, o.root, o.wheelNodes, dt, h, nightTrack, wet, o.skids);
   };
 
   // Дальність огляду (formats/viewKey.ts): ключі `Track/<траса>_forward|backwards.key`, східчасті за зрізом камери;
@@ -1763,6 +1782,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   const draw = (dt: number) => {
     updateShadows();
+    skidMarks?.cull(camera);
     trackScene.update?.(camera, dt, viewDistanceAt(viewKey, cameraSlice(), viewLevel));
     if (atmosphere) {
       atmosphere.update(camera, dt);
@@ -1841,7 +1861,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (controls === 'auto') autopilot = true;
       else override = controls ?? null;
       const n = Math.round(sec / STEP);
-      for (let i = 0; i < n; i++) tick();
+      // Ефекти (сліди, частинки) — на кожен тік, як у кадрі гри.
+      for (let i = 0; i < n; i++) {
+        tick();
+        updateVisuals();
+        updateAllFx(STEP);
+      }
       override = null;
       autopilot = wasAuto;
       updateVisuals();
@@ -1901,6 +1926,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     teleport(i: number) {
       placeOnSlice(Math.max(0, Math.min(slices.length - 1, i)));
       camInit = false;
+      playerSkids?.reset();
       updateVisuals();
     },
     camera_(mode: CameraMode) {
