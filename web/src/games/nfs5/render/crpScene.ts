@@ -1576,6 +1576,25 @@ function concatGeometry(geos: THREE.BufferGeometry[], rects: (AtlasRect | null)[
   return out;
 }
 
+/** Текстури сферичної карти з `carcmn.fsh` — по одній на файл і режим (спільні для всіх машин). */
+const sphereCache = new WeakMap<Fsh, Map<boolean, [THREE.Texture, THREE.Texture] | null>>();
+function sphereTextures(cmn: Fsh | undefined, frontend: boolean): [THREE.Texture, THREE.Texture] | null {
+  if (!cmn) return null;
+  let byMode = sphereCache.get(cmn);
+  if (!byMode) sphereCache.set(cmn, (byMode = new Map()));
+  if (byMode.has(frontend)) return byMode.get(frontend)!;
+  const tex = (name: string) => {
+    const im = cmn.images.find((i) => i.name === name);
+    const t = im ? fshTexture(im) : null;
+    if (t) t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+    return t;
+  };
+  const [a, b] = frontend ? [tex('FE  '), tex('FESH')] : [tex('SPC2'), tex('SPC3')];
+  const out: [THREE.Texture, THREE.Texture] | null = a ? [a, b ?? a] : null;
+  byMode.set(frontend, out);
+  return out;
+}
+
 /** Машина: статті з найдокладнішим LOD (1, інакше найменший наявний), лише деталі вибраного стилю. */
 export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map<string, Fsh>, look: CarLook = {}): CarScene {
   // Наліпки гоночного номера (`Decal*`, геометрія 10) — тип 1, коли номер є (0x437b00, 0x4d1160: тип = номер ≥ 0).
@@ -1602,6 +1621,14 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const group = new THREE.Group();
   const materials = new Map<string, THREE.Material>();
   const light = createCarLight();
+  // Сферична карта (`R3DSpecularTextureLayer`, 0x441aa1, §6ш): рівні 1/2 — меню `FE  `/`FESH`, траса `SPC2`/`SPC3`
+  // (рівень 0 — `FEDU`/`SPC1`, порожні). Однаково для гравця й суперників.
+  const sphere = sphereTextures(shared.get('carcmn.fsh'), !!look.frontend);
+  if (sphere) {
+    light.sphereMap.value = sphere[0];
+    light.sphereMap2.value = sphere[1];
+    light.sphereOn.value = 1;
+  }
   // Матеріали — за тим, що їх розрізняє (сторінка, скло/тінь, салон, env), а не за номером у .crp: у машини
   // ≈30 номерів на ≈6 різних матеріалів, і злиття статей (mergeNodes) дає одну сітку на матеріал.
   const byKey = new Map<string, THREE.Material>();
