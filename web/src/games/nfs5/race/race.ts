@@ -168,8 +168,15 @@ export class Race {
       if (r.remote) continue;
       if (!r.player) r.driver.rubber = this.rubber(r);
       if (!r.player || autopilot || r.finish !== null) r.driver.drive(c, c.controls);
+      if (!go && r.player && !autopilot) {
+        // Відлік: гравець стоїть на нейтралі — газ крутить оберти, кермо повертає колеса (`Car.held`).
+        c.held = true;
+        c.step(ground, walls);
+        continue;
+      }
+      c.held = false;
       if (!go) {
-        // Відлік: машини стоять на решітці (в оригіналі гальмо притиснуте; тут без кроку фізики — інакше автомат
+        // Відлік: суперники стоять на решітці (в оригіналі гальмо притиснуте; тут без кроку фізики — інакше автомат
         // вмикає задню від гальма на місці).
         c.prevPos.splice(0, 3, ...c.pos);
         c.prevQ = c.q;

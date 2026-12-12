@@ -1302,6 +1302,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   /** Крок симуляції: керування з input (чи заданого override), фізика. */
   let simTime = 0;
   let origReplay: OriginalReplay | null = null;
+  /**
+   * Старт без гонки (вільна їзда — тип 0 без суперників, випробування Factory Driver): як в оригіналі — проліт, відлік і
+   * до тіку 448 машина стоїть (`0x49dd20` типу заїзду не перевіряє); газ крутить оберти, кермо повертає колеса.
+   */
+  const holdStart = () => !race && !origReplay && simTime < COUNTDOWN;
   const originalTrace: { orig: PoseSample; port: PoseSample }[] = [];
   let override: Partial<{ steer: number; throttle: number; brake: number; handbrake: boolean }> | null = null;
   /** Автопілот (клавіша O, `run(с, 'auto')`) — той самий водій, що в суперників. */
@@ -1570,6 +1575,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         if (missionPilot) avoidTraffic(missionPilot);
         (missionPilot ?? pilot).drive(car, c);
       }
+      car.held = holdStart();
       car.step(ground, walls);
       simTime += STEP;
       // Перекинулась і не встала сама (`0x40f740`) — на дорогу.
@@ -1591,6 +1597,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     c.throttle = override?.throttle ?? input.throttle;
     c.brake = override?.brake ?? input.brake;
     c.handbrake = override?.handbrake ?? input.handbrake;
+    car.held = holdStart();
     car.step(ground, walls);
     simTime += STEP;
     if (car.airTime > 2.5 || car.pos[1] < -500 || car.needsReset) resetCar();
@@ -1837,7 +1844,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const drawMirror = () => {
     const mr = lookHud?.mirrorRect();
     // До старту (проліт і відлік) дзеркала, як і табла, немає.
-    if (!mr || replay || paused || (race && !race.started)) return;
+    if (!mr || replay || paused || (race && !race.started) || holdStart()) return;
     const H = renderer.domElement.clientHeight;
     const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
     mirrorCam.aspect = mr.w / mr.h;
@@ -1860,8 +1867,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const NO_DAMAGE = new Array<number>(10).fill(0);
   const updateHud = () => {
     // До старту (тік 448) табла немає — лише проліт і відлік (`0x425950`).
-    const beforeGo = !!race && !race.started && !replay;
-    countdown?.update(race && !replay ? race.time : Infinity);
+    const beforeGo = (race ? !race.started : holdStart()) && !replay;
+    // Тест-драйви (типи 6/7/8) — без картинки й голосу відліку, хоч машина так само стоїть до тіку 448 (`0x4184f0`).
+    countdown?.update(testDrive || replay ? Infinity : race ? race.time : holdStart() ? simTime : Infinity);
+    if (!race && commentator) {
+      const cd = holdStart() ? Math.ceil(COUNTDOWN - simTime) : 0;
+      if (cd !== said.count && cd <= 3 && simTime < COUNTDOWN + 1) commentator.countdown(cd);
+      said.count = cd;
+    }
     // Пауза теж ховає табло (setPaused) — не відкривати його тут поверх меню паузи.
     for (const el of [hud, raceHud, lookHud?.element]) if (el) el.style.visibility = beforeGo || paused ? 'hidden' : '';
     if (lookHud) {
@@ -1939,7 +1952,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // Коментатор: відлік, коло, нове місце (утримане 3 с), фініш.
     if (commentator) {
       const cd = r.started ? 0 : Math.ceil(COUNTDOWN - r.time);
-      if (cd !== said.count && cd <= 3) commentator.countdown(cd);
+      if (cd !== said.count && cd <= 3 && !testDrive) commentator.countdown(cd);
       said.count = cd;
       const lap = r.path.loop ? r.lapOf(me) : 1;
       if (lap > said.lap && r.started && me.finish === null) commentator.lap(lap, r.laps);
@@ -2002,7 +2015,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const soundName = NFS5_ENGINE_SOUNDS.find((n) => n === (record?.sound ?? '').toLowerCase()) ?? null;
   const soundRaw = soundName && !params.has('mute') ? source.read(`Sounds/${soundName}.viv`).catch(() => null) : null;
   let commentator: Commentator | null = null;
-  const speechRaw = race && !params.has('mute') ? source.read(SPEECH_FILE).catch(() => null) : null;
+  const speechRaw = !params.has('mute') ? source.read(SPEECH_FILE).catch(() => null) : null;
   const startSound = async () => {
     window.removeEventListener('pointerdown', startSound);
     window.removeEventListener('keydown', startSound);
@@ -2021,8 +2034,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       out.gain.value = volumes().sound;
       out.connect(audio.destination);
       // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду.
-      // Коментатор (audio/commentator.ts) — лише в гонці.
-      if (race && speechRaw) {
+      // Коментатор (audio/commentator.ts): гонка; у вільній їзді — лише відлік.
+      if (speechRaw) {
         const sp = await speechRaw;
         if (sp) commentator = new Commentator(audio, out, parseViv(sp));
       }
