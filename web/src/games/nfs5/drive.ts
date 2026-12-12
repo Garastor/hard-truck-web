@@ -1617,7 +1617,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const mirrorCam = new THREE.PerspectiveCamera(40, 240 / 84, 1, camera.far);
   const drawMirror = () => {
     const mr = lookHud?.mirrorRect();
-    if (!mr || replay || paused) return;
+    // До старту (проліт і відлік) дзеркала, як і табла, немає.
+    if (!mr || replay || paused || (race && !race.started)) return;
     const H = renderer.domElement.clientHeight;
     const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
     mirrorCam.aspect = mr.w / mr.h;
@@ -1642,7 +1643,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // До старту (тік 448) табла немає — лише проліт і відлік (`0x425950`).
     const beforeGo = !!race && !race.started && !replay;
     countdown?.update(race && !replay ? race.time : Infinity);
-    for (const el of [hud, raceHud, lookHud?.element]) if (el) el.style.visibility = beforeGo ? 'hidden' : '';
+    // Пауза теж ховає табло (setPaused) — не відкривати його тут поверх меню паузи.
+    for (const el of [hud, raceHud, lookHud?.element]) if (el) el.style.visibility = beforeGo || paused ? 'hidden' : '';
     if (lookHud) {
       const me = race?.racers.find((x) => x.player);
       const st = race?.standings();
