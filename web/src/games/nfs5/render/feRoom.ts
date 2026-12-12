@@ -250,12 +250,30 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
 function carBox(group: THREE.Object3D): THREE.Box3 {
   const box = new THREE.Box3();
   const visit = (o: THREE.Object3D) => {
-    if (!o.visible || o instanceof THREE.SkinnedMesh) return;
+    // Відблиски фар (`glares`) — білборди, що повертаються до камери: після іншої кімнати їхні вершини стоять
+    // деінде й роздували габарит (машина ставала вбік від центру).
+    if (!o.visible || o instanceof THREE.SkinnedMesh || o.name === 'glares') return;
     if (o instanceof THREE.Mesh) box.expandByObject(o, false);
     else for (const ch of o.children) visit(ch);
   };
   visit(group);
   return box.isEmpty() ? new THREE.Box3().setFromObject(group) : box;
+}
+
+/**
+ * Поставити машину центром над початком, низом коліс на y = 0 (у власних осях); повертає її габарит (без відблисків
+ * фар). Спершу від'єднує від батька: габарит міряється у світових осях, а машина ще може висіти в обертовому
+ * утримувачі Car3d чи старої кімнати.
+ */
+export function seatOnFloor(group: THREE.Object3D): THREE.Box3 {
+  group.removeFromParent();
+  group.position.set(0, 0, 0);
+  group.rotation.set(0, 0, 0);
+  group.updateMatrixWorld(true);
+  const box = carBox(group);
+  const center = box.getCenter(new THREE.Vector3());
+  group.position.set(-center.x, -box.min.y, -center.z);
+  return box;
 }
 
 /** Осі оригіналу → three (z дзеркальна). */
@@ -374,12 +392,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
    * оригінал додає висоту car+0x3ac — точного збігу з нею не перевірено).
    */
   const seat = (c: CarScene, holder: THREE.Object3D) => {
-    c.group.position.set(0, 0, 0);
-    c.group.rotation.set(0, 0, 0);
-    c.group.updateMatrixWorld(true);
-    const box = carBox(c.group);
-    const center = box.getCenter(new THREE.Vector3());
-    c.group.position.set(-center.x, -box.min.y, -center.z);
+    const box = seatOnFloor(c.group);
     // Габарит (ГІПОТЕЗА: півширина/півдовжина car+0x3a8/+0x3b0 ≈ видимий габарит).
     const half = { w: (box.max.x - box.min.x) / 2, l: (box.max.z - box.min.z) / 2 };
     holder.add(c.group);

@@ -14,6 +14,7 @@ import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../rend
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
 import { DOOR_JOINTS, HATCH_JOINT, HEADLIGHT_JOINT, doorAxis, doorExtents, headerTurns, headlightExtent, turnJoint } from '../render/carDoors';
 import { buildCar, fshTexture, inStyle, shadowHalf, type CarScene } from '../render/crpScene';
+import { seatOnFloor } from '../render/feRoom';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
 export function paintKey(p: CarPaint | null): string {
@@ -162,12 +163,8 @@ export class Car3d {
     if (!r || !this.current) return;
     // Машину могла забрати 3D-кімната (fe/menuRoom.ts) — повернути, вирівняти як при показі.
     if (this.current.parent !== this.holder) {
-      this.current.rotation.set(0, 0, 0);
-      this.current.position.set(0, 0, 0);
-      this.current.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(this.current);
-      const c = box.getCenter(new THREE.Vector3());
-      this.current.position.set(-c.x, -box.min.y, -c.z);
+      // Габарит без відблисків фар і без батька-кімнати (render/feRoom.ts `seatOnFloor`).
+      seatOnFloor(this.current);
       this.holder.add(this.current);
     }
     this.holder.rotation.y = time * 0.35;
