@@ -38,7 +38,8 @@ const KEYS: Record<string, Action> = {
 const COMMANDS: Record<string, DriveCommand> = {
   KeyC: 'camera',
   KeyR: 'reset',
-  Escape: 'exit',
+  // Esc, як в оригіналі, — меню паузи (вихід — з нього).
+  Escape: 'pause',
   KeyA: 'gearUp',
   KeyZ: 'gearDown',
   KeyM: 'gearbox',
@@ -202,7 +203,7 @@ export class DriveInput {
       });
       root.append(b);
     };
-    cmd('✕', 'Вихід', 'exit', 10);
+    cmd('⏸', 'Пауза', 'pause', 10);
     cmd('🎥', 'Камера', 'camera', 66);
     cmd('⟲', 'На дорогу', 'reset', 122);
     parent.append(root);

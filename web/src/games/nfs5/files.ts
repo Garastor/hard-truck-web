@@ -216,7 +216,9 @@ export const NFS5_MENU_FILES: string[] = [
     'Univers24b.ffn', 'Univers45b.FFN', 'Univers7b.ffn', 'Univers8b.ffn', 'UniversC11b.ffn', 'UniversC11m.ffn',
     'UniversC12b.ffn', 'curve4backgrd.fsh', 'optwht2.fsh', 'Extras.fsh', 'Chwhtblkbg.fsh', 'logoAn.fsh',
     'timeline.fsh', 'weeicons.fsh', 'ALLdrivr.fsh', 'FactoryPeople.fsh', 'License.fsh', 'License2.fsh', 'License3.fsh',
-    'License4.fsh', 'LicenseShadow.fsh', 'leader.fsh', 'FDmaps.fsh', 'PopUp.fsh', 'careertabs.fsh'].map((f) => `FEData/Art/${f}`),
+    'License4.fsh', 'LicenseShadow.fsh', 'leader.fsh', 'FDmaps.fsh', 'PopUp.fsh', 'careertabs.fsh',
+    // Екран завантаження заїзду (ui/loading.ts).
+    'era0.fsh', 'era1.fsh', 'era2.fsh', 'era3.fsh'].map((f) => `FEData/Art/${f}`),
   ...['GameSetup', 'ScreenMovieOval', 'screenempty', 'ScreenFullOval', 'ScreenOptionOval', 'ScreenDarkOval',
     'singleplayer', 'QuickRace', 'locationQK', 'settings', 'bottombar', 'carcompare', 'trackrecords',
     'tournament', 'garage', 'dealership', 'prerace', 'chronicle', 'chroniclepicture', 'chroniclemedia',

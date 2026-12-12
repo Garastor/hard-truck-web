@@ -35,6 +35,7 @@ import { randomDriver, type CarDriver, type DriverMode, type DriverView } from '
 import { buildSkidMarks, type CarSkids } from './render/skidMarks';
 import type { ClrSection } from './formats/clr';
 import { createHud, type Hud } from './ui/hud';
+import { createPauseMenu } from './ui/pauseMenu';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
 import { currentPlayerName, currentProfile } from './fe/profiles';
 import { initMusic, pauseMusic, playMusic, resumeMusic, stopMusic, volumes } from './fe/music';
@@ -992,6 +993,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const exit = () => {
     if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
     renderer.setAnimationLoop(null);
+    pauseMenu.dispose();
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
@@ -1008,6 +1010,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     style.remove();
     window.removeEventListener('resize', resize);
     opts.onExit();
+  };
+  // Меню паузи оригіналу (ui/pauseMenu.ts): Esc/P і кнопка ⏸ на телефоні. Пауза зупиняє фізику, таймер, звук
+  // двигуна й сирену (AudioContext), музику; рестарт — той самий заїзд заново (адреса їзди та сама).
+  const pauseMenu = createPauseMenu(source, { resume: () => setPaused(false), restart: () => location.reload(), exit: () => exit() }, volumes().sound);
+  const setPaused = (p: boolean) => {
+    if (p === paused) return;
+    paused = p;
+    if (musicOn) (paused ? pauseMusic : resumeMusic)();
+    if (audio) void (paused ? audio.suspend() : audio.resume());
+    // Табло й дзеркало на паузі сховані (знімок оригіналу).
+    for (const el of [hud, raceHud, msg, lookHud?.element]) if (el) el.style.visibility = paused ? 'hidden' : '';
+    if (paused) pauseMenu.open();
+    else pauseMenu.close();
   };
   input.onCommand = (c: DriveCommand) => {
     if (c === 'camera') {
@@ -1026,10 +1041,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       car.automatic = false;
       car.shift(car.gear - 1);
     } else if (c === 'gearbox') car.automatic = !car.automatic;
-    else if (c === 'pause') {
-      paused = !paused;
-      if (musicOn) (paused ? pauseMusic : resumeMusic)();
-    }
+    else if (c === 'pause') setPaused(!paused);
     else if (c === 'autopilot') autopilot = !autopilot;
     else if (c === 'lights') lightsOn = !lightsOn;
   };
@@ -1532,7 +1544,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const mirrorCam = new THREE.PerspectiveCamera(40, 240 / 84, 1, camera.far);
   const drawMirror = () => {
     const mr = lookHud?.mirrorRect();
-    if (!mr || replay) return;
+    if (!mr || replay || paused) return;
     const H = renderer.domElement.clientHeight;
     const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
     mirrorCam.aspect = mr.w / mr.h;
@@ -1745,7 +1757,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const onVisibility = () => {
     if (!audio) return;
     if (document.hidden) void audio.suspend();
-    else void audio.resume();
+    else if (!paused) void audio.resume();
   };
   document.addEventListener('visibilitychange', onVisibility);
 

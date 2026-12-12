@@ -46,7 +46,15 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
     if (cars) opts.opponentCars = cars;
     const drivers = parseIdList(params.get('opponentDrivers'));
     if (drivers) opts.opponentDrivers = drivers;
-    return (await import('./drive')).runDrive(ctx, source, opts);
+    // Екран завантаження оригіналу (ui/loading.ts): прогрес — за етапами `setStatus` їзди й прочитаними файлами.
+    const { createLoadingScreen } = await import('./ui/loading');
+    const loading = createLoadingScreen(source, 'ЗАВАНТАЖУЮ');
+    try {
+      return await (await import('./drive')).runDrive({ ...ctx, setStatus: (t) => loading.status(t) }, loading.source, opts);
+    } catch (e) {
+      loading.remove();
+      throw e;
+    }
   }
   if (mode === 'fe') {
     const start = (o: Omit<DriveOptions, 'onExit'>) => {
