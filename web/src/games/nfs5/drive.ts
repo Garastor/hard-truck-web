@@ -65,6 +65,7 @@ import { parseCop } from './formats/cop';
 import { Damage } from './physics/damage';
 import { hudText } from './race/hudText';
 import { Commentator, SPEECH_FILE, raceGap } from './audio/commentator';
+import { finishStage } from './race/finishFlow';
 import { SIREN_FILE, Siren } from './audio/siren';
 import { MissionRun, courseRoute, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
@@ -309,6 +310,10 @@ const HUD_CSS = `
 .nfs5-res { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 16; pointer-events: none;
   color: #fff; background: #000a; padding: 10px 16px; border-radius: 6px; font: 600 15px system-ui, sans-serif; }
 .nfs5-res td { padding: 2px 8px; }
+.nfs5-next { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 17;
+  min-width: 140px; padding: 10px 24px; color: #fff; background: #b00c; border: 2px solid #fc3; border-radius: 6px;
+  font: 700 18px system-ui, sans-serif; text-transform: uppercase; text-shadow: 0 1px 2px #000; cursor: pointer; }
+.nfs5-next[hidden] { display: none; }
 .nfs5-res .head { font-size: 13px; opacity: .8; text-transform: uppercase; }
 .nfs5-res p { max-width: min(80vw, 520px); margin: 6px auto 10px; font-size: 16px; font-weight: 500; }
 .nfs5-dbg { position: fixed; left: calc(8px + var(--sal, env(safe-area-inset-left))); top: calc(8px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
@@ -1189,10 +1194,27 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const results = document.createElement('div');
   results.className = 'nfs5-res';
   results.hidden = true;
+  // «Далі» після фінішу чи кінця випробування — вихід у меню з результатом (Enter/пробіл на ПК).
+  const nextBtn = document.createElement('button');
+  nextBtn.className = 'nfs5-next';
+  nextBtn.textContent = 'далі';
+  nextBtn.hidden = true;
+  nextBtn.addEventListener('click', () => exit());
+  const nextKey = (e: KeyboardEvent) => {
+    if (!nextBtn.hidden && (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space')) {
+      e.preventDefault();
+      exit();
+    }
+  };
+  const showNext = () => {
+    if (!nextBtn.hidden) return;
+    nextBtn.hidden = false;
+    window.addEventListener('keydown', nextKey);
+  };
   const dbg = document.createElement('div');
   dbg.className = 'nfs5-dbg';
   dbg.hidden = !params.has('debug');
-  document.body.append(style, hud, raceHud, msg, results, dbg);
+  document.body.append(style, hud, raceHud, msg, results, nextBtn, dbg);
   // Табло «Вигляду» (ui/hud.ts, DashHud): шкали, передача, місце, коло, час, мінікарта. Не вдалося — HTML-табло.
   let lookHud: Hud | null = null;
   /** Схема пошкоджень на табло (`nfs5.fe.v1.hudDamage`). */
@@ -1273,6 +1295,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     raceHud.remove();
     msg.remove();
     results.remove();
+    nextBtn.remove();
+    window.removeEventListener('keydown', nextKey);
     dbg.remove();
     style.remove();
     window.removeEventListener('resize', resize);
@@ -1682,7 +1706,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (ev.includes('done')) say(r.failed ? `Не встигли: ${fmt(r.total)}` : `Пройдено: ${fmt(r.total)}`);
     if (ev.includes('timeout')) say('Час вийшов');
     if (ev.includes('damaged')) say('Машину пошкоджено');
-    if (r.finished || r.failed) writeResult(true);
+    if (r.finished || r.failed) {
+      writeResult(true);
+      showNext();
+    }
   };
   const updateCones = (dt: number) => {
     for (const v of coneViews) {
@@ -2065,18 +2092,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';
     // Тест-драйв: підсумків немає (0x426c90) — через 3 с після фінішу назад у меню (ГІПОТЕЗА: оригінал на фініші не розібрано).
-    if (testDrive && me.finish !== null && r.raceTime - me.finish > 3 && !shownResults) {
+    // Після фінішу (race/finishFlow.ts): таблиця й кнопка «далі» в меню; тест-драйв — вихід.
+    const stage = finishStage({ testDrive: !!testDrive, finish: me.finish, raceTime: r.raceTime, allDone: r.done });
+    if (stage === 'exit' && !shownResults) {
       shownResults = true;
       exit();
       return;
     }
-    if (!testDrive && me.finish !== null && (r.done || r.raceTime - me.finish > 3)) {
-      if (!shownResults || r.done) {
-        results.innerHTML = missionNote + '<table>' + st.map((x, i) =>
-          `<tr><td>${i + 1}</td><td>${x.name}</td><td>${x.finish !== null ? fmt(x.finish) : '—'}</td></tr>`).join('') + '</table>';
-        results.hidden = false;
-        shownResults = true;
-      }
+    if (stage === 'results' && (!shownResults || r.done)) {
+      results.innerHTML = missionNote + '<table>' + st.map((x, i) =>
+        `<tr><td>${i + 1}</td><td>${x.name}</td><td>${x.finish !== null ? fmt(x.finish) : '—'}</td></tr>`).join('') + '</table>';
+      results.hidden = false;
+      shownResults = true;
+      showNext();
     }
   };
 
