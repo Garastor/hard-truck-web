@@ -24,6 +24,9 @@ import type { CarScene } from './crpScene';
 /** Курсор над машиною: рука на дверцятах, рука-підйом на кришці, вказівник на даху, лупа «+» (у салон) і «−» (назовні). */
 export type DoorCursor = 'door' | 'lift' | 'roof' | 'zoomIn' | 'zoomOut';
 
+/** Суглоб фар, що піднімаються (`HeadLight`, `GlareHeadLight` 914/928/944): поворот навколо x статті на `headlightextent`. */
+export const HEADLIGHT_JOINT = 0x11;
+
 /** Суглоби дверцят (6, 7), капота (8) і багажника (9). */
 export const DOOR_JOINTS: ReadonlySet<number> = new Set([6, 7, 8, 9]);
 
