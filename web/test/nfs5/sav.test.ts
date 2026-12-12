@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { accessorInt, carInfo, parseSav, SAV_FAC_RECORD, SAV_TRN_RECORD, writeSav } from '@nfs5/formats/sav';
 import { importSav } from '@nfs5/fe/savImport';
+import { exportSav, latinName, savFileName } from '@nfs5/fe/savExport';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import { parseFac } from '@nfs5/formats/fac';
 import { parsePrt } from '@nfs5/formats/prt';
@@ -92,5 +93,48 @@ describe.skipIf(!has)('NFS5: імпорт профілю оригіналу в �
         }
       }
     }
+  });
+});
+
+describe.skipIf(!has)('NFS5: експорт гравця порту в профіль оригіналу', () => {
+  const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
+  const raw = () => ({
+    cars: parseCarDb(read('FEData/Data/nfs5.car')),
+    parts: parsePrt(read('FEData/Data/nfs5.prt')),
+    events: parseTrn(read('FEData/Data/nfs5.trn')),
+    missions: parseFac(read('FEData/Data/nfs5.fac')),
+    fac: read('FEData/Data/nfs5.fac'),
+    trn: read('FEData/Data/nfs5.trn'),
+    car: read('FEData/Data/nfs5.car'),
+  });
+
+  it('новий гравець — ті самі блоки, що в шаблоні оригіналу (крім імені й налаштувань меню)', () => {
+    const t = parseSav(read('SaveData/XXDefXX.sav'));
+    const s = parseSav(exportSav({ name: 'Taras', picture: 2, career: null, factory: null }, raw()));
+    expect(s.order).toEqual(t.order);
+    expect(s.missions).toEqual(t.missions);
+    expect(s.tournament).toEqual(t.tournament);
+    expect(s.used).toEqual(t.used);
+    expect(s.parts).toEqual(t.parts);
+    expect(s.personalities).toEqual(t.personalities);
+    expect(s.knockout).toEqual(t.knockout);
+    expect(s.cd).toEqual(t.cd);
+    expect({ ...s.player, name: '', netName: '', portrait: 8 }).toEqual(t.player);
+    expect(s.accessors).toEqual([]);
+  });
+
+  it.skipIf(!others.length)('профіль з прогресом: імпорт → експорт → імпорт дає того самого гравця', () => {
+    const d = raw();
+    for (const f of others) {
+      const a = importSav(parseSav(read(join('SaveData', f))), d);
+      const b = importSav(parseSav(exportSav(a, d)), d);
+      expect({ ...b, name: a.name }).toEqual(a);
+    }
+  });
+
+  it('ім\'я латиницею для оригіналу', () => {
+    expect(latinName('Тарас')).toBe('Taras');
+    expect(latinName('Їжак')).toBe('Yizhak');
+    expect(savFileName({ name: 'гравець', picture: 3, career: null, factory: null })).toBe('3hravets.sav');
   });
 });

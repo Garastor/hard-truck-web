@@ -292,6 +292,9 @@ export const OWN = {
   savImported: 'профіль завантажено',
   savReplaced: 'профіль оновлено з файлу',
   savBad: 'це не профіль Porsche Unleashed',
+  savExport: 'профіль у файл…',
+  savExportHelp: 'зберегти гравця профілем оригінальної гри (.sav) — покласти в SaveData й продовжити в Porsche.exe',
+  savExported: 'профіль збережено',
   // Повтори заїздів (loadreplay.lay; запис — race/replay.ts)
   replayNone: 'повторів ще немає: кожна гонка записується сама',
   replayKillAsk: 'вилучити повтор?',

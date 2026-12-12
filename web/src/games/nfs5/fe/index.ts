@@ -53,6 +53,7 @@ import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired
 import { parseFac, type FacMission } from '../formats/fac';
 import { parseSav } from '../formats/sav';
 import { importSav } from './savImport';
+import { exportSav, savFileName } from './savExport';
 import { RANK_TITLE, finished as factoryFinished, newFactory, playable, settleMission, type FactoryState } from './factory';
 import {
   MAX_PLAYERS, NAME_MAX, createPlayer, currentProfile, loadPlayers, nameProblem, removePlayer, savePlayers, updateProfile, type Profile,
@@ -837,6 +838,8 @@ export async function runFrontEnd(
   const KO_NEW = ownButton('ID_OWN_KONEW', 9, 143, 152);
   /** «профіль з файлу…» на екрані гравців (selectname) — імпорт `SaveData/*.sav` оригіналу (*власний пункт*). */
   const SAV_IMPORT = ownButton('ID_OWN_SAVIMPORT', 9, 344, 152);
+  /** «профіль у файл…» — експорт вибраного гравця в `.sav` оригіналу (*власний пункт*). */
+  const SAV_EXPORT = ownButton('ID_OWN_SAVEXPORT', 9, 368, 152);
 
   // Factory Driver: вибране завдання, хто дає брифінг, команда (профілі 3501…: ім'я, посада, вік, опис).
   const mission = (): FacMission | null => (fs ? missions[Math.min(fs.selected, missions.length - 1)] ?? null : null);
@@ -1300,6 +1303,19 @@ export async function runFrontEnd(
     };
     input.click();
   };
+  /** Експорт вибраного гравця в `.sav` оригіналу (завантаження файлу). */
+  const saveSav = async () => {
+    const prof = currentProfile();
+    if (!prof) return void say(OWN.playerNeed);
+    const [fac, trn, car] = await Promise.all(['nfs5.fac', 'nfs5.trn', 'nfs5.car'].map((f) => assets.read('Data', f)));
+    const bytes = exportSav(prof, { cars: assets.cars, parts: assets.parts, events, missions, fac, trn, car });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/octet-stream' }));
+    a.download = savFileName(prof);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    say(`${OWN.savExported}: ${a.download}`, 2600);
+  };
   const soon = () => say(OWN.soon, 1400);
 
   // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
@@ -1691,6 +1707,7 @@ export async function runFrontEnd(
       return;
     }
     if (it === SAV_IMPORT) return void pickSav();
+    if (it === SAV_EXPORT) return void saveSav();
     if (it === FREE) {
       s.opponents = 0;
       save(s);
@@ -2110,7 +2127,7 @@ export async function runFrontEnd(
     if (name === 'single' && !layout.items.includes(FREE)) layout.items.push(FREE);
     if (name === 'factory' && !layout.items.includes(MISSION_PICK)) layout.items.unshift(MISSION_PICK);
     if (KO_SCREENS.includes(name) && name !== 'koinfo' && !layout.items.includes(KO_NEW)) layout.items.unshift(KO_NEW);
-    if (name === 'players' && !layout.items.includes(SAV_IMPORT)) layout.items.push(SAV_IMPORT);
+    if (name === 'players' && !layout.items.includes(SAV_IMPORT)) layout.items.push(SAV_IMPORT, SAV_EXPORT);
     net?.layout(name, layout);
     if (name === 'compare') void loadSpecs();
     if (name === 'dealer' || name === 'garage' || name === 'location') {
@@ -2150,6 +2167,7 @@ export async function runFrontEnd(
         if (it === MISSION_PICK) return OWN.factMission;
         if (it === KO_NEW) return OWN.koNew;
         if (it === SAV_IMPORT) return OWN.savImport;
+        if (it === SAV_EXPORT) return OWN.savExport;
         if (it.name === 'ID_OWN_OPTIONSHEADER') return OWN.options;
         if (name === 'compare' && it.id === 'REAL.LABEL') {
           const row = [10702, 10701, 10700, 10706, 10705].indexOf(layNum(it, 'stringID', 0));
@@ -2162,6 +2180,7 @@ export async function runFrontEnd(
       helpText: (it) => {
         if (it === FREE) return OWN.freeRideHelp;
         if (it === SAV_IMPORT) return OWN.savImportHelp;
+        if (it === SAV_EXPORT) return OWN.savExportHelp;
         if (it === MISSION_PICK) return OWN.factNoDrive;
         const f = optField(it);
         return f ? (OWN[f.help] as string) : null;
