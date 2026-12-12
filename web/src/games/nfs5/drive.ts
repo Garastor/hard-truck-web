@@ -652,7 +652,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
   // Доставка Factory Driver — завжди з трафіком і міліцією (текст 3090: «міліція не зупиняє, але заважає»).
-  const trafficWanted = delivery || (opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0)) > 0;
+  // Рівень трафіку 0…3 (меню «Трафік»: немає / мало / середньо / багато; `&traffic=N`).
+  const trafficLevel = opts.traffic ?? (params.has('traffic') ? Number(params.get('traffic')) : readFeOptions().traffic ?? 0);
+  const trafficWanted = delivery || trafficLevel > 0;
   // Міліція з `.cop` (race/traffic.ts «Поява»): позиція запису — номер зрізу; точки — лише на маршруті заїзду,
   // записи на інших гілках і за межами зрізів (autobahn 4100, castle 3700) не спрацьовують.
   const copsOn = !testDrive && (delivery || (opts.cops ?? params.get('cops') === '1'));
@@ -690,7 +692,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       )
     ).filter((m): m is NonNullable<typeof m> => !!m);
     if (models.length) {
-      const count = !trafficWanted ? 0 : delivery ? 12 : testDrive ? TEST_DRIVE_TRAFFIC : 10;
+      // Кількість (реверс 0x4fc0b0, 0x4ecf00): швидка гонка — рівень × 2,5 → 0 / 2 / 5 / 7; учасників разом ≤ 9.
+      const count = !trafficWanted ? 0 : delivery ? 12 : testDrive ? TEST_DRIVE_TRAFFIC
+        : Math.min(Math.floor(Math.min(3, trafficLevel) * 2.5), Math.max(0, 8 - opponents.length));
       const pool = copSpots.length > 0 && models[models.length - 1].name.startsWith('cop');
       const sizes: { halfLen: number; halfWid: number }[] = [];
       const scenes = models.map((m) => {

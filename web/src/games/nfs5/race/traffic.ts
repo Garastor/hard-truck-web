@@ -152,6 +152,8 @@ export class Traffic {
   /** До наступної появи трафіку, с; N для таблиці затримок. */
   private trafficWait = 0;
   private readonly density: number;
+  /** Машин трафіку (без міліції з пулу): одночасно на дорозі — не більше min(5, N). */
+  private readonly total: number;
 
   constructor(
     private readonly path: Path,
@@ -169,6 +171,7 @@ export class Traffic {
       });
     }
     this.density = Math.min(TRAFFIC_DELAY.length - 1, count);
+    this.total = count;
   }
 
   /** Точки появи міліції з `.cop` (k — індекс точки шляху); records — записів у файлі (для шансу). */
@@ -366,7 +369,7 @@ export class Traffic {
       if (this.trafficWait <= 0) {
         this.trafficWait = (Math.floor(this.random() * TRAFFIC_DELAY[this.density]) + 1) / 64;
         const active = this.cars.filter((c) => !c.hidden && !c.pooled).length;
-        if (active < TRAFFIC_ACTIVE) {
+        if (active < Math.min(TRAFFIC_ACTIVE, this.total)) {
           const p = this.at(ps);
           this.spawnTraffic(ps, player.vel[0] * p.fx + player.vel[2] * p.fz);
         }
@@ -411,7 +414,9 @@ export class Traffic {
       c.s += c.dir * c.speed * dt;
       // Зникнення (`0x407030`): далі 400 від усіх учасників (max + 0,25·min) чи біля кінців некільцевої траси;
       // запобіжник порту — затиснута машиною гонки довше TRAFFIC_BLOCKED.
-      const far = all.every((a) => {
+      // Список «учасників» оригіналу (0x5e8b10) — гравці; суперники в ньому лише з міліцією (`COPS`).
+      const watchers = this.cops.size ? all : [player];
+      const far = watchers.every((a) => {
         const dx = Math.abs(c.x - a.pos[0]), dz = Math.abs(c.z - a.pos[2]);
         return Math.max(dx, dz) + 0.25 * Math.min(dx, dz) > (c.pooled ? COP_LOSE : TRAFFIC_LOSE);
       });
