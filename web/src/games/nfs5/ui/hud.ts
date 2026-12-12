@@ -351,7 +351,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
 
   /**
    * Схема пошкоджень 127×105 (HGraphicDamage 0x421e00): силует CarN двічі (низ — дзеркально) у (5, 4), шматки
-   * кольору рівня зони; легенда «0%»/«100%» курсивом `unviers9bi` на y = 60, смуга з 3 ліній через піксель
+   * кольору рівня зони; легенда «0%»/«100%» курсивом `unviers9bi` на y = 60, смуга з 4 ліній (крайні тонші)
    * (зелений → жовтий → червоний, α 0xB2), підпис «пошкодження» з рискою.
    */
   const drawDamage = (r: Rect, zones: ArrayLike<number>) => {
@@ -379,14 +379,16 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     const f = italic ?? big;
     f.draw(ctx, '0%', r.x + 5, r.y + 60, AMBER);
     f.draw(ctx, '100%', r.x + r.w - 6 - f.measure('100%'), r.y + 60, AMBER);
-    const by = r.y + 64 + f.height;
+    // Y+64+h, h — висота курсиву оригіналу (≈10); наш шрифт вищий, і смуга налазила на риску підпису.
+    const by = r.y + 64 + Math.min(10, f.height);
     const g = ctx.createLinearGradient(r.x + 5, 0, r.x + r.w - 5, 0);
     g.addColorStop(0, 'rgba(5,130,40,0.7)');
     g.addColorStop(0.5, 'rgba(255,255,0,0.7)');
     g.addColorStop(1, 'rgba(220,25,5,0.7)');
     ctx.fillStyle = g;
-    // Лічильник +0x40 = 6 іде кроком 2 (рядки y, y+2, y+4): на кадрі оригіналу смуга ≈ 6 пікселів при 640×480, не 11.
-    for (let k = 0; k < 6; k += 2) ctx.fillRect(r.x + 5, by + k, r.w - 10, 1);
+    // На кадрі оригіналу (72.png) — 4 лінії ≈ 7 пікселів заввишки при 640×480: крайні тонші, дві центральні товщі
+    // (так виглядають лінії через піксель, розтягнуті з 640×480 на екран). Згори вниз: тонка, товща, товща, тонка.
+    for (const [dy, h] of [[0, 0.6], [1.8, 1.2], [3.8, 1.2], [6, 0.6]]) ctx.fillRect(r.x + 5, by + dy, r.w - 10, h);
     const ly = r.y + r.h - 2 - big.height;
     hline(r.x, r.x + r.w, ly - 2, AMBER_LINE);
     big.draw(ctx, 'пошкодження', r.x + 5, ly, LABEL);
