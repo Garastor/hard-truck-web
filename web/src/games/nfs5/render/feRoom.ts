@@ -512,7 +512,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     room.setCar = (c) => {
       // Інша машина — усе зачинено, камера назовні; та сама (повторний показ) — стан лишається.
       if (c !== car) {
-        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents) : null;
+        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents, c.doorAxis ?? null) : null;
         if (garage) garage.onEvent = (e) => room.onSound?.(GARAGE_SFX[e]);
       }
       carHolder.clear();

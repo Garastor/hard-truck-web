@@ -10,7 +10,7 @@
  *   капот), решта — дверцята 2. Дах кабріолетів (зона 0) не відтворено.
  * - Дверцята (0x4c0520): стан 0…255 лінійно — відчинити за 77 тактів, зачинити за 99 (такт — 1/128 с); кут суглоба
  *   6 = стан/255·0,15 оберта навколо y, суглоба 7 — з мінусом (вісь `dooraxis` з `.tpg`, типово y; нетипова лише в
- *   gt1 — не відтворено).
+ *   gt1 — `-181.992,305.564,550.95`, двері-«крила» вгору й уперед; для суглоба 7 x осі дзеркалиться).
  * - Капот і багажник (0x439a00…0x439bd0, 0x438440): кут суглоба 8/9 навколо x лінійно за 1 с до `hoodextent` /
  *   `trunkextent` з `[header]` `.tpg` (типово 0,15 і −0,15) і назад до 0; повторний клік чекає, доки скінчиться
  *   логічний стан (капот 89 тактів, багажник 143 / 102).
@@ -60,12 +60,17 @@ export function garageZone(f: number, x: number, left: number, right: number): 1
 }
 
 const rot = new THREE.Matrix4();
+const axisV = new THREE.Vector3();
 
-/** Повернути суглоб `joint` машини на `turns` обертів навколо локальної осі `axis` (z оригіналу — дзеркальна). */
-export function turnJoint(car: CarScene, joint: number, axis: 'x' | 'y', turns: number): void {
+/**
+ * Повернути суглоб `joint` машини на `turns` обертів навколо локальної осі `axis` (x, y чи вектор в осях оригіналу; z
+ * оригіналу — дзеркальна: вісь (x, y, −z), кут — з мінусом, як і для x, y).
+ */
+export function turnJoint(car: CarScene, joint: number, axis: 'x' | 'y' | readonly [number, number, number], turns: number): void {
   const a = turns * 2 * Math.PI;
   if (axis === 'x') rot.makeRotationX(-a);
-  else rot.makeRotationY(-a);
+  else if (axis === 'y') rot.makeRotationY(-a);
+  else rot.makeRotationAxis(axisV.set(axis[0], axis[1], -axis[2]).normalize(), -a);
   for (const j of car.joints) {
     if (j.joint !== joint) continue;
     j.node.matrix.multiplyMatrices(j.base, rot);
@@ -99,6 +104,8 @@ export class GarageCar {
   constructor(
     readonly car: CarScene,
     private extents: { hood: number; trunk: number } = { hood: GARAGE.hoodExtent, trunk: GARAGE.trunkExtent },
+    /** `dooraxis` з `.tpg` (осі оригіналу); null — типова y. */
+    private axis: readonly [number, number, number] | null = null,
   ) {}
 
   cursor(zone: number): DoorCursor {
@@ -153,8 +160,10 @@ export class GarageCar {
         if (!open) this.onEvent?.(`${KIND[i]}Shut` as GarageEvent);
       }
     }
-    turnJoint(this.car, 6, 'y', (this.st[1] / 255) * GARAGE.doorTurns);
-    turnJoint(this.car, 7, 'y', (-this.st[2] / 255) * GARAGE.doorTurns);
+    // Вісь дверей зони 2 — дзеркальна за x (0x43c830).
+    const ax = this.axis;
+    turnJoint(this.car, 6, ax ?? 'y', (this.st[1] / 255) * GARAGE.doorTurns);
+    turnJoint(this.car, 7, ax ? [-ax[0], ax[1], ax[2]] : 'y', (-this.st[2] / 255) * GARAGE.doorTurns);
     for (const [j, l] of this.lid) {
       const p = Math.min(1, Math.max(0, (ticks - l.t0) / (GARAGE.lidSeconds * 128)));
       l.now = l.from + (l.to - l.from) * p;
@@ -163,6 +172,12 @@ export class GarageCar {
     const s = Math.min(1, Math.max(0, (ticks - this.insideT) / GARAGE.cabinTicks));
     this.zoom = this.inside ? s : 1 - s;
   }
+}
+
+/** Вісь дверей `dooraxis=x,y,z` з `[header]` `.tpg` (осі оригіналу); null — типова (0, 1, 0). */
+export function doorAxis(header: ReadonlyMap<string, string> | undefined): [number, number, number] | null {
+  const v = header?.get('dooraxis')?.split(',').map(Number);
+  return v && v.length === 3 && v.every(Number.isFinite) && Math.hypot(...v) > 0 ? [v[0], v[1], v[2]] : null;
 }
 
 /** `hoodextent` / `trunkextent` з `[header]` `.tpg` (оберти; без них — типові). */
