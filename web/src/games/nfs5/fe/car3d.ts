@@ -9,10 +9,12 @@ import type { FileSource } from '@shared/source';
 import { NFS5_CAR_SHARED } from '../files';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
+import type { PartRecord } from '../formats/prt';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
 import { DOOR_JOINTS, HATCH_JOINT, HEADLIGHT_JOINT, doorAxis, doorExtents, headerTurns, headlightExtent, turnJoint } from '../render/carDoors';
+import { partLooks, partsStyle } from '../render/carParts';
 import { buildCar, fshTexture, inStyle, shadowHalf, type CarScene } from '../render/crpScene';
 import { seatOnFloor } from '../render/feRoom';
 
@@ -58,8 +60,9 @@ export class Car3d {
    * Показати машину (crp — модель, style — номер стилю з 0, paint — фарба за оригіналом: кольори, пакет смуг,
    * номерний знак; render/carPaint.ts). Те саме вдруге — нічого.
    */
-  async show(crp: string, style: number, paint: CarPaint | null = null): Promise<void> {
-    const key = `${crp}#${style}#${paintKey(paint)}`;
+  async show(crp: string, style: number, paint: CarPaint | null = null, parts: readonly PartRecord[] = []): Promise<void> {
+    // Деталі тюнінгу (render/carParts.ts): ключ — їхні номери, тож встановлена деталь одразу перебудовує машину.
+    const key = `${crp}#${style}#${paintKey(paint)}#${parts.map((p) => p.id).join(',')}`;
     if (key === this.wanted) return;
     this.wanted = key;
     this.shared ??= Promise.all(
@@ -89,7 +92,9 @@ export class Car3d {
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
     const crpData = parseCrp(raw);
-    const built = buildCar(crpData, tpg, tpg.styles[style] ?? null, shared, {
+    const look = partsStyle(crpData, tpg, style, partLooks(parts.map((p) => p.id), parts));
+    const built = buildCar(crpData, tpg, look.style, shared, {
+      options: look.options,
       paint: paint ? { kit, ...paint } : null,
       // Гоночний номер (фарбування кар'єри, CHANGEDECAL) — картинки `racedecal` видно лише з `race`.
       race: (paint?.raceNumber ?? -1) >= 0,
@@ -108,14 +113,14 @@ export class Car3d {
     }
     built.doorExtents = doorExtents(tpg.ini.get('header'));
     built.doorAxis = doorAxis(tpg.ini.get('header'));
-    built.shadowHalf = shadowHalf(crpData, tpg.styles[style] ?? null);
+    built.shadowHalf = shadowHalf(crpData, look.style);
     // Фари, що піднімаються (914, 928, 944): у меню одразу підняті на `headlightextent` обертів (0x43ae50, §6ю).
     built.hatchExtent = headerTurns(tpg.ini.get('header'), 'movespoilerextent');
     const lamps = headlightExtent(tpg.ini.get('header'));
     if (lamps !== 0) turnJoint(built, HEADLIGHT_JOINT, 'x', lamps);
     if (looks.common) {
       // Відблиски — лише статей стилю: у 356 A окремі стопи й поворотники купе й кабріолета (інакше три червоні плями).
-      const st = tpg.styles[style] ?? null;
+      const st = look.style;
       built.glares = buildCarGlares(crpData, looks.common, true, (a) => inStyle(a, st));
       built.group.add(built.glares.object);
       // Відблиски фар-«вік» і ручки капота — разом зі статтями.
