@@ -26,6 +26,8 @@ interface ListState {
 const rowHeight = (): number =>
   matchMedia('(pointer: coarse)').matches || innerHeight < 500 ? 24 : 16;
 const LIST = { x: 150, y: 60, w: 340, h: 352 };
+/** Поріг кліку над 3D-сценою, css-пікселі: далі — перетягування камери гаража (ВІДСТУП, прохання користувача). */
+const TAP_SLOP = 12;
 
 export class FeView {
   readonly canvas: HTMLCanvasElement;
@@ -64,8 +66,14 @@ export class FeView {
    * 3D-машина під меню (гараж: дверцята, капот, лупа): точки — координати макета 640×480. `hover` — CSS-курсор над
    * порожнім місцем (null — звичайний), `tap` — натискання поза кнопками.
    */
-  scene3d: { hover(x: number, y: number): string | null; tap(x: number, y: number, touch: boolean): void } | null = null;
-  private down3d: { x: number; y: number } | null = null;
+  scene3d: {
+    hover(x: number, y: number): string | null;
+    tap(x: number, y: number, touch: boolean): void;
+    /** Перетягування над сценою (пікселі макета) і відпускання — камера гаража (render/feRoom.ts). */
+    drag?(dx: number, dy: number): void;
+    release?(): void;
+  } | null = null;
+  private down3d: { x: number; y: number; lx: number; ly: number; drag: boolean } | null = null;
   private cursor = '';
   /** Остання точка миші (макет 640×480) — курсор над машиною оновлюється щокадру (рука анімується, машина обертається). */
   private mouse3d: [number, number] | null = null;
@@ -91,7 +99,11 @@ export class FeView {
     this.canvas.addEventListener('pointerdown', this.onDown);
     this.canvas.addEventListener('pointermove', this.onMove);
     this.canvas.addEventListener('pointerup', this.onUp);
-    this.canvas.addEventListener('pointercancel', () => (this.down = null));
+    this.canvas.addEventListener('pointercancel', () => {
+      this.down = null;
+      if (this.down3d?.drag) this.scene3d?.release?.();
+      this.down3d = null;
+    });
     this.canvas.addEventListener('pointerleave', () => (this.mouse3d = null));
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -276,7 +288,7 @@ export class FeView {
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
     this.down = h;
     this.hover = h?.hit.item ?? null;
-    this.down3d = h ? null : { x: e.clientX, y: e.clientY };
+    this.down3d = h ? null : { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, drag: false };
   };
 
   private setCursor(c: string): void {
@@ -292,6 +304,21 @@ export class FeView {
       const dy = y - this.listDrag.y;
       if (Math.abs(dy) > 4) this.listDrag.moved = true;
       this.list.scroll = this.clampScroll(this.listDrag.scroll - dy / rowHeight());
+      return;
+    }
+    // Над сценою (не над кнопкою): рух далі за поріг кліку — перетягування камери, а не натискання.
+    const d3 = this.down3d;
+    if (d3 && this.scene3d?.drag && (d3.drag || Math.hypot(e.clientX - d3.x, e.clientY - d3.y) >= TAP_SLOP)) {
+      if (!d3.drag) {
+        d3.drag = true;
+        // Захоплення — щоб рух за межами канви не губився (синтетичні події його не мають).
+        try {
+          this.canvas.setPointerCapture(e.pointerId);
+        } catch {}
+      }
+      this.scene3d.drag((e.clientX - d3.lx) / this.rect.s, (e.clientY - d3.ly) / this.rect.s);
+      d3.lx = e.clientX;
+      d3.ly = e.clientY;
       return;
     }
     if (e.pointerType === 'mouse' && !this.list) {
@@ -317,7 +344,8 @@ export class FeView {
     this.down = null;
     const d3 = this.down3d;
     this.down3d = null;
-    if (d3 && Math.hypot(e.clientX - d3.x, e.clientY - d3.y) < 12) {
+    if (d3?.drag) this.scene3d?.release?.();
+    else if (d3 && Math.hypot(e.clientX - d3.x, e.clientY - d3.y) < TAP_SLOP) {
       this.scene3d?.tap(x, y, e.pointerType !== 'mouse');
     }
     if (!d) return;
