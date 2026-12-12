@@ -27,6 +27,109 @@ export type DoorCursor = 'door' | 'lift' | 'roof' | 'zoomIn' | 'zoomOut';
 /** Суглоб фар, що піднімаються (`HeadLight`, `GlareHeadLight` 914/928/944): поворот навколо x статті на `headlightextent`. */
 export const HEADLIGHT_JOINT = 0x11;
 
+/** Суглоб кришки відсіку даху (`MoveSpoiler`, `MoveSpoilerIn` 996/Boxster): кут `movespoilerextent`. */
+export const HATCH_JOINT = 0x10;
+
+/** Число з `[header]` `.tpg` (`headlightextent`, `movespoilerextent`); 0 — немає. */
+export function headerTurns(header: Map<string, string> | undefined, key: string): number {
+  const v = Number(header?.get(key) ?? 0);
+  return Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * Кут кришки відсіку даху за позицією морфа даху t (кадри; 0x438440, лише меню): t < 1 — t·extent, t ≥ max − 1 —
+ * (max − t)·extent, інакше extent; max — кадрів морфа (ГІПОТЕЗА: car+0x588 не з'ясовано, узгоджено з x = кадрів·стан).
+ * Дах піднятий чи складений — кришка закрита, відкрита лише поки дах рухається.
+ */
+export function hatchTurns(t: number, max: number, extent: number): number {
+  if (t < 1) return t * extent;
+  if (t >= max - 1) return Math.max(0, max - t) * extent;
+  return extent;
+}
+
+/**
+ * Швидкісне антикрило в заїзді (морф каналу 2, 0x438440): вище 80 км/год — піднімається, нижче 50 — опускається
+ * (між ними стан не змінюється); рух лінійний за 2000 мс від поточного кадру до цілі (max каналу — ГІПОТЕЗА: кадрів − 1).
+ * Нова команда — лише коли минув попередній інтервал; поки умова тримається, інтервал перезапускається (тож зворотний
+ * рух починається із затримкою 0–2 с). Однаково для гравця, суперників і трафіку.
+ */
+export class SpeedWing {
+  static readonly UP = 80 / 3.6;
+  static readonly DOWN = 50 / 3.6;
+  static readonly MS = 2000;
+  /** Поточна позиція морфа, кадри. */
+  x = 0;
+  private from = 0;
+  private to = 0;
+  private t0 = -Infinity;
+  constructor(private car: CarScene) {}
+
+  get active(): boolean {
+    return !!this.car.wing;
+  }
+
+  /** Крок: швидкість, м/с (модуль — ГІПОТЕЗА для заднього ходу), час, мс. */
+  update(speed: number, nowMs: number): void {
+    const wing = this.car.wing;
+    if (!wing) return;
+    const max = wing.frames - 1;
+    const at = (t: number) => this.from + (this.to - this.from) * Math.max(0, Math.min(1, (t - this.t0) / SpeedWing.MS));
+    if (nowMs - this.t0 >= SpeedWing.MS) {
+      const v = Math.abs(speed);
+      const target = v > SpeedWing.UP ? max : v < SpeedWing.DOWN ? 0 : null;
+      if (target !== null) {
+        this.from = at(nowMs);
+        this.to = target;
+        this.t0 = nowMs;
+      }
+    }
+    const x = at(nowMs);
+    if (x !== this.x) {
+      this.x = x;
+      wing.set(x / wing.frames);
+    }
+  }
+}
+
+/** `headlightextent` з `[header]` `.tpg` (914 0,19; 944 0,14; 928 −0,18 оберта); 0 — фар, що піднімаються, немає. */
+export function headlightExtent(header: Map<string, string> | undefined): number {
+  return headerTurns(header, 'headlightextent');
+}
+
+/**
+ * Фари, що піднімаються, у заїзді (§6ю): за зміною стану фар суглоб 0x11 іде до `headlightextent` чи до 0 лінійно за
+ * 1000 мс; сила ламп 0/1 — поточний кут / extent (світло з'являється, поки фари піднімаються).
+ */
+export class PopupLamps {
+  /** Поточний кут, оберти. */
+  turns = 0;
+  constructor(
+    private car: CarScene,
+    readonly extent: number,
+    /** Стан на старті: фари підняті (нічна траса — увімкнені з першого кадру). */
+    raised = false,
+  ) {
+    if (raised) this.turns = extent;
+    if (this.active) turnJoint(car, HEADLIGHT_JOINT, 'x', this.turns);
+  }
+
+  /** Є що піднімати: extent ≠ 0 і в моделі є стаття із суглобом 0x11. */
+  get active(): boolean {
+    return this.extent !== 0 && this.car.joints.some((j) => j.joint === HEADLIGHT_JOINT);
+  }
+
+  /** Крок, dt — секунди; повертає множник сили фар (ламп 0 і 1). */
+  update(on: boolean, dt: number): number {
+    if (!this.active) return on ? 1 : 0;
+    const target = on ? this.extent : 0;
+    const step = Math.abs(this.extent) * dt;
+    const before = this.turns;
+    this.turns = Math.abs(target - this.turns) <= step ? target : this.turns + Math.sign(target - this.turns) * step;
+    if (this.turns !== before) turnJoint(this.car, HEADLIGHT_JOINT, 'x', this.turns);
+    return this.turns / this.extent;
+  }
+}
+
 /** Суглоби дверцят (6, 7), капота (8) і багажника (9). */
 export const DOOR_JOINTS: ReadonlySet<number> = new Set([6, 7, 8, 9]);
 
@@ -188,7 +291,11 @@ export class GarageCar {
         if (!open && i > 0) this.onEvent?.(`${KIND[i]}Shut` as GarageEvent);
       }
     }
-    this.car.roof?.set(this.st[0] / 255);
+    const roof = this.car.roof;
+    if (roof) {
+      roof.set(this.st[0] / 255);
+      if (this.car.hatchExtent) turnJoint(this.car, HATCH_JOINT, 'x', hatchTurns((roof.frames * this.st[0]) / 255, roof.frames, this.car.hatchExtent));
+    }
     // Вісь дверей зони 2 — дзеркальна за x (0x43c830).
     const ax = this.axis;
     turnJoint(this.car, 6, ax ?? 'y', (this.st[1] / 255) * GARAGE.doorTurns);

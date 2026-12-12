@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Crp, CrpArticle } from '../formats/crp';
 import type { Fsh } from '../formats/fsh';
-import { fshTexture } from './crpScene';
+import { fshTexture, type CarJoint } from './crpScene';
 
 /**
  * Відблиски ламп машини — записи `ef` статей `Glare*` CRP машини (re/notes/nfs5/look.md §6г, реверс 0x43d800,
@@ -48,6 +48,8 @@ export interface GlareRecord {
   width: number;
   /** Суглоб 22 (`ef`+0x55, `Base`+0x4B; мигалка міліції): нормаль обертається навколо вертикалі, 1 оберт/с (0x438440). */
   spin: boolean;
+  /** Суглоб статті (`ef`+0x55): 0x11 — фари, що піднімаються, 8 — ручка капота, 6/7 — дзеркала на дверцятах. */
+  joint: number;
 }
 
 const EF_LENGTH = 88;
@@ -105,6 +107,7 @@ export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) 
         cone,
         // ef+0x55 — суглоб статті (2 передні колеса, 6/7 дзеркала, 8 ручка капота); крутиться лише мигалка (22).
         spin: crp.data[o + 0x55] === SIREN_JOINT,
+        joint: crp.data[o + 0x55],
       });
     };
     // Лампа оригінального запису — з дескриптора статті (`Base`+0x50, 0x43d800), копії — `ef`+0x56.
@@ -169,6 +172,11 @@ export interface CarGlares {
   records: GlareRecord[];
   /** Сила відблиску кожного запису за останнім `update` (0 — не малюється). */
   strength: Float32Array;
+  /**
+   * Рухомі суглоби моделі (`CarScene.joints`): відблиск статті із суглобом (фари-«віка» 0x11, ручка капота) рухається
+   * разом із нею — як в оригіналі, де відблиск — частина статті. Суглоби мають бути дітьми тієї ж групи, що й `object`.
+   */
+  joints: CarJoint[] | null;
   /** Щокадру після руху машини й камери. */
   update(camera: THREE.Camera, lamps: ArrayLike<number>, time?: number): void;
 }
@@ -273,11 +281,25 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   const spinQ = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   const strength = new Float32Array(records.length);
-  return {
+  // Поворот суглоба відносно його спокою (у системі машини): node.matrix · base⁻¹.
+  const moved = new Map<number, THREE.Matrix4>();
+  const inv = new THREE.Matrix4();
+  const jointRot = new THREE.Quaternion();
+  const rp = new THREE.Vector3();
+  const rn = new THREE.Vector3();
+  const ra = new THREE.Vector3();
+  const glares: CarGlares = {
     object,
     records,
     strength,
+    joints: null,
     update(camera, lamps, time = performance.now() / 1000) {
+      moved.clear();
+      for (const j of glares.joints ?? []) {
+        if (moved.has(j.joint) || !records.some((r) => r.joint === j.joint) || (object.parent && j.node.parent !== object.parent)) continue;
+        if (j.node.matrix.equals(j.base)) continue;
+        moved.set(j.joint, new THREE.Matrix4().multiplyMatrices(j.node.matrix, inv.copy(j.base).invert()));
+      }
       camera.getWorldDirection(look);
       object.updateWorldMatrix(true, false);
       object.matrixWorld.decompose(right, q, scale);
@@ -292,7 +314,13 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
       toView.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld);
       let k = 0;
       if (atlas) {
-        records.forEach((r, i) => {
+        records.forEach((r0, i) => {
+          const m = moved.get(r0.joint);
+          let r = r0;
+          if (m) {
+            jointRot.setFromRotationMatrix(m);
+            r = { ...r0, pos: rp.copy(r0.pos).applyMatrix4(m), normal: rn.copy(r0.normal).applyQuaternion(jointRot), axis: ra.copy(r0.axis).applyQuaternion(jointRot) };
+          }
           n.copy(r.normal);
           if (r.spin) n.applyQuaternion(spinQ);
           n.applyQuaternion(q);
@@ -347,4 +375,5 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
       }
     },
   };
+  return glares;
 }
