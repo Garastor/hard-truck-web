@@ -743,7 +743,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const oc = new Car(carSpec(withParts(opp.sim, oppPartIds?.[i], opp.aiName), g.geo, false));
       if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
-      oc.bodyMotion = false;
+      // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
+      // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
       opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }

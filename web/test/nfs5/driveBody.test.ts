@@ -59,7 +59,7 @@ describe.skipIf(!has)('NFS5: кузов і підвіска', () => {
     expect(deg(car.pitch)).toBeLessThan(-0.3);
   });
 
-  it('поворот уліво — крен на правий (зовнішній) бік; суперник без кренів', () => {
+  it('поворот уліво — крен на правий (зовнішній) бік, і в суперника теж', () => {
     const g = ground();
     const car = make();
     car.place(g, 0, 0, 0, 0, 1);
@@ -69,14 +69,15 @@ describe.skipIf(!has)('NFS5: кузов і підвіска', () => {
     for (let i = 0; i < 2 / STEP; i++) car.step(g, null);
     expect(deg(car.roll)).toBeGreaterThan(1.5);
     expect(car.wheels[1].compression).toBeGreaterThan(car.wheels[0].compression);
+    // Суперник — та сама модель (в оригіналі AI теж `0x499a70`): крен на зовнішній бік.
     const ai = make();
-    ai.bodyMotion = false;
+    ai.human = false;
     ai.place(g, 0, 0, 0, 0, 1);
     ai.vel[2] = 20;
+    ai.controls.throttle = 0.35;
     ai.controls.steer = -0.5;
     for (let i = 0; i < 2 / STEP; i++) ai.step(g, null);
-    expect(ai.roll).toBe(0);
-    expect(ai.wheels.every((w) => w.compression === 0)).toBe(true);
+    expect(deg(ai.roll)).toBeGreaterThan(1.5);
   });
 
   it('уступ під лівим боком — кузов стійкий', () => {
