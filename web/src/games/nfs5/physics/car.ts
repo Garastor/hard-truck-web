@@ -52,6 +52,8 @@ export interface WheelState {
   slip: number;
   slipAngle: number;
   material: number;
+  /** Тип поверхні під колесом (`колесо+0x88`; ground.ts `GroundHit.surface`). */
+  surface: number;
   /** Юз (колесо заблоковане). */
   locked: boolean;
 }
@@ -176,6 +178,8 @@ export class Car {
   private readonly wheelAir = [false, false, false, false];
   /** Поточний елемент поверхні на колесо (трекер `car+0x7bc + i·0xc4`). */
   private readonly surf = [{ elem: -1 }, { elem: -1 }, { elem: -1 }, { elem: -1 }];
+  /** Стан нерівностей на колесо: попередній і наступний рівні, фаза (м). */
+  private readonly bumps = [0, 1, 2, 3].map(() => ({ prev: 0, next: 0, phase: 0 }));
   /** Нормаль дороги під машиною. */
   readonly up = [0, 1, 0];
   /** Зсуви коліс від `pos` у системі машини: ліво (x), уперед (z). */
@@ -195,7 +199,7 @@ export class Car {
     const cz = w.reduce((s, x) => s + x[2], 0) / w.length;
     this.offs = w.map((x) => [x[0] - cx, x[2] - cz]);
     this.track = Math.abs(w[0][0] - w[1][0]) || 1.5;
-    this.wheels = w.map(() => ({ compression: 0, contact: false, omega: 0, spin: 0, load: 0, fLat: 0, fLong: 0, slip: 0, slipAngle: 0, material: 0, locked: false }));
+    this.wheels = w.map(() => ({ compression: 0, contact: false, omega: 0, spin: 0, load: 0, fLat: 0, fLong: 0, slip: 0, slipAngle: 0, material: 0, surface: 1, locked: false }));
   }
 
   /** Центр коліс у системі моделі — сюди drive.ts зсуває модель. */
@@ -265,12 +269,35 @@ export class Car {
       if (!h) h = ground.height(x, z, top, this.hit);
       this.hits[i] = !!h;
       if (h) {
-        this.heights[i] = h.y;
-        this.wheels[i].material = h.material;
+        const w = this.wheels[i];
+        w.material = h.material;
+        w.surface = h.surface ?? 1;
+        // Нерівності (`0x499730`) — лише в машини гравця, як в оригіналі (AI бере одну площину).
+        this.heights[i] = h.y + (this.bodyMotion ? this.bump(i, w.surface) : 0);
         n++;
       }
     }
     return n;
+  }
+
+  /**
+   * Нерівність дороги під колесом i (`0x499730`): лінійний перехід між випадковими рівнями з [−5A/6; A/6], новий
+   * рівень — щоразу, як колесо пройде L метрів. Лише коли кузов рівно на дорозі (up·n ≥ 0,86).
+   */
+  private bump(i: number, surface: number): number {
+    if (this.bodyUpDot(this.up) < 0.86) return 0;
+    const [A, L] = surface === 3 || surface === 5 || surface === 9 ? [0.1, 2.5]
+      : surface === 2 || surface === 7 ? [0.03, 0.25]
+      : surface === 4 || surface === 10 ? [0.03, 0.5] : [0, 0.5];
+    const b = this.bumps[i];
+    // ГІПОТЕЗА: оригінал додає v/32 за виклик і кличе двічі за тік фізики; тут — шлях колеса за тік порту.
+    b.phase += Math.hypot(this.vel[0], this.vel[2]) * STEP;
+    if (b.phase > L || A < 0.01) {
+      b.phase = 0;
+      b.prev = b.next;
+      b.next = A / 6 - A * this.random();
+    }
+    return b.prev + (b.phase / L) * (b.next - b.prev);
   }
 
   /** Площина під колесами: висота центру й нормаль (з різниць перед/зад і ліво/право). */
@@ -310,6 +337,7 @@ export class Car {
     this.clearance = 0;
     this.wheelAir.fill(false);
     for (const c of this.surf) c.elem = -1;
+    for (const b of this.bumps) b.prev = b.next = b.phase = 0;
     this.levelBody();
     this.onGround = true;
     this.gear = 1;
@@ -794,7 +822,8 @@ export class Car {
       } else if (c < -0.05) {
         this.pos[1] += -0.05 - c;
         c = -0.05;
-        this.vel[1] = vg + 0.4 * BOUNCE[0] * rel;
+        // Пружність — за поверхнею під найнижчою точкою (ГІПОТЕЗА: яке колесо бере оригінал, не з'ясовано).
+        this.vel[1] = vg + 0.4 * BOUNCE[this.wheels[d.indexOf(min)].surface & 15] * rel;
       }
     } else settle(); // ГІПОТЕЗА: відгук нахиленої машини `0x496610` (пружність 0,5) не відтворено — як на рівній
     this.clearance = c;

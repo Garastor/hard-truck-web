@@ -25,6 +25,18 @@ export interface GroundHit {
   nz: number;
   /** Номер матеріалу CRP (для зчеплення: асфальт, трава…). */
   material: number;
+  /**
+   * Тип поверхні — молодші 4 біти першого u32 запису `mt` (`0x44a770` → `0x4750b0`): 1 асфальт, 2 гравій, 3 трава,
+   * 4 бруківка, 5 ґрунтовка, 7 настил, 8 лід, 9 сніг (назви — за текстурами, ГІПОТЕЗА); 0 — не земля для коліс.
+   */
+  surface?: number;
+}
+
+/** Прапорці матеріалів траси: перше u32 кожного запису `mt` (re/notes/nfs5/drive.md, раунд 28). */
+export function materialFlags(crp: Crp): Uint32Array {
+  const v = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
+  const mt = crp.misc.filter((m) => m.tag === 'mt').sort((a, b) => a.index - b.index);
+  return Uint32Array.from(mt, (m) => v.getUint32(m.offset, true));
 }
 
 const trackCode = (a: CrpArticle) => (a.base && a.base.geometry ? String.fromCharCode(a.base.geometry, a.base.type) : '');
@@ -69,10 +81,12 @@ export class Ground {
   private readonly normal: Float32Array;
   private readonly centerY: Float32Array;
   private readonly material: Uint16Array;
+  private readonly surfaceType: Uint8Array;
   private readonly grid = new Grid(CELL);
   readonly count: number;
 
   constructor(crp: Crp) {
+    const flags = materialFlags(crp);
     const verts: number[] = [];
     const nCorners: number[] = [];
     const mats: number[] = [];
@@ -132,6 +146,7 @@ export class Ground {
     this.normal = new Float32Array(n * 3);
     this.centerY = new Float32Array(n);
     this.material = new Uint16Array(mats);
+    this.surfaceType = Uint8Array.from(mats, (m) => (flags[m] ?? 0) & 0xf);
     const V = this.vert;
     let kept = 0;
     for (let e = 0; e < n; e++) {
@@ -202,6 +217,7 @@ export class Ground {
     out.ny = this.normal[e * 3 + 1];
     out.nz = this.normal[e * 3 + 2];
     out.material = this.material[e];
+    out.surface = this.surfaceType[e];
     return out;
   }
 
@@ -234,7 +250,8 @@ export class Ground {
     let bestE = -1, best = Infinity;
     if (list)
       for (const e of list) {
-        if (!this.contains(e, x, z)) continue;
+        // Земля для коліс — лише грані з типом поверхні (flags & 0xf ≠ 0).
+        if (this.surfaceType[e] === 0 || !this.contains(e, x, z)) continue;
         const d = Math.abs(this.centerY[e] - y);
         if (d < best) {
           best = d;

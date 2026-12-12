@@ -205,6 +205,37 @@ function tpgVec(tpg: Tpg, key: string, style: number): [number, number, number] 
 /** Машин трафіку в тест-драйві (0x4fc0b0). */
 export const TEST_DRIVE_TRAFFIC = 5;
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
+
+/**
+ * Стартовий проліт камери (режим 14, `0x462f30`): блоки `CmAn` траси — ім'я (0x24 Б), f32 (не читається), u32
+ * кількість ключів, далі ключі по 0x34 Б: кватерніон xyzw, позиція xyz в осях машини оригіналу (x — праворуч),
+ * масштаб (не застосовуємо — усюди 1). 28 ключів/с, лінійно між сусідніми, кінець — на ключі n − 2.
+ */
+interface Flyover {
+  keys: Float32Array;
+  count: number;
+}
+const FLY_KEY = 0x34;
+const FLY_RATE = 28;
+function readFlyovers(crp: Crp): Flyover[] {
+  const d = crp.data;
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const out: Flyover[] = [];
+  for (const m of crp.misc) {
+    // Тег із чотирьох символів: «Cm» у полі тегу, «An» — у полі номера.
+    if (m.tag !== 'Cm') continue;
+    const o = m.offset;
+    if (o + 0x2c > d.length) continue;
+    const n = v.getUint32(o + 0x28, true);
+    if (n < 3 || o + 0x2c + n * FLY_KEY > d.length) continue;
+    const keys = new Float32Array(n * 7);
+    for (let k = 0; k < n; k++) for (let j = 0; j < 7; j++) keys[k * 7 + j] = v.getFloat32(o + 0x2c + k * FLY_KEY + j * 4, true);
+    out.push({ keys, count: n });
+  }
+  return out;
+}
+/** Лічильник прольотів на всю сесію (`0x62893c`): перший старт бере анімацію №1. */
+let flyoverCounter = 0;
 const CAMERA_NAMES: Record<CameraMode, string> = { chase: 'ззаду', far: 'ззаду далеко', hood: 'з капота', cockpit: 'з кабіни', tv: 'телекамери' };
 
 const HUD_CSS = `
@@ -397,6 +428,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     source.read(`Track/${t}.jnc`).catch(() => null),
   ]);
   const crp = parseCrp(crpRaw);
+  const flyovers = readFlyovers(crp);
   // Фари (0x410730): на старті горять у всіх машин, якщо траса має шари фар 0x8002/0x8003/0x8011
   // (`Headlights::LayerVertexLight*`) — це industrial і monaco1–5; далі гравець перемикає клавішею (`lights`).
   const nightTrack = hasHeadlightLayers(crp);
@@ -979,6 +1011,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   input.onCommand = (c: DriveCommand) => {
     if (c === 'camera') {
+      // Під час стартового прольоту клавіша камери не діє (`0x465a60`).
+      if (flyover) return;
       // У повторі — ще телекамери траси (першими, як режим 20 оригіналу).
       const list: CameraMode[] = tvCams ? ['tv', ...CAMERAS] : CAMERAS;
       camMode = list[(list.indexOf(camMode) + 1) % list.length];
@@ -1370,9 +1404,45 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       });
   };
 
+  // Стартовий проліт (`0x4640b0` ставить режим 14 на кожен старт; по колу між заїздами).
+  let flyover: { anim: Flyover; t: number } | null = flyovers.length ? { anim: flyovers[++flyoverCounter % flyovers.length], t: 0 } : null;
+  const flyM = new THREE.Matrix4();
+  const flyQ = new THREE.Quaternion();
+  const flyX = new THREE.Vector3(), flyY = new THREE.Vector3(), flyZ = new THREE.Vector3();
+  /** Кадр прольоту; false — проліт скінчився (далі звичайна камера). */
+  const flyCamera = (dt: number): boolean => {
+    const f = flyover!;
+    const u = f.t * FLY_RATE;
+    f.t += dt;
+    const i = Math.floor(u);
+    if (i >= f.anim.count - 2) {
+      flyover = null;
+      camInit = false;
+      return false;
+    }
+    const a = u - i, K = f.anim.keys, o = i * 7;
+    const L = (j: number) => K[o + j] + (K[o + 7 + j] - K[o + j]) * a;
+    // Кватерніони інтерполюються лінійно (без slerp); оригінал потім ортонормує матрицю — тут нормуємо кватерніон.
+    let x = L(0), y = L(1), z = L(2), w = L(3);
+    const n = Math.hypot(x, y, z, w) || 1;
+    x /= n; y /= n; z /= n; w /= n;
+    // Рядки матриці ключа (осі, Direct3D): камера праворуч = рядок 0, вгору = рядок 2, уперед = −рядок 1 (`Rx(90°)`).
+    // У порту x машини — ліворуч: x кожної осі з протилежним знаком; three.js дивиться вздовж −Z.
+    flyX.set(-(1 - 2 * (y * y + z * z)), 2 * x * y + 2 * z * w, 2 * x * z - 2 * y * w);
+    flyZ.set(-(2 * x * y - 2 * z * w), 1 - 2 * (x * x + z * z), 2 * y * z + 2 * x * w);
+    flyY.set(-(2 * x * z + 2 * y * w), 2 * y * z - 2 * x * w, 1 - 2 * (x * x + y * y));
+    flyQ.setFromRotationMatrix(flyM.makeBasis(flyX, flyY, flyZ));
+    camera.quaternion.copy(q).multiply(flyQ);
+    camera.position.set(-L(4), lift + L(5), L(6)).applyQuaternion(q).add(carRoot.position);
+    camera.fov = camFov(camera.aspect);
+    return true;
+  };
   const updateCamera = (dt: number) => {
-    const tv = camMode === 'tv' ? tvCams?.update(carRoot.position.x, carRoot.position.y, carRoot.position.z) : null;
-    if (tv) {
+    const fly = !!flyover && flyCamera(dt);
+    const tv = !fly && camMode === 'tv' ? tvCams?.update(carRoot.position.x, carRoot.position.y, carRoot.position.z) : null;
+    if (fly) {
+      // Камеру вже поставив проліт.
+    } else if (tv) {
       // Телекамера траси: стоїть у своїй точці й дивиться на машину.
       camera.position.set(tv.pos[0], tv.pos[1], tv.pos[2]);
       camera.up.set(0, 1, 0);
@@ -1441,12 +1511,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camera.fov = camFov(camera.aspect);
     }
     // Водій «Вигляду» (render/carDriver.ts): з кабіни — кисті, з капота — нікого, ззовні — тіло з нахилами.
-    if (carScene.driverRig) driveRider(carScene.driverRig, car, playerRider, dt, camMode === 'cockpit' ? 'cockpit' : camMode === 'hood' ? 'none' : 'outside');
-    else for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = camMode !== 'cockpit' && n.userData.shown !== false;
+    const view = fly ? 'outside' : camMode;
+    if (carScene.driverRig) driveRider(carScene.driverRig, car, playerRider, dt, view === 'cockpit' ? 'cockpit' : view === 'hood' ? 'none' : 'outside');
+    else for (const n of new Set([...views.driver, ...carScene.driver])) n.visible = view !== 'cockpit' && n.userData.shown !== false;
     for (const o of opponents) if (o.look.driverRig) driveRider(o.look.driverRig, o.car, o.rider, dt, 'outside');
     // Стрілки приладів (суглоби 11, 12) видно лише з салону: інакше — 2 зайві виклики малювання.
-    showNeedles(carScene, camMode === 'cockpit');
-    camera.near = camMode === 'cockpit' ? 0.02 : 0.2;
+    showNeedles(carScene, view === 'cockpit');
+    camera.near = view === 'cockpit' ? 0.02 : 0.2;
     // Кермо й стрілки салону (суглоби 5, 11, 12). Кермо — від положення керма гри (±127 од.): кут повного повороту
     // з кадрів кистей водія («Вигляд», CarScene.steerTurn), додатний — ліворуч, як і steerUnits.
     setCockpit(carScene, {
@@ -1718,7 +1789,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       sw.pos.y = g ? g.y : sw.pos.y - 0.3;
       fxWheels[i].pos.y -= 0.3;
       fxWheels[i].slip = w.contact ? w.slip : 0;
-      fxWheels[i].surface = surfaceOf(w.material);
+      // Тип поверхні з даних траси; суперники без нього — за назвою текстури.
+      fxWheels[i].surface = w.surface > 1 ? w.surface : surfaceOf(w.material);
       sw.slip = fxWheels[i].slip;
       sw.surface = fxWheels[i].surface;
     }
@@ -1745,7 +1817,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     lightUp.set(0, 1, 0).applyQuaternion(carRoot.quaternion);
     trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, lightsOn);
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
-    rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit');
+    rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit' && !flyover);
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
     let cop: { x: number; y: number; z: number; yaw: number } | null = null;
     let best = 180;
@@ -1809,7 +1881,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const shadowHit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
   const shadowGround = (x: number, z: number, y: number) => ground.height(x, z, y, shadowHit)?.y ?? null;
   const updateShadows = () => {
-    const inside = camMode === 'cockpit' || camMode === 'hood';
+    const inside = !flyover && (camMode === 'cockpit' || camMode === 'hood');
     for (const sl of shadowSlots) {
       const show = shadowsOn && sl.root.visible && !(sl.player && inside);
       sl.shadow.object.visible = show;
@@ -1978,6 +2050,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     camera_(mode: CameraMode) {
       camMode = mode;
       camInit = false;
+      flyover = null;
     },
     info() {
       return {
