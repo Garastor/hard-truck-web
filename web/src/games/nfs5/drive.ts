@@ -199,7 +199,7 @@ const camFov = (aspect: number) => (2 * Math.atan(Math.tan((37.5 * Math.PI) / 18
  * ≈60°), і салон не влазив — приладова панель знизу й стійки обрізались. Нижня межа вертикального кута за видом, °
  * (власна адаптація на прохання користувача; ззаду — трохи, «практично ідеальний»).
  */
-const PHONE_MIN_FOV: Record<CameraMode, number> = { cockpit: 60, hood: 50, chase: 43, far: 43, tv: 0 };
+const PHONE_MIN_FOV: Record<CameraMode, number> = { cockpit: 50, hood: 50, chase: 43, far: 43, tv: 0 };
 const isPhoneView = (aspect: number) => aspect > 1.9 || matchMedia('(pointer: coarse)').matches;
 const viewFov = (aspect: number, mode: CameraMode) =>
   isPhoneView(aspect) && aspect > 4 / 3 ? Math.max(camFov(aspect), PHONE_MIN_FOV[mode]) : camFov(aspect);
