@@ -181,14 +181,25 @@ export class Traffic {
     this.difficulty = difficulty;
   }
 
-  /** Машини міліції в пул (сховані до появи на точці `.cop`). */
-  addCopPool(n: number, model: number, size: { halfLen: number; halfWid: number }): void {
-    for (let i = 0; i < n; i++)
+  /**
+   * Машини міліції в пул (сховані до появи на точці `.cop`). Кілька моделей — i-та машина бере [i mod кількість], як
+   * оригінал бере моделі траси `nfs5.trk +0x8A`[i mod 5] (0x4ecf00).
+   */
+  addCopPool(
+    n: number,
+    model: number | { model: number; size: { halfLen: number; halfWid: number } }[],
+    size?: { halfLen: number; halfWid: number },
+  ): void {
+    const kinds = typeof model === 'number' ? [{ model, size: size! }] : model;
+    if (!kinds.length) return;
+    for (let i = 0; i < n; i++) {
+      const k = kinds[i % kinds.length];
       this.cars.push({
         s: 0, dir: 1, speed: 0, cruise: COP_PATROL, x: 0, y: -1000, z: 0, yaw: 0, prev: { x: 0, y: -1000, z: 0, yaw: 0 },
-        ...size, stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0, pooled: true, hidden: true, pitch: 0, roll: 0,
+        ...k.size, stunned: 0, model: k.model, chase: -1, hold: 0, attack: 0, blocked: 0, pooled: true, hidden: true, pitch: 0, roll: 0,
       });
-    this.cops.add(model);
+    }
+    for (const k of kinds) this.cops.add(k.model);
   }
 
   /** Шанс появи на точці (0x405440): 100·f20/N %, поза розшуком — удвічі; складність 2 — завжди. */
