@@ -46,6 +46,8 @@ export interface GlareRecord {
   cone: boolean;
   /** Ширина (|V|) — для конуса. */
   width: number;
+  /** Вектор U (|U| — `size`) у системі машини порту — для конуса променя. */
+  up: THREE.Vector3;
   /** Суглоб 22 (`ef`+0x55, `Base`+0x4B; мигалка міліції): нормаль обертається навколо вертикалі, 1 оберт/с (0x438440). */
   spin: boolean;
   /** Суглоб статті (`ef`+0x55): 0x11 — фари, що піднімаються, 8 — ручка капота, 6/7 — дзеркала на дверцятах. */
@@ -100,6 +102,7 @@ export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) 
         size: uu.length(),
         axis: new THREE.Vector3(ww.x, ww.y, -ww.z),
         width: ww.length(),
+        up: new THREE.Vector3(uu.x, uu.y, -uu.z),
         color1: argb(0x48),
         color2: argb(0x4c),
         kind,
@@ -177,8 +180,80 @@ export interface CarGlares {
    * разом із нею — як в оригіналі, де відблиск — частина статті. Суглоби мають бути дітьми тієї ж групи, що й `object`.
    */
   joints: CarJoint[] | null;
+  /**
+   * Конуси променя фар (`ef`+0x57 = 1, 0x43d4f0): лише вночі й не в меню (заїзд ставить `true` на нічній трасі).
+   * Горять, коли увімкнена їхня лампа; сила лампи й кут погляду на конус не впливають.
+   */
+  beams: boolean;
   /** Щокадру після руху машини й камери. */
   update(camera: THREE.Camera, lamps: ArrayLike<number>, time?: number): void;
+}
+
+/** Коло конуса: 8 сегментів по 45°, радіус 0,3 (таблиця 0x5cd918, перша точка повторена). */
+const BEAM_RADIUS = 0.3;
+/** Зовнішнє кільце конуса: ×5 і 8 м уперед машини (0x5b2400, 0x5b2608; одиниці — ГІПОТЕЗА, метри). */
+const BEAM_SPREAD = 5;
+const BEAM_LENGTH = 8;
+/** Альфа внутрішнього кільця 16/255, зовнішнього 0. */
+const BEAM_ALPHA = 16 / 255;
+
+/**
+ * Конуси променя фар (0x43d4f0): на кожен запис із «конусом» — смуга з 18 вершин: внутрішнє кільце P + c·V + s·U,
+ * зовнішнє P + 5·(c·V + s·U) + 8·уперед машини (не нормаль лампи); колір C1, альфа 16/255 → 0, звичайне змішування
+ * SRCALPHA/INVSRCALPHA, без відсікання граней. Геометрія стала в системі машини; поворот фар-«вік» не враховано (ГІПОТЕЗА).
+ */
+function buildBeams(records: GlareRecord[]): { mesh: THREE.Mesh; update(lamps: ArrayLike<number>): boolean } | null {
+  const cones = records.filter((r) => r.cone);
+  if (!cones.length) return null;
+  const pos = new Float32Array(cones.length * 18 * 3);
+  const col = new Float32Array(cones.length * 18 * 4);
+  const index: number[] = [];
+  const fwd = new THREE.Vector3(0, 0, 1);
+  const p = new THREE.Vector3();
+  cones.forEach((r, ci) => {
+    for (let k = 0; k < 9; k++) {
+      const a = (k % 8) * (Math.PI / 4);
+      const c = BEAM_RADIUS * Math.cos(a);
+      const s = BEAM_RADIUS * Math.sin(a);
+      const base = ci * 18 + k * 2;
+      p.copy(r.pos).addScaledVector(r.axis, c).addScaledVector(r.up, s);
+      pos.set([p.x, p.y, p.z], base * 3);
+      p.copy(r.pos).addScaledVector(r.axis, BEAM_SPREAD * c).addScaledVector(r.up, BEAM_SPREAD * s).addScaledVector(fwd, BEAM_LENGTH);
+      pos.set([p.x, p.y, p.z], (base + 1) * 3);
+      col.set([r.color1.r, r.color1.g, r.color1.b, 0, r.color1.r, r.color1.g, r.color1.b, 0], base * 4);
+      if (k < 8) index.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 4));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  const shown = new Uint8Array(cones.length);
+  const material = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
+  });
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = 'beams';
+  mesh.renderOrder = 2;
+  mesh.raycast = () => {};
+  return {
+    mesh,
+    update(lamps) {
+      let any = false;
+      let changed = false;
+      cones.forEach((r, ci) => {
+        const on = (lamps[r.lamp] ?? 0) > 0 ? 1 : 0;
+        any ||= on === 1;
+        if (shown[ci] === on) return;
+        shown[ci] = on;
+        changed = true;
+        for (let k = 0; k < 9; k++) col[(ci * 18 + k * 2) * 4 + 3] = on * BEAM_ALPHA;
+      });
+      if (changed) (geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      return any;
+    },
+  };
 }
 
 /** Обертання мигалки: 1 оберт за секунду (тік 128 Гц × 1/128 оберту, 0x438440). */
@@ -267,6 +342,8 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   object.visible = false;
   // Промені (пошук дороги, колізії) відблисків не бачать.
   object.raycast = () => {};
+  const beam = buildBeams(records);
+  if (beam) object.add(beam.mesh);
   const n = new THREE.Vector3();
   const axis = new THREE.Vector3();
   const pv = new THREE.Vector3();
@@ -293,7 +370,10 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
     records,
     strength,
     joints: null,
+    beams: false,
     update(camera, lamps, time = performance.now() / 1000) {
+      const beamOn = !!beam && glares.beams && beam.update(lamps);
+      if (beam) beam.mesh.visible = beamOn;
       moved.clear();
       for (const j of glares.joints ?? []) {
         if (moved.has(j.joint) || !records.some((r) => r.joint === j.joint) || (object.parent && j.node.parent !== object.parent)) continue;
@@ -367,7 +447,7 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
           }
         });
       }
-      object.visible = k > 0;
+      object.visible = k > 0 || beamOn;
       geo.setDrawRange(0, k * 6);
       if (k) {
         (geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
