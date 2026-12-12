@@ -453,6 +453,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   // Статті для відсікання оклюдерами (render/trackOcclusion.ts): номер статті сітки й центр габариту (x, z порту).
   const artOf = new Map<CrpMesh, number>();
   const centers: number[] = [];
+  // Статті середнього плану (`Base` & 0x6000: гори, пагорби, лінії дерев) — інший набір стін (trackOcclusion.ts).
+  const midArt: number[] = [];
+  const baseView = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
   let triangles = 0;
   // Шаблони за типом: вершини шаблону — у просторі бібліотеки навколо його `tr` (FinishLine — 0…6 м навколо (3, 0, 3),
   // конус уже масштабований), тож локальна геометрія — вершина мінус горизонтальне перенесення `tr` (ГІПОТЕЗА: висоту
@@ -507,7 +510,11 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       byMaterial.set(m.material, list);
       triangles += m.positions.length / 9;
     }
-    if (meshes.length) centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
+    if (meshes.length) {
+      centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
+      const base = a.parts.find((p) => p.tag === 'Base');
+      midArt.push(base && base.length >= 2 && baseView.getUint16(base.offset, true) & 0x6000 ? 1 : 0);
+    }
     if (/^RD/.test(a.name) && meshes.length) {
       const b = new THREE.Box3();
       for (const m of meshes) for (let i = 0; i < m.positions.length; i += 3) b.expandByPoint(new THREE.Vector3(m.positions[i], m.positions[i + 1], -m.positions[i + 2]));
@@ -602,7 +609,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     if (m.isMesh && !Array.isArray(m.material) && m.material.transparent) blendMeshes.push(m);
   });
   const sorter = articleSort(blendMeshes);
-  const visibility = occluders.length ? articleVisibility(new Float32Array(centers), occluders) : null;
+  const visibility = occluders.length ? articleVisibility(new Float32Array(centers), occluders, Uint8Array.from(midArt), trackOccluders(crp, true)) : null;
   const update = (camera: THREE.Camera, dt: number, viewDistance?: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
     if (viewDistance === undefined) return;
@@ -1493,7 +1500,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${look.room ? `${def.blendMode}|${def.lightMul?.join('/')}` : ''}`
         : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
@@ -1515,19 +1522,23 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
     const glass = def?.name === 'CarWindow' || shade || (!!def && (!!look.room?.blendPages.has(def.page) || (!look.room && pageSet.blend.has(def.page))));
+    // Адитивне змішування блоку стану (`mt`+0x10C = 1, SRCALPHA/ONE): плями й смуги світла гаража (`GarageSpot`,
+    // `Lightcast`). Запис глибини вимкнено (ВІДСТУП: оригінал, імовірно, пише глибину; адитивне не залежить від порядку).
+    const additive = !!look.room && def?.blendMode === 1 && !!tex;
     const basic = new THREE.MeshBasicMaterial({
       map: tex,
       color: tex ? 0xffffff : 0x888888,
-      alphaTest: glass ? 0 : 0.03,
-      transparent: glass,
-      depthWrite: !glass,
+      alphaTest: glass || additive ? 0 : 0.03,
+      transparent: glass || additive,
+      depthWrite: !glass && !additive,
       side: THREE.FrontSide,
+      ...(additive ? { blending: THREE.AdditiveBlending } : {}),
     });
     // Наліпки й деталі на кузові (зсув глибини < 0: фари, ліхтарі, хром, ручки) — без mip, як оригінал: інакше збоку
     // видно весь квад картинки (сіре тло сторінки під альфа-тестом), а краї рвуться сходинками.
-    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex);
+    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex, (look.room && def?.lightMul) || [1, 1]);
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${additive}|${look.room ? def?.lightMul?.join('/') : ''}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
     basic.userData.bias = bias;
