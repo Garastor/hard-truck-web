@@ -1677,6 +1677,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         target: missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
           ? ((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2 }))(missionRun.course.gates[missionRun.next])
           : undefined,
+        banner: wrongWay > 1.5 ? hudText(18159) : undefined,
         // Схема пошкоджень є завжди (в оригіналі — і без пошкоджень, зеленою).
         damage: hudDamage ? car.damage?.zones ?? NO_DAMAGE : undefined,
       });
@@ -1749,7 +1750,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const a0 = r.path.pts[k], a1 = r.path.pts[r.path.ahead(k, 1)];
     const along = (car.vel[0] * (a1.x - a0.x) + car.vel[2] * (a1.z - a0.z)) / (Math.hypot(a1.x - a0.x, a1.z - a0.z) || 1);
     wrongWay = r.started && me.finish === null && along < -3 ? wrongWay + 1 / 30 : 0;
-    if (wrongWay > 1.5) msg.textContent = hudText(18159);
+    // «Невірний шлях» — напис табла в кутиках (ui/hud.ts `banner`); без табла — повідомленням.
+    if (wrongWay > 1.5 && !lookHud) msg.textContent = hudText(18159);
+    else if (wrongWay > 1.5) msg.textContent = '';
     else if (!r.started) msg.textContent = countdown ? '' : String(Math.ceil(COUNTDOWN - r.time));
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
