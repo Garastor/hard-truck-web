@@ -593,7 +593,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     race: racing,
     scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
     lod: carLod,
-    driver: currentProfile()?.picture ?? 8,
+    // Без профілю (портрет 8) оригінал садить водія в шоломі в будь-якому режимі; у порту шолом — лише в Factory Driver
+    // (прохання користувача), тож поза ним — цивільний водій M01.
+    driver: currentProfile()?.picture ?? (driverMode === 'factory' ? 8 : 0),
     driverMode,
   });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);

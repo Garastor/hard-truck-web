@@ -77,6 +77,11 @@ interface Saved {
   testDriveTrack?: string;
   testDriveBack?: TestDriveBack | null;
   car: number;
+  /**
+   * Машина з гаража профілю в швидких перегонах (`zMergedList`, частина «OWNED»): номер у `garage` кар'єри; немає —
+   * заводська `car`.
+   */
+  owned?: number | null;
   /** Колір машини швидких перегонів — номер у палітрі `nfs5.car`; `customColor` (0xRRGGBB) — власний, перемагає. */
   color: number;
   customColor?: number | null;
@@ -413,24 +418,48 @@ export async function runFrontEnd(
   // (zMergedList, «OWNED») — ще ні.
   const quickCars: CarRecord[] = quickRaceCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
   const carIndex = () => Math.max(0, quickCars.findIndex((c) => c.id === s.car));
-  const car = () => quickCars[carIndex()];
-  /** Розкритий список машин: рік окремою колонкою, заголовки ер і класів (0x4f3510); закрите поле — модель. */
-  const quickChoice = (list: CarRecord[], index: number, lead: string[] = []): Choice => {
-    const headers: { at: number; text: string; sub?: boolean }[] = [];
-    list.forEach((c, i) => {
-      const p = list[i - 1];
-      if (!p || p.era !== c.era) headers.push({ at: i + lead.length, text: strings.get(c.era) });
-      if (!p || p.era !== c.era || p.klass !== c.klass) headers.push({ at: i + lead.length, text: strings.get(c.klass), sub: true });
+  /** Машини гаража профілю з моделями порту: номер у `garage`, запис, машина. */
+  const ownedList = () =>
+    (cs?.garage ?? []).flatMap((o, i) => {
+      const c = assets.cars.find((r) => r.id === o.carId);
+      return c && models.has(c.crp.toLowerCase()) ? [{ i, o, c }] : [];
     });
+  /** Вибрана в швидких перегонах машина з гаража (немає — заводська). */
+  const pickedOwned = () => (s.owned !== undefined && s.owned !== null ? ownedList().find((x) => x.i === s.owned) : undefined);
+  const car = () => pickedOwned()?.c ?? quickCars[carIndex()];
+  /** Колір кузова машини з гаража — квадратик у списку (0x4f5d10). */
+  const ownedBody = (o: OwnedCar, c: CarRecord) =>
+    o.custom?.body !== undefined ? `#${o.custom.body.toString(16).padStart(6, '0')}` : (() => {
+      const b = (c.palette[o.color] ?? c.palette[0])?.body;
+      return b ? `rgb(${b.r},${b.g},${b.b})` : undefined;
+    })();
+  /**
+   * Розкритий список машин (0x4f3510 / 0x4f5d10): рік окремою колонкою, заголовки ер і класів; частини — `title`
+   * («OWNED» / «FACTORY STOCK» злитого списку, 0x4f4ad0), у машин гаража — квадратик кольору. Закрите поле — модель.
+   */
+  const carsChoice = (parts: { title?: string; cars: CarRecord[]; marks?: (string | undefined)[] }[], index: number, lead: string[] = []): Choice => {
+    const headers: { at: number; text: string; sub?: boolean }[] = [];
     const yr = (c: CarRecord) => (/^'\d\d/.test(c.name) ? c.name.slice(0, 3) : '');
-    return {
-      labels: [...lead, ...list.map((c) => (yr(c) ? c.name.slice(3).trim() : c.name))],
-      years: [...lead.map(() => ''), ...list.map(yr)],
-      short: [...lead, ...list.map((c) => c.model || c.name)],
-      headers,
-      index,
-    };
+    const labels = [...lead];
+    const years = lead.map(() => '');
+    const short = [...lead];
+    const marks: (string | undefined)[] = lead.map(() => undefined);
+    for (const part of parts) {
+      const at0 = labels.length;
+      if (part.title) headers.push({ at: at0, text: part.title });
+      part.cars.forEach((c, i) => {
+        const p = part.cars[i - 1];
+        if (!p || p.era !== c.era) headers.push({ at: at0 + i, text: strings.get(c.era) });
+        if (!p || p.era !== c.era || p.klass !== c.klass) headers.push({ at: at0 + i, text: strings.get(c.klass), sub: true });
+        labels.push(yr(c) ? c.name.slice(3).trim() : c.name);
+        years.push(yr(c));
+        short.push(c.model || c.name);
+        marks.push(part.marks?.[i]);
+      });
+    }
+    return { labels, years, short, headers, index, ...(marks.some(Boolean) ? { marks } : {}) };
   };
+  const quickChoice = (list: CarRecord[], index: number, lead: string[] = []): Choice => carsChoice([{ cars: list }], index, lead);
   const trackIndex = () => Math.max(0, tracks.findIndex((t) => t.file === s.track));
   const trackName = (t: TrackRecord) => strings.get(t.nameId);
   const trackByFile = (f: string) => assets.tracks.find((t) => t.file === f.toLowerCase());
@@ -467,6 +496,7 @@ export async function runFrontEnd(
   if (cs) saveCareer(cs);
   /** Після зміни гравця — його кар'єра й Factory Driver. */
   const reloadPlayer = () => {
+    s.owned = null;
     cs = loadCareer();
     fs = profile()?.factory ?? null;
   };
@@ -618,6 +648,11 @@ export async function runFrontEnd(
     const s2 = own?.s2 !== undefined ? intRgb(own.s2) : rgbOf(pal[o.s2 ?? color]?.s2) ?? body;
     const int = own?.int !== undefined ? intRgb(own.int) : rgbOf(c.interior[o.interior ?? 0]) ?? body;
     return { colors: [body, s1, s2, int], package: o.pkg ?? 0, license, raceNumber: o.decal ?? null };
+  };
+  /** Фарба машини швидких перегонів: машина з гаража — своя (колір, смуги, номер), заводська — вибраний колір. */
+  const quickPaint = (): CarPaint | null => {
+    const po = pickedOwned();
+    return po ? carPaint(po.c, po.o.color, po.o) : carPaint(car(), s.color, null, s.customColor);
   };
   /** Фарба для заїзду (app.ts → `&paint=`): кольори, смуги, номер. */
   const drivePaint = (p: CarPaint | null): { paint?: DrivePaint } =>
@@ -814,7 +849,17 @@ export async function runFrontEnd(
   const choice = (acc: string): Choice | null => {
     const base = acc.replace(/\(.*\)$/, '');
     switch (base) {
-      case 'zMergedList.Car':
+      case 'zMergedList.Car': {
+        // Злитий список (0x4f45c0): спершу машини гаража профілю («OWNED», зі своєю фарбою), далі заводські.
+        const own = ownedList();
+        const po = pickedOwned();
+        const idx = po ? own.findIndex((x) => x.i === po.i) : own.length + carIndex();
+        if (!own.length) return quickChoice(quickCars, carIndex());
+        return carsChoice([
+          { title: strings.get(570), cars: own.map((x) => x.c), marks: own.map((x) => ownedBody(x.o, x.c)) },
+          { title: strings.get(571), cars: quickCars },
+        ], idx);
+      }
       case 'GenericCar.Car':
         return quickChoice(quickCars, carIndex());
       case 'GenericCar2.Car':
@@ -931,13 +976,23 @@ export async function runFrontEnd(
     const base = acc.replace(/\(.*\)$/, '');
     switch (base) {
       case 'zMergedList.Car':
-      case 'GenericCar.Car':
-        s.car = quickCars[i]?.id ?? s.car;
+      case 'GenericCar.Car': {
+        const own = base === 'zMergedList.Car' ? ownedList() : [];
+        if (i < own.length) {
+          s.owned = own[i].i;
+          if (cs) cs.current = own[i].i;
+          void refreshPaints();
+          loadEra(eraLetter(car().year));
+          break;
+        }
+        s.owned = null;
+        s.car = quickCars[i - own.length]?.id ?? s.car;
         s.color = 0;
         s.customColor = null;
         void refreshPaints();
         loadEra(eraLetter(car().year));
         break;
+      }
       case 'GenericCar.Colour':
       case 'OwnedCar.ExtColour':
       case 'OwnedCar.S1Colour':
@@ -1308,8 +1363,8 @@ export async function runFrontEnd(
     save(s);
     const opp = s.opponentCar > 0 ? quickCars[s.opponentCar - 1] : undefined;
     const opts: Omit<DriveOptions, 'onExit'> = {
-      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
-      ...drivePaint(carPaint(c, s.color, null, s.customColor)),
+      track: s.track, car: c.crp.toLowerCase(), style: c.style, color: pickedOwned()?.o.color ?? s.color, reverse: s.reverse,
+      ...drivePaint(quickPaint()),
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
     };
@@ -1497,7 +1552,7 @@ export async function runFrontEnd(
     menuRoom.destroy();
     start({
       track: ko.tracks[ko.round], car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: ko.reverse,
-      ...drivePaint(carPaint(c, s.color, null, s.customColor)),
+      ...drivePaint(quickPaint()),
       opponents: ko.remaining, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
       // Ті самі суперники від заїзду до заїзду (поля «Їзди»: opponentDrivers/opponentCars/opponentColors, grid).
@@ -1586,7 +1641,7 @@ export async function runFrontEnd(
         item: it, x, y, w, h: layNum(it, 'height', 18),
         width: layNum(it, 'selectionboxwidth', 0) || w, dir: layNum(it, 'selectionboxslidedirection', 1),
         maxh: layNum(it, 'selectionboxmaxheight', 160), labels: ch.labels, index: ch.index, swatches: ch.swatches,
-        years: ch.years, headers: ch.headers, row: smallFont, head: tinyFont, icon: weeIcon,
+        years: ch.years, marks: ch.marks, headers: ch.headers, row: smallFont, head: tinyFont, icon: weeIcon,
         touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, pick,
       });
       return;
@@ -2056,7 +2111,9 @@ export async function runFrontEnd(
       visible: (it) =>
         bottom.items.includes(it)
           ? bottomVisible(layout, it)
-          : (it.name !== 'ID_MERGEDLISTCARSETUP' || it.id !== 'NFS5.GOTOBUTTON') &&
+          : // «гараж...» — для машини з гаража, колір — для заводської (одне місце 101,71).
+            (it.name !== 'ID_MERGEDLISTCARSETUP' || (it.id === 'NFS5.GOTOBUTTON' && !!pickedOwned())) &&
+            (it.name !== 'ID_MERGEDLISTCOLOR' || !pickedOwned()) &&
             // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
             it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
             // Вживані: панелі «деталі»/«пошкодження» оригіналу перемикаються цими кнопками — у порту одна панель стану.
@@ -2240,7 +2297,7 @@ export async function runFrontEnd(
         if (!c) return sl.view3d.hide();
         return void sl.view3d.show(c.crp, c.style, carPaint(c, 0));
       }
-      if (!sl.second) return void sl.view3d.show(car().crp, car().style, carPaint(car(), s.color, null, s.customColor));
+      if (!sl.second) return void sl.view3d.show(car().crp, car().style, quickPaint());
       const c = car2();
       if (second2Paint.crp !== c.crp) {
         second2Paint.crp = c.crp;

@@ -28,6 +28,8 @@ export interface DropOpts {
   index: number;
   swatches?: (string | undefined)[];
   years?: string[];
+  /** Квадратик 10×10 перед роком (колір машини гаража). */
+  marks?: (string | undefined)[];
   headers?: { at: number; text: string; sub?: boolean }[];
   row: FeFont;
   head: FeFont;
@@ -259,11 +261,21 @@ export class DropList {
       return;
     }
     const yr = o.years?.[k];
+    const mark = o.marks?.[k];
+    // Машина гаража (0x4f5d10): квадратик, рік, роздільник x+34; заводська (0x4f3510): рік, роздільник x+22.
+    const dx = mark ? 12 : 0;
+    if (mark) {
+      const my = y + Math.round((h - 10) / 2);
+      g.fillStyle = mark;
+      g.fillRect(x + 2, my, 10, 10);
+      g.strokeStyle = '#000';
+      g.strokeRect(x + 2.5, my + 0.5, 9, 9);
+    }
     if (o.years) {
-      if (yr) f.draw(g, yr, x + 2, ty, hot ? '#ffffff' : 'rgba(255,255,255,0.85)');
+      if (yr) f.draw(g, yr, x + 2 + dx, ty, hot ? '#ffffff' : 'rgba(255,255,255,0.85)');
       g.fillStyle = hot ? '#ffffff' : '#000000';
-      g.fillRect(x + 21, y, 1, h);
-      f.draw(g, o.labels[k], x + 24, ty, ink);
+      g.fillRect(x + 21 + dx, y, 1, h);
+      f.draw(g, o.labels[k], x + 24 + dx, ty, ink);
     } else f.draw(g, o.labels[k], x + 4, ty, ink);
   }
 
