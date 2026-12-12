@@ -46,6 +46,8 @@ export class FeView {
   /** Модальна панель (редактор кольору): забирає весь ввід, поки відкрита. */
   private modal: Modal | null = null;
   private listDrag: { y: number; scroll: number; moved: boolean } | null = null;
+  /** Зона, яку тягнуть (`Hit.drag`, повзунок хроніки). */
+  private dragHit: Hit | null = null;
   private raf = 0;
   private t0 = performance.now();
   /** Прямокутник сцени на екрані (CSS-пікселі). */
@@ -304,6 +306,12 @@ export class FeView {
       if (this.hitAt(x, y, e.pointerType !== 'mouse')?.hit.item === own) return;
     }
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
+    if (h?.hit.drag) {
+      this.dragHit = h.hit;
+      this.canvas.setPointerCapture(e.pointerId);
+      h.hit.drag(x, 0);
+      return;
+    }
     this.down = h;
     this.hover = h?.hit.item ?? null;
     this.down3d = h ? null : { x: e.clientX, y: e.clientY };
@@ -325,6 +333,7 @@ export class FeView {
       return;
     }
     if (this.drop) return this.drop.move(x, y, e.pointerType === 'mouse');
+    if (this.dragHit) return this.dragHit.drag!(x, 1);
     if (e.pointerType === 'mouse' && !this.list) {
       const hv = this.hitAt(x, y, false)?.hit.item ?? null;
       if (hv && hv !== this.hover) playSfx(SFX.hover);
@@ -345,6 +354,11 @@ export class FeView {
       if (drag?.moved) return;
       this.listTap(x, y);
       return;
+    }
+    if (this.dragHit) {
+      const dh = this.dragHit;
+      this.dragHit = null;
+      return dh.drag!(x, 2);
     }
     if (this.drop) {
       const r = this.drop.up(x, y);

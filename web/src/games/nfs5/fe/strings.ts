@@ -276,12 +276,9 @@ export const OWN = {
   careerTracksHint: 'заїзди події',
   careerSkill: ['легко', 'середньо', 'важко', 'дуже важко'],
   // Хроніка (fe/chronicle.ts)
-  chronEarlier: '‹ раніше',
-  chronLater: 'пізніше ›',
   chronPrev: '‹ попередня',
   chronNext: 'наступна ›',
   chronScroll: 'гортати сторінку',
-  chronVideos: 'відео...',
   chronPrevMovie: '‹ попередній',
   chronNextMovie: 'наступний ›',
   chronMovie: (n: number, of: number) => `ролик ${n} із ${of}`,
@@ -290,7 +287,6 @@ export const OWN = {
   chronVideoFailed: 'ролик не відтворено',
   chronPhoto: 'фото',
   chronPress: 'преса',
-  chronEmpty: 'немає',
   // Гравці (fe/profiles.ts)
   playerNone: 'немає гравців — створи нового',
   playerEmpty: "введи ім'я",

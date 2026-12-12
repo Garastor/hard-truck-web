@@ -25,6 +25,8 @@ export interface FshImage {
   extra: [number, number];
   /** Пікселі RGBA, рядки згори вниз. */
   rgba: Uint8Array;
+  /** Текстове вкладення 0x6F (u32 довжина + текст; без нулів, `\r\n` і зайвих пробілів) — напр. назва моделі в хроніці. */
+  text?: string;
 }
 
 export interface Fsh {
@@ -144,7 +146,11 @@ function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshIm
       break;
     }
   }
-  return { name, type, width, height, x, y, extra, rgba };
+  const textAt = attachments.find((o) => d[o] === 0x6f && o + 8 <= d.length);
+  const text = textAt === undefined ? undefined
+    : String.fromCharCode(...d.subarray(textAt + 8, Math.min(d.length, textAt + 8 + v.getUint32(textAt + 4, true))))
+      .replace(/\0.*$/s, '').replace(/\s+/g, ' ').trim();
+  return { name, type, width, height, x, y, extra, rgba, ...(text ? { text } : {}) };
 }
 
 const x5 = (c: number) => ((c & 31) * 255) / 31;
