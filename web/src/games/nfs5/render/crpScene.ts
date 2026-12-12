@@ -72,8 +72,29 @@ export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: bo
  * верхні краї двох площин (скарга 2026-12-11). В оригіналі mip немає (нотатки §6т), тож слід там не ширший за піксель.
  */
 export function uvInUnit(meshes: CrpMesh[]): boolean {
-  for (const m of meshes) for (const v of m.uvs) if (v < -0.01 || v > 1.01) return false;
-  return true;
+  const [u, v] = uvAxesInUnit(meshes);
+  return u && v;
+}
+
+/**
+ * Те саме окремо для u та v: смуги скель і схилів Alps (шари `bv`) мають u 0…2 (текстура повторюється вздовж), а v
+ * у межах 0…1. Із повтором по v білінійна вибірка на верхньому краї смуги підтягувала нижній ряд текстури — над
+ * горами тяглась тонка темна ламана, схожа на дріт (серпантин Alps, кадр 89). Тож обрізання на краю — для кожної
+ * осі окремо (у Direct3D адресація задається окремо для U і V; що оригінал ставить саме так — ГІПОТЕЗА, у
+ * декомпіляції не шукали, але дроту там немає).
+ */
+export function uvAxesInUnit(meshes: CrpMesh[]): [boolean, boolean] {
+  let u = true;
+  let v = true;
+  for (const m of meshes) {
+    const a = m.uvs;
+    for (let i = 0; i + 1 < a.length; i += 2) {
+      if (a[i] < -0.01 || a[i] > 1.01) u = false;
+      if (a[i + 1] < -0.01 || a[i + 1] > 1.01) v = false;
+    }
+    if (!u && !v) break;
+  }
+  return [u, v];
 }
 
 /**
@@ -360,7 +381,7 @@ function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
  * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
  */
 function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group, artOf: Map<CrpMesh, number>): void {
-  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; clamp: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
+  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; clampS: boolean; clampT: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
   const buckets = new Map<string, Bucket>();
   const alpha = new Map<string, { cut: boolean; blend: boolean }>();
   for (const [mi, meshes] of byMaterial) {
@@ -372,10 +393,10 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     const mode = trackMaterialMode(mat.name, a);
     if (mode.uvAnim) continue;
     const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
-    const clamp = mode.opaque ? false : uvInUnit(meshes);
-    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clamp ? 'k' : ''} ${im.width}x${im.height}`;
+    const [clampS, clampT] = mode.opaque ? [false, false] : uvAxesInUnit(meshes);
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''} ${im.width}x${im.height}`;
     let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { key, mode, colors, clamp, w: im.width, h: im.height, images: [], meshes: [] }));
+    if (!b) buckets.set(key, (b = { key, mode, colors, clampS, clampT, w: im.width, h: im.height, images: [], meshes: [] }));
     let layer = b.images.indexOf(im);
     if (layer < 0) layer = b.images.push(im) - 1;
     for (const m of meshes) b.meshes.push({ m, layer });
@@ -389,7 +410,8 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     b.images.forEach((im, i) => data.set(im.rgba, i * b.w * b.h * 4));
     const tex = new THREE.DataArrayTexture(data, b.w, b.h, b.images.length);
     tex.format = THREE.RGBAFormat;
-    tex.wrapS = tex.wrapT = b.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.wrapS = b.clampS ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.wrapT = b.clampT ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     tex.magFilter = THREE.LinearFilter;
     // Шари з альфою — без mip: mip усереднює колір прозорих текселів (блакитний фон текстур) у листя, і дальні
     // ялини біліли; в оригіналі mip для траси немає (нотатки §6т).
@@ -538,12 +560,14 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     if (map && mode.uvAnim) {
       map = map.clone();
       scrolling.push(map);
-    } else if (map && !mode.opaque && uvInUnit(meshes)) {
-      const key = `${mat!.texture}|clamp`;
+    } else if (map && !mode.opaque && uvAxesInUnit(meshes).some(Boolean)) {
+      const [cs, ct] = uvAxesInUnit(meshes);
+      const key = `${mat!.texture}|clamp${cs ? 'S' : ''}${ct ? 'T' : ''}`;
       let c = textures.get(key);
       if (!c) {
         c = { tex: map.clone(), alpha: t!.alpha };
-        c.tex.wrapS = c.tex.wrapT = THREE.ClampToEdgeWrapping;
+        c.tex.wrapS = cs ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+        c.tex.wrapT = ct ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
         c.tex.needsUpdate = true;
         textures.set(key, c);
       }
