@@ -143,12 +143,19 @@ export function blendPages(crp: Crp, tpg: Tpg): Set<number> {
 const ROOM_LAMPS = new Float32Array(20).fill(1);
 const IDENTITY = new THREE.Matrix4();
 
+/** Сила тіні `FESH` (ГІПОТЕЗА, звірено з кадром оригіналу: рейка в тіні — 0,52 від незатіненої, 187/255·0,65 ≈ 0,48). */
+const FESH_STRENGTH = 0.65;
+
 /**
  * Тінь машини в гаражі (0x4e9ce0): другий шар матеріалу `CarIntShd` (`R3DShadowMapTextureLayer`, 0x446130) — лише
  * `GaragePit` і `GarageSpot`. Текстура `FESH` (`common.fsh`: чорна, альфа 187 усередині, 34 у рамці), проєкція згори:
  * u = x/(2·півширина) + 0,5, v = z/(2·півдовжина) + 0,5 у осях машини (тут вона в початку кімнати без повороту).
- * ГІПОТЕЗИ: змішування — колір × (1 − альфа) (альфа-змішування чорного); поза прямокутником — нічого (рамка
- * прозорого пікселя довкола; адресацію не з'ясовано).
+ * ГІПОТЕЗИ: змішування — колір × (1 − альфа·FESH_STRENGTH) (альфа-змішування чорного); поза прямокутником — нічого
+ * (рамка прозорого пікселя довкола; адресацію не з'ясовано).
+ * Шар оригіналу — другий шар матеріалу, тож пляма затіняє кожен піксель один раз, хоч сітки `GarageSpot` (світлова
+ * пляма) і `GaragePit` лежать на рейках одна на одній. Накладки порту тому пишуть глибину й малюються лише строго
+ * ближче (`LessDepth`): друга накладка в тій самій площині не проходить — інакше тінь подвоювалась (рейка × 0,07
+ * замість × 0,52 на кадрі оригіналу, 356 у гаражі, 20261212-112729). Краї м'якшають mip-рівні текстури.
  */
 function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: number; l: number } | null): void } {
   const im = common.images.find((i) => i.name.trim() === 'FESH');
@@ -160,12 +167,16 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
   const data = new Uint8Array(W * H * 4);
   for (let y = 0; y < im.height; y++) data.set(im.rgba.subarray(y * im.width * 4, (y + 1) * im.width * 4), ((y + 1) * W + 1) * 4);
   const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
-  tex.magFilter = tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.needsUpdate = true;
   const material = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
-    depthWrite: false,
+    opacity: FESH_STRENGTH,
+    depthWrite: true,
+    depthFunc: THREE.LessDepth,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -178,6 +189,8 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
     const def = (m.material as THREE.Material | undefined)?.userData?.def as { name?: string } | undefined;
     if (!m.isMesh || def?.name !== 'CarIntShd') return;
     const src = m.geometry.attributes.position;
+    // Заступники злитих сіток (mergeNodes: дві вершини габариту, сховані) — не геометрія.
+    if (src.count < 3) return;
     const rel = new THREE.Matrix4().multiplyMatrices(toModel, m.matrixWorld);
     const pos = new Float32Array(src.count * 3);
     for (let i = 0; i < src.count; i++) v.fromBufferAttribute(src, i).applyMatrix4(rel).toArray(pos, i * 3);
@@ -208,6 +221,22 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
       }
     },
   };
+}
+
+/**
+ * Габарит машини за видимими сітками без рухомих деталей. `SkinnedMesh` рухомих деталей (дверцята, капот — злиття
+ * `#moving`) до першого кадру має кістки в початку моделі, і їхній габарит сягав y = 0 — машина висіла на 0,36 м над
+ * рейками підйомника. Самі рухомі деталі всередині габариту кузова, тож без них низ — низ коліс.
+ */
+function carBox(group: THREE.Object3D): THREE.Box3 {
+  const box = new THREE.Box3();
+  const visit = (o: THREE.Object3D) => {
+    if (!o.visible || o instanceof THREE.SkinnedMesh) return;
+    if (o instanceof THREE.Mesh) box.expandByObject(o, false);
+    else for (const ch of o.children) visit(ch);
+  };
+  visit(group);
+  return box.isEmpty() ? new THREE.Box3().setFromObject(group) : box;
 }
 
 /** Осі оригіналу → three (z дзеркальна). */
@@ -318,12 +347,15 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       j.node.matrix.copy(j.base).multiply(rot);
     }
   };
-  /** Машина: центр — над початком моделі, колеса на підлозі (y = 0; ГІПОТЕЗА — оригінал додає висоту car+0x3ac). */
+  /**
+   * Машина: центр — над початком моделі, низ коліс на y = 0 — це верх рейок підйомника гаража (як на кадрах оригіналу;
+   * оригінал додає висоту car+0x3ac — точного збігу з нею не перевірено).
+   */
   const seat = (c: CarScene, holder: THREE.Object3D) => {
     c.group.position.set(0, 0, 0);
     c.group.rotation.set(0, 0, 0);
     c.group.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(c.group);
+    const box = carBox(c.group);
     const center = box.getCenter(new THREE.Vector3());
     c.group.position.set(-center.x, -box.min.y, -center.z);
     // Габарит (ГІПОТЕЗА: півширина/півдовжина car+0x3a8/+0x3b0 ≈ видимий габарит).
