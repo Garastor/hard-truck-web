@@ -49,10 +49,11 @@ describe.skipIf(!existsSync(MUSIC))('NFS5: музика й мовлення', ()
     expect(Math.round(total / 32000 / 60)).toBe(56);
   });
 
-  it('Мовлення: 157 банків BNKl (моно 11025 Гц) і таблиця фраз oneshots.txt', () => {
+  // Оригінал EA (2000) — 156 банків, EA-XA; російська озвучка з інсталятора — 157 (ще `ko-toobad`), PCM s8.
+  it('Мовлення: 156 (оригінал) чи 157 (російська озвучка) банків BNKl (моно 11025 Гц) і таблиця фраз oneshots.txt', () => {
     const viv = parseViv(new Uint8Array(readFileSync(SPEECH)));
     const banks = viv.entries.filter((e) => e.name.endsWith('.bnk'));
-    expect(banks.length).toBe(157);
+    expect([156, 157]).toContain(banks.length);
     for (const e of banks) {
       const b = parseBnk(viv.get(e.name)!);
       const s = b.sounds.filter((x) => x !== null);

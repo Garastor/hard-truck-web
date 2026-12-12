@@ -21,7 +21,21 @@ describe.skipIf(!existsSync(FILE))('NFS5: коментатор (Speech/zzzxeng.v
     for (const [g, list] of t) for (const n of list) if (!n.startsWith('static')) expect(viv.get(n), `${g}: ${n}`).not.toBeNull();
   });
 
-  it('кодек фраз: відлік — PCM s8 11025 Гц, дані відразу за заголовком (зсув 0x88 подвоєний)', () => {
+  // Дві версії файлу: російська озвучка (інсталятор, 2012) — PCM s8 (0xA0 = 9); оригінал EA (2000) — без тегу 0xA0,
+  // тобто EA-XA (15 байт на 28 відліків), дані до кінця банку.
+  const ru = !!viv && viv.get('ko-toobad.bnk') !== null;
+  it.skipIf(ru)('кодек фраз оригіналу: відлік — EA-XA 11025 Гц, дані до кінця банку', () => {
+    for (const n of ['sor-a-3', 'sor-a-2', 'sor-a-1', 'sor-a-go']) {
+      const raw = viv.get(`${n}.bnk`)!;
+      const bank = parseBnk(raw);
+      const s = bank.sounds.find((x) => x)!;
+      expect([s.codec2, s.rate], n).toEqual([-1, 11025]);
+      expect(raw.length - (s.dataOffset + Math.ceil(s.samples / 28) * 15), n).toBeLessThanOrEqual(1);
+      expect(bank.decode(s).length, n).toBe(s.samples);
+    }
+  });
+
+  it.skipIf(!ru)('кодек фраз: відлік — PCM s8 11025 Гц, дані відразу за заголовком (зсув 0x88 подвоєний)', () => {
     for (const n of ['sor-a-3', 'sor-a-2', 'sor-a-1', 'sor-a-go']) {
       const raw = viv.get(`${n}.bnk`)!;
       const bank = parseBnk(raw);
