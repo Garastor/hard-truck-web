@@ -1594,6 +1594,10 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     }
     const lods = a.parts.filter((p) => p.tag === 'pr').map(meshLod);
     if (!lods.length) continue;
+    // Меш рівня L — лише статті з записом рівня L у таблиці `Base` (0x43c1b0, re/notes/nfs5/look.md §6ю); основна модель
+    // (гараж — завжди меш 0 = рівень 1) — рівень 1. Статті лише дальніх рівнів (`Ant` 3–4, `SpoilerDown` Boxster 5–6 —
+    // квадрат над багажником, `SideMirrorLeft` при `SideMirror`, протектори рівнів 4–5) — у `#lodN` (addCarLod).
+    if (!lods.includes(1) && Math.min(...lods) > 0) continue;
     const lod = lods.includes(1) ? 1 : Math.min(...lods);
     const meshes = articleMeshes(crp, a, lod);
     if (!meshes.length) continue;
