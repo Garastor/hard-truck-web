@@ -1608,7 +1608,7 @@ export async function runFrontEnd(
         width: layNum(it, 'selectionboxwidth', 0) || w, dir: layNum(it, 'selectionboxslidedirection', 1),
         maxh: layNum(it, 'selectionboxmaxheight', 160), labels: ch.labels, index: ch.index, swatches: ch.swatches,
         years: ch.years, marks: ch.marks, headers: ch.headers, row: smallFont, head: tinyFont, icon: weeIcon,
-        touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, pick,
+        touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, big: view.plates, pick,
       });
       return;
     }

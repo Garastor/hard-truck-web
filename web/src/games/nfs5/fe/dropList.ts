@@ -37,6 +37,8 @@ export interface DropOpts {
   icon?(name: string): CanvasImageSource | null;
   /** Телефон: рядки під палець. */
   touch: boolean;
+  /** Телефон з бічними кнопками (власна адаптація): ще вищі рядки, текст у `BIG_K` раз більший, ширший список. */
+  big?: boolean;
   pick(i: number): void;
 }
 
@@ -54,6 +56,10 @@ const BAR = 16;
 const ARROW_H = 13;
 /** Нижня смуга меню (bottombar.lay: прямокутник 0,456) — список не заходить на неї. */
 const FLOOR = 452;
+/** Великий список (`big`): збільшення тексту, висота рядка, найменша ширина. */
+const BIG_K = 1.4;
+const BIG_ROW = 32;
+const BIG_W = 220;
 
 export class DropList {
   readonly item: LayItem;
@@ -72,8 +78,8 @@ export class DropList {
 
   constructor(private o: DropOpts) {
     this.item = o.item;
-    const rowH = o.touch ? 24 : 14;
-    const headH = o.touch ? 16 : 13;
+    const rowH = o.big ? BIG_ROW : o.touch ? 24 : 14;
+    const headH = o.big ? 20 : o.touch ? 16 : 13;
     let y = 0;
     for (let k = 0; k < o.labels.length; k++) {
       for (const hd of o.headers ?? []) if (hd.at === k) {
@@ -84,7 +90,7 @@ export class DropList {
       y += rowH;
     }
     this.total = y;
-    const w = Math.max(o.w, o.width || o.w);
+    const w = Math.max(o.w, o.width || o.w, o.big ? BIG_W : 0);
     this.x = Math.max(0, Math.min(640 - w, o.dir < 0 ? o.x + o.w - w : o.x));
     this.w = w;
     let top = o.y + o.h;
@@ -140,7 +146,7 @@ export class DropList {
   }
 
   private step(): number {
-    return this.o.touch ? 24 : 14;
+    return this.o.big ? BIG_ROW : this.o.touch ? 24 : 14;
   }
 
   /** Натиск: false — поза списком (список закривається, натиск іде далі). */
@@ -209,11 +215,14 @@ export class DropList {
     for (const l of this.lines) {
       const ly = y + l.y - this.scroll;
       if (ly + l.h < y || ly > y + h) continue;
-      if (l.head !== undefined) {
-        this.header(g, x + 1, ly, rw, l.h, l.head);
-        continue;
-      }
-      this.row(g, x + 1, ly, rw, l.h, l.k!);
+      // Великий список: рядок малюється в масштабі BIG_K (піксельний шрифт збільшується разом із рядком).
+      const k = this.o.big ? BIG_K : 1;
+      g.save();
+      g.translate(x + 1, ly);
+      g.scale(k, k);
+      if (l.head !== undefined) this.header(g, 0, 0, rw / k, l.h / k, l.head);
+      else this.row(g, 0, 0, rw / k, l.h / k, l.k!);
+      g.restore();
     }
     g.restore();
     if (this.bar && open >= 1) this.scrollbar(g, x + w - 1 - BAR, y, h);

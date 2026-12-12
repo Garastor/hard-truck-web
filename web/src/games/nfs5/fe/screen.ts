@@ -182,11 +182,41 @@ export interface DrawState {
   open?: LayItem | null;
   /** Миша: де стоїть курсор (640×480) і скільки секунд не рухається над `hover` — для підказки. */
   mouse?: { x: number; y: number; still: number } | null;
+  /**
+   * Телефон (власна адаптація, не з оригіналу): кнопки й списки сцени — темно-сірі таблички з вибраним значенням, а
+   * натискати — бічні кнопки у вільних смугах обабіч сцени (`drawRails`).
+   */
+  plates?: boolean;
 }
+
+/** Вільні смуги обабіч сцени в координатах макета: ліва [l0, l1], права [r0, r1] (x < 0 і x > 640). */
+export interface RailArea {
+  l0: number;
+  l1: number;
+  r0: number;
+  r1: number;
+}
+
+/** Псевдоелемент для `bar` бічних кнопок: з тінню, без ніжок. */
+const BAR_RAIL: LayItem = { index: -1, id: 'NFS5.RAIL', name: 'ID_RAIL', props: new Map([['dropshadow', '1']]) };
+
+/** Колір табличок (оригінальне місце кнопки на телефоні): темно-сірий, під пальцем — світліший. */
+const PLATE = 0xf02e2e2e;
+const PLATE_HOT = 0xf0505050;
+/** Бічні кнопки: висота в одиницях макета (×масштаб сцени — css-пікселі; 44 ≈ 34 css на 812×375), проміжок. */
+const RAIL_H = 64;
+const RAIL_MIN_H = 30;
+const RAIL_GAP = 6;
+/** Зона перебору по колу на правому краю бічної кнопки списку. */
+const RAIL_CYCLE_W = 30;
+/** Підпис бічної кнопки — шрифт кнопок, збільшений. */
+const RAIL_FONT_K = 1.45;
 
 /** Малює екран і повертає зони натискання. */
 export class ScreenPainter {
   private gouraud = new Map<LayItem, HTMLCanvasElement>();
+  /** Кнопки й списки, намальовані табличками в останньому кадрі (`plates`): їх бічні кнопки — `drawRails`. */
+  private railed: { it: LayItem; hit: Hit; combo: boolean }[] = [];
 
   constructor(
     private prep: Prepared,
@@ -219,6 +249,7 @@ export class ScreenPainter {
 
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[] {
     const hits: Hit[] = [];
+    this.railed = [];
     const [main, ...under] = this.prep.layouts;
     if (main.items.some((it) => it.id === 'NFS5.3DCAR') || this.bind.transparent?.()) g.clearRect(0, 0, W, H);
     else {
@@ -471,6 +502,17 @@ export class ScreenPainter {
     const on = this.bind.enabled ? this.bind.enabled(it) : true;
     const hot = st.hover === it && on;
     const sel = on && !!this.bind.selected?.(it);
+    // Телефон: видима кнопка з підписом — табличка, натискати — бічною кнопкою.
+    const plate = !!st.plates && on && !!t && (layNum(it, 'maincolor', 0xffbc0000) >>> 24) > 0;
+    if (plate) {
+      bar(g, it, x, y, w, h, hot ? PLATE_HOT : PLATE);
+      const ty = y + Math.round((h - f.height) / 2);
+      f.draw(g, t, x + 6, ty, sel ? '#ffbb00' : '#ffffff');
+      const hit: Hit = { x, y, w, h, item: it, help: this.help(it), run: () => this.bind.press(it) };
+      hits.push(hit);
+      this.railed.push({ it, hit, combo: false });
+      return;
+    }
     const argb = !on ? layNum(it, 'disabledcolor', 0x30ff0000) : hot || sel ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000);
     bar(g, it, x, y, w, h, argb >>> 0);
     if (hot) glint(g, x, y, w, 1, st.time, it.index);
@@ -494,20 +536,23 @@ export class ScreenPainter {
     const vf = this.font(small ? FONT_SMALL : FONT_COMBO_VALUE);
     const nolabel = layNum(it, 'nolabel', 0);
     const hot = st.hover === it || st.open === it;
-    bar(g, it, x, y, w, h, (hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000)) >>> 0);
-    if (hot) glint(g, x, y, w, 1, st.time, it.index);
+    const plate = !!st.plates && !!ch && ch.labels.length > 0;
+    bar(g, it, x, y, w, h, plate ? (hot ? PLATE_HOT : PLATE) : (hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000)) >>> 0);
+    if (hot && !plate) glint(g, x, y, w, 1, st.time, it.index);
     const split = nolabel === 0 && label ? Math.round(lf.measure(label)) + 6 : 0;
     if (nolabel !== 3 && label) {
       const ly = y + Math.round((h - lf.height) / 2);
       lf.draw(g, label, x + 5, ly, '#ffffff');
     }
     if (split > 0) {
-      g.fillStyle = '#000';
+      g.fillStyle = plate ? 'rgba(255,255,255,0.3)' : '#000';
       g.fillRect(x + split, y, 1, h);
     }
     const down = this.icon('BarD');
     const aw = down ? down.width : 10;
-    if (down) g.drawImage(down, x + w - aw - 3, y + Math.round((h - down.height) / 2));
+    if (plate) {
+      // Табличка: без ▼ (список відкриває бічна кнопка).
+    } else if (down) g.drawImage(down, x + w - aw - 3, y + Math.round((h - down.height) / 2));
     else tri(g, x + w - 8, y + h / 2, 1, '#000');
     const value = ch ? (ch.short ?? ch.labels)[ch.index] ?? '' : '';
     const sw = ch?.swatches?.[ch.index];
@@ -526,12 +571,12 @@ export class ScreenPainter {
         while (cut.length > 1 && vf.measure(`${cut.trimEnd()}…`) > maxW) cut = cut.slice(0, -1);
         shown = `${cut.trimEnd()}…`;
       }
-      if (maxW > 4) vf.draw(g, shown, Math.round(right - vf.measure(shown)), y + Math.round((h - vf.height) / 2), '#000000');
+      if (maxW > 4) vf.draw(g, shown, Math.round(right - vf.measure(shown)), y + Math.round((h - vf.height) / 2), plate ? '#ffffff' : '#000000');
     }
     g.strokeStyle = '#000';
     g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-    if (ch && ch.labels.length > 0)
-      hits.push({
+    if (ch && ch.labels.length > 0) {
+      const hit: Hit = {
         x, y, w, h, item: it, help: this.help(it), split: split > 0 ? x + split : undefined,
         run: (part) => {
           if (part === 1) {
@@ -542,7 +587,96 @@ export class ScreenPainter {
             this.bind.select?.(acc, i);
           } else this.bind.press(it);
         },
+      };
+      hits.push(hit);
+      if (plate) this.railed.push({ it, hit, combo: true });
+    }
+  }
+
+  /**
+   * Бічні кнопки телефона (власна адаптація): для кожної таблички — червона кнопка у вільній смузі, навпроти неї, з
+   * тонкою лінією до таблички. Сторона — за положенням таблички; якщо всі з одного боку (кнопки по центру) —
+   * порівну за порядком згори. Кнопка списку відкриває той самий список; права зона «▸» — наступний варіант по колу.
+   * `g` — у координатах макета (x < 0 і x > 640 — поза сценою). Повертає зони натискання.
+   */
+  drawRails(g: CanvasRenderingContext2D, st: DrawState, area: RailArea): Hit[] {
+    const hits: Hit[] = [];
+    const items = [...this.railed].sort((a, b) => a.hit.y - b.hit.y || a.hit.x - b.hit.x);
+    if (!items.length) return hits;
+    const cx = (r: { hit: Hit }) => r.hit.x + r.hit.w / 2;
+    let left = items.filter((r) => cx(r) < W / 2);
+    let right = items.filter((r) => cx(r) >= W / 2);
+    if (items.length >= 3 && Math.abs(left.length - right.length) > 2) {
+      const half = Math.ceil(items.length / 2);
+      left = items.slice(0, half);
+      right = items.slice(half);
+    }
+    const f = this.font(FONT_BUTTON);
+    const column = (list: typeof items, x0: number, x1: number, onLeft: boolean) => {
+      const w = x1 - x0;
+      if (!list.length || w < 40) return;
+      const top = 8;
+      const bottom = H - 8;
+      const n = list.length;
+      // Рівномірно на всю висоту смуги (як на розмітці користувача), у порядку табличок згори — лінії не перетинаються.
+      const slot = (bottom - top) / n;
+      const h = Math.max(RAIL_MIN_H, Math.min(RAIL_H, slot - RAIL_GAP));
+      const ys = list.map((_, i) => top + slot * i + (slot - h) / 2);
+      list.forEach((r, i) => {
+        const y = Math.round(ys[i]);
+        const it = r.it;
+        // Лінія-зв'язок: від внутрішнього краю кнопки до краю таблички.
+        const ax = onLeft ? x1 : x0;
+        const bx = onLeft ? r.hit.x : r.hit.x + r.hit.w;
+        g.strokeStyle = 'rgba(255,255,255,0.35)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(ax, y + h / 2);
+        g.lineTo(bx, r.hit.y + r.hit.h / 2);
+        g.stroke();
+        const hot = st.hover === it || st.open === it;
+        const sel = !!this.bind.selected?.(it);
+        bar(g, BAR_RAIL, x0, y, w, h, (hot || sel ? 0xffffbb00 : 0xffbc0000) >>> 0);
+        if (hot) glint(g, x0, y, w, 1, st.time, it.index);
+        const cyc = r.combo ? RAIL_CYCLE_W : 0;
+        // Підпис: назва поля (у кнопки — її текст), збільшений шрифт; не влазить — два рядки, далі трикрапка.
+        const label = this.str(it);
+        // Найдовше слово має влізти: інакше шрифт менший (до 0,8 звичайного).
+        const word = Math.max(...label.split(/\s+/).map((s) => f.measure(s)));
+        const k = Math.max(0.8, Math.min(RAIL_FONT_K, (w - 14 - cyc) / Math.max(1, word)));
+        const maxW = (w - 14 - cyc) / k;
+        const lines = wrap(f, label, maxW);
+        const shown = lines.slice(0, h >= f.height * k * 2 + 6 ? 2 : 1);
+        if (lines.length > shown.length) {
+          let t = shown[shown.length - 1];
+          while (t.length > 1 && f.measure(`${t.trimEnd()}…`) > maxW) t = t.slice(0, -1);
+          shown[shown.length - 1] = `${t.trimEnd()}…`;
+        }
+        g.save();
+        g.translate(x0 + 8, y + (h - f.height * k * shown.length) / 2);
+        g.scale(k, k);
+        shown.forEach((t, k) => {
+          f.draw(g, t, 1, 1 + k * f.height, 'rgba(0,0,0,0.6)');
+          f.draw(g, t, 0, k * f.height, '#ffffff');
+        });
+        g.restore();
+        if (cyc) {
+          const sx = x0 + w - cyc;
+          g.fillStyle = 'rgba(0,0,0,0.6)';
+          g.fillRect(sx, y + 4, 1, h - 8);
+          g.save();
+          g.translate(sx + cyc / 2 - 1, y + h / 2);
+          g.scale(1.6, 1.6);
+          tri(g, 0, 0, 1, '#ffffff');
+          g.restore();
+          hits.push({ x: sx, y, w: cyc, h, item: it, help: '', run: () => r.hit.run(1) });
+        }
+        hits.push({ x: x0, y, w: w - cyc, h, item: it, help: '', run: () => r.hit.run(0) });
       });
+    };
+    column(left, area.l0, area.l1, true);
+    column(right, area.r0, area.r1, false);
+    return hits;
   }
 
   /** Картинка з `weeicons.fsh` за назвою (▼ списку, стрілки прокрутки). */

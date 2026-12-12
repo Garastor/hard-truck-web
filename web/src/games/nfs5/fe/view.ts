@@ -6,13 +6,15 @@
  */
 import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
-import { H, W, type DrawState, type Hit } from './screen';
+import { H, W, type DrawState, type Hit, type RailArea } from './screen';
 import { playSfx, SFX } from './sfx';
 import type { Modal } from './colorEditor';
 import { DropList, type DropOpts } from './dropList';
 
 export interface Painter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
+  /** Бічні кнопки телефона в смугах обабіч сцени (координати макета). */
+  drawRails?(g: CanvasRenderingContext2D, st: DrawState, area: RailArea): Hit[];
 }
 
 interface ListState {
@@ -28,6 +30,8 @@ interface ListState {
 const rowHeight = (): number =>
   matchMedia('(pointer: coarse)').matches || innerHeight < 500 ? 24 : 16;
 const LIST = { x: 150, y: 60, w: 340, h: 352 };
+/** Найвужча смуга (одиниці макета), у якій ще ставимо бічні кнопки. */
+const RAIL_MIN_W = 80;
 
 export class FeView {
   readonly canvas: HTMLCanvasElement;
@@ -62,6 +66,22 @@ export class FeView {
     style: 'position:fixed;inset:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) ' +
       'env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)',
   });
+  /**
+   * Телефон: бічні кнопки у вільних смугах обабіч сцени, а кнопки сцени — таблички (власна адаптація). Типово —
+   * дотиковий екран чи низьке вікно (ландшафт телефона); смуги мають бути не вужчі за `RAIL_MIN_W` одиниць макета.
+   */
+  railsWanted: () => boolean = () => matchMedia('(pointer: coarse)').matches || innerHeight < 500;
+  /** Чи були бічні кнопки в останньому кадрі (список тоді більший). */
+  plates = false;
+  /** Смуги для бічних кнопок у цьому кадрі (null — немає). */
+  private railArea(): RailArea | null {
+    if (!this.railsWanted()) return null;
+    const { x, s } = this.rect;
+    const [, r, , l] = this.insets;
+    const cw = this.canvas.clientWidth;
+    const area = { l0: (l - x) / s + 6, l1: -6, r0: W + 6, r1: (cw - r - x) / s - 6 };
+    return area.l1 - area.l0 >= RAIL_MIN_W && area.r1 - area.r0 >= RAIL_MIN_W ? area : null;
+  }
   /** 3D під меню на весь екран (кімната меню): поля поза сценою 4:3 — прозорі, а не чорні. */
   fullBleed: () => boolean = () => false;
   /** Після малювання кадру (3D-машина). */
@@ -233,7 +253,10 @@ export class FeView {
     fg.clearRect(0, 0, W, H);
     const m = this.tipMouse;
     const mouse = m ? { x: m.x, y: m.y, still: (performance.now() - m.t) / 1000 } : null;
-    if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null, mouse });
+    const rails = this.painter?.drawRails && !this.list && !this.modal ? this.railArea() : null;
+    if (!this.list && !this.modal) this.plates = !!rails;
+    const st: DrawState = { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null, mouse, plates: !!rails };
+    if (this.painter) this.hits = this.painter.draw(fg, st);
     if (this.drop) this.drop.draw(fg);
     if (this.list) this.drawList(fg);
     if (this.modal) this.modal.draw(fg);
@@ -249,6 +272,13 @@ export class FeView {
     g.imageSmoothingEnabled = s * dpr < 1.5 || Math.abs(s * dpr - Math.round(s * dpr)) > 0.01;
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.frame, Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
+    if (rails && this.painter?.drawRails) {
+      // Бічні кнопки — у координатах макета поверх усього (поза сценою); їхні зони — першими.
+      g.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
+      g.imageSmoothingEnabled = true;
+      this.hits = [...this.painter.drawRails(g, st, rails), ...this.hits];
+      g.setTransform(1, 0, 0, 1, 0, 0);
+    }
     this.placeInput();
     this.onFrame?.(time);
   }
