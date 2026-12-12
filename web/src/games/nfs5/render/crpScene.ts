@@ -1394,6 +1394,17 @@ function addCarLod(
 const SEPARATE = /^(Wheel(Front|Rear)|Tread(Front|Rear))$/;
 
 /**
+ * Ім'я вузла статті. Варіанти коліс за стилем (`WheelFront1`, `WheelRear2`, `TreadRear1` — широкі диски 901 2.0 LS…
+ * carrera 2.7, 964/993 Turbo, GT2, F901, міліцейські 993: геометрія 13/14/52/55 = 1, 2) — під основним ім'ям: за ним
+ * колеса крутить і ставить на дорогу «Їзда», окремо від кузова. Інакше колеса зливались із кузовом, фізика не
+ * знаходила коліс, і кузов сідав на землю, а колеса — під дорогу (кадри 78/79).
+ */
+export function partName(name: string): string {
+  const m = /^(Wheel(?:Front|Rear)|Tread(?:Front|Rear))\d+$/.exec(name.trim());
+  return m ? m[1] : name;
+}
+
+/**
  * Злиття нерухомих статей машини (оптимізація для телефона, не механізм оригіналу): одна сітка на матеріал замість
  * сітки на статтю й матеріал. Колеса, протектор і рухомі суглоби (кермо, стрілки) лишаються окремими, водій
  * зливається сам у себе (вузол `DriverBody`). Вузли злитих статей лишаються в групі (за іменами їх шукає drive.ts: габарити кузова, капот,
@@ -1708,7 +1719,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       if (!inStyle(a, style) || !a.parts.some((p) => p.tag === 'pr' && meshLod(p) === level)) continue;
       const basePart = a.parts.find((p) => p.tag === 'Base');
       const mask = basePart && basePart.length > 0x4e ? dv.getUint8(basePart.offset + 0x4e) & 0xf0 : 0;
-      if (!take(mask, a.name.trim())) continue;
+      if (!take(mask, partName(a.name).trim())) continue;
       const bias = basePart && basePart.length > 0x4a ? dv.getInt8(basePart.offset + 0x4a) : 0;
       const meshes = articleMeshes(crp, a, level);
       if (!meshes.length) continue;
@@ -1749,7 +1760,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     const byMat = new Map<number, CrpMesh[]>();
     for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
     const node = new THREE.Group();
-    node.name = a.name;
+    node.name = partName(a.name);
     const basePart = a.parts.find((p) => p.tag === 'Base');
     const joint = basePart && basePart.length > 0x4b ? dv.getUint8(basePart.offset + 0x4b) : 0;
     const bias = basePart && basePart.length > 0x4a ? dv.getInt8(basePart.offset + 0x4a) : 0;
