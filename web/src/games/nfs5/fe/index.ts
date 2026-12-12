@@ -395,6 +395,9 @@ export async function runFrontEnd(
   // Бічні кнопки телефона — лише в меню: під час вступних роликів їх немає (з'являються після заставки).
   const railsWanted = view.railsWanted;
   view.railsWanted = () => !intro && railsWanted();
+  // Вступні ролики — на весь екран у власних пропорціях (view.cover), не в сцену 640×480.
+  let introFrame: CanvasImageSource | null = null;
+  view.cover = () => (intro ? introFrame : undefined);
   /** Салон: номер машини, з яким кімната бачила її востаннє (для напрямку переїзду). */
   let roomDealerIdx = -1;
   // Повтори заїздів (loadreplay.lay): список ReplayMeta (найновіші першими) і вибраний рядок.
@@ -2279,11 +2282,10 @@ export async function runFrontEnd(
           early.clear(); // вступ пропущено до inPC — заздалегідь прочитаний файл більше не потрібен
           void playMusic('menu');
         }
-        const iv = intro?.current()?.frame();
+        introFrame = intro?.current()?.frame() ?? null;
         if (intro) {
           g.fillStyle = '#000';
           g.fillRect(0, 0, 640, 480);
-          if (iv) g.drawImage(iv, 0, 0, 640, 480);
           return;
         }
         // Логотип машини — віджет CarLogo макета: у швидких перегонах pos — лівий край у смузі праворуч,

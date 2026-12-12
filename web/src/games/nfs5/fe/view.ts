@@ -94,6 +94,13 @@ export class FeView {
   }
   /** 3D під меню на весь екран (кімната меню): поля поза сценою 4:3 — прозорі, а не чорні. */
   fullBleed: () => boolean = () => false;
+  /**
+   * Повноекранний ролик (вступ): undefined — немає; null — чорний екран (файл ще вантажиться); кадр — на весь
+   * екран зі збереженням пропорцій, решта — чорна. Оригінал (0x4dc850 → 0x4dc180, режим 3) подвоює кадр і ставить
+   * по центру 640×480: `inPC-av` 320×176 → 640×352 зі смугами по 64 px, логотип 320×240 — на весь екран. Тут
+   * так само без спотворення, але межа — весь екран, а не сцена 4:3: на телефоні широкий вступ на всю висоту.
+   */
+  cover: () => CanvasImageSource | null | undefined = () => undefined;
   /** Після малювання кадру (3D-машина). */
   onFrame: ((time: number) => void) | null = null;
   /** Escape / системне «назад». */
@@ -316,6 +323,23 @@ export class FeView {
     g.imageSmoothingEnabled = s * dpr < 1.5 || Math.abs(s * dpr - Math.round(s * dpr)) > 0.01;
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.frame, Math.round(x * dpr), Math.round(y * dpr), Math.round(W * s * dpr), Math.round(H * s * dpr));
+    const cover = this.cover();
+    if (cover !== undefined) {
+      const cw = this.canvas.width, ch = this.canvas.height;
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, cw, ch);
+      const iw = cover ? Number((cover as { width: number }).width) : 0;
+      const ih = cover ? Number((cover as { height: number }).height) : 0;
+      if (cover && iw > 0 && ih > 0) {
+        const k = Math.min(cw / iw, ch / ih);
+        const dw = Math.round(iw * k), dh = Math.round(ih * k);
+        g.imageSmoothingEnabled = true;
+        g.drawImage(cover, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh);
+      }
+      this.placeInput();
+      this.onFrame?.(time);
+      return;
+    }
     if (rails && this.painter?.drawRails) {
       // Бічні кнопки — у координатах макета поверх усього (поза сценою); їхні зони — першими.
       g.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
