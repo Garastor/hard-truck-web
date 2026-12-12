@@ -33,7 +33,10 @@ let audioCtx: AudioContext | null = null;
 function audio(): AudioContext | null {
   if (!audioCtx) {
     try {
-      audioCtx = new AudioContext();
+      // Старіші iOS Safari — лише `webkitAudioContext`.
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return null;
+      audioCtx = new Ctor();
     } catch {
       return null;
     }
@@ -84,13 +87,20 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
       draw = canvas.getContext('2d');
       image = draw ? draw.createImageData(mad.width, mad.height) : null;
       wallStart = 0;
-      const ctx = opts.muted ? null : audio();
-      const stream = ctx ? madAudio(data, mad) : null;
-      if (ctx && stream) {
-        const { info, data: pcm } = decodeAsf(stream);
-        const buffer = ctx.createBuffer(info.channels, Math.max(1, pcm[0].length), info.rate);
-        pcm.forEach((ch, i) => buffer.getChannelData(i).set(ch));
-        sound = { buffer, node: null, at: 0 };
+      // Звук — необов'язковий: будь-яка помилка (iOS Safari не створює буфер з частотою ролика, звук заблоковано,
+      // зіпсований потік) — ролик іде без звуку з годинником сторінки, а не зупиняється.
+      try {
+        const ctx = opts.muted ? null : audio();
+        const stream = ctx ? madAudio(data, mad) : null;
+        if (ctx && stream) {
+          const { info, data: pcm } = decodeAsf(stream);
+          const buffer = ctx.createBuffer(info.channels, Math.max(1, pcm[0].length), info.rate);
+          pcm.forEach((ch, i) => buffer.getChannelData(i).set(ch));
+          sound = { buffer, node: null, at: 0 };
+        }
+      } catch (e) {
+        console.warn(`NFS5: звук ролика ${path} вимкнено`, e);
+        sound = null;
       }
     })
     .catch((e) => {
@@ -106,12 +116,17 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
       if (audioCtx.state !== 'running') return wall;
       const offset = wall;
       if (offset < sound.buffer.duration) {
-        const node = audioCtx.createBufferSource();
-        node.buffer = sound.buffer;
-        node.connect(audioCtx.destination);
-        node.start(0, offset);
-        sound.node = node;
-        sound.at = audioCtx.currentTime - offset;
+        try {
+          const node = audioCtx.createBufferSource();
+          node.buffer = sound.buffer;
+          node.connect(audioCtx.destination);
+          node.start(0, offset);
+          sound.node = node;
+          sound.at = audioCtx.currentTime - offset;
+        } catch {
+          sound = null;
+          return wall;
+        }
       } else return wall;
     }
     return audioCtx.currentTime - sound.at;
