@@ -68,6 +68,8 @@ export interface NetSetup {
   bots: number;
   /** Машина ботів — запис `nfs5.car` (`OpponentCar.Car`), null — як у господаря. */
   botCar: number | null;
+  /** Машини ботів за правилом «авто суперників» (ера/клас; race/opponentPick.ts) — замість `botCar`. */
+  botCars?: number[];
   /** Складність ботів — вибір господаря для швидких перегонів (0…2). */
   difficulty: number;
 }

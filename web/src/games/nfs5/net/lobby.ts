@@ -131,7 +131,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   });
   const setupOf = (o: Omit<DriveOptions, 'onExit'>): NetSetup => ({
     track: o.track, reverse: o.reverse, laps: pref.laps, damage: o.damage ?? 0, collision: pref.collision,
-    bots: pref.bots, botCar: o.opponentCarId ?? null, difficulty: o.difficulty ?? 1,
+    bots: pref.bots, botCar: o.opponentCarId ?? null, ...(o.opponentCars?.length ? { botCars: o.opponentCars } : {}), difficulty: o.difficulty ?? 1,
   });
 
   /** Вибір меню → сесія: своя машина; господар — ще й заїзд. */
@@ -238,8 +238,10 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     sync();
     // Боти — на вільних місцях решітки; машина — вибрана чи як у господаря, кольори — по черзі.
     const n = Math.max(0, Math.min(session.setup.bots, MAX_CARS - session.players.size));
+    // «Авто суперників» за правилом (ера/клас, race/opponentPick.ts) — список з меню господаря.
+    const list = session.setup.botCars;
     const carId = session.setup.botCar ?? session.me.car?.carId ?? 0;
-    const bots: NetBot[] = Array.from({ length: n }, (_, k) => ({ carId, color: k }));
+    const bots: NetBot[] = Array.from({ length: n }, (_, k) => ({ carId: list?.length ? list[k % list.length] : carId, color: k }));
     void begin(session.start(bots));
   };
 
