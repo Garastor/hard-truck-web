@@ -13,7 +13,7 @@ import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
 import { DOOR_JOINTS, HEADLIGHT_JOINT, doorAxis, doorExtents, turnJoint } from '../render/carDoors';
-import { buildCar, fshTexture, inStyle, type CarScene } from '../render/crpScene';
+import { buildCar, fshTexture, inStyle, shadowHalf, type CarScene } from '../render/crpScene';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
 export function paintKey(p: CarPaint | null): string {
@@ -107,6 +107,7 @@ export class Car3d {
     }
     built.doorExtents = doorExtents(tpg.ini.get('header'));
     built.doorAxis = doorAxis(tpg.ini.get('header'));
+    built.shadowHalf = shadowHalf(crpData, tpg.styles[style] ?? null);
     // Фари, що піднімаються (914, 928, 944): у меню одразу підняті на `headlightextent` обертів (0x43ae50, §6ю).
     const lamps = Number(tpg.ini.get('header')?.get('headlightextent') ?? 0);
     if (Number.isFinite(lamps) && lamps !== 0) turnJoint(built, HEADLIGHT_JOINT, 'x', lamps);

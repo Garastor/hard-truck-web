@@ -1086,7 +1086,36 @@ function morphRoof(
   };
 }
 
+/**
+ * Половини габариту машини для тіні гаража `FESH` (car+0x3a8 / +0x3b0, 0x445090): min/max вершин меша рівня 5 (з матрицею
+ * `tr` статті) — від нуля, тож коробка охоплює початок моделі; тінь — симетрична відносно початку. null — рівня 5 немає.
+ */
+export function shadowHalf(crp: Crp, style: TpgStyle | null): { w: number; l: number } | null {
+  const lo = [0, 0, 0];
+  const hi = [0, 0, 0];
+  let any = false;
+  const v = new THREE.Vector3();
+  for (const a of crp.articles) {
+    if (!inStyle(a, style) || !a.parts.some((p) => p.tag === 'pr' && meshLod(p) === 5)) continue;
+    const tr = articleTransform(crp, a, 5);
+    const m = tr ? new THREE.Matrix4().fromArray(tr) : null;
+    for (const mesh of articleMeshes(crp, a, 5))
+      for (let i = 0; i < mesh.positions.length; i += 3) {
+        v.set(mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]);
+        if (m) v.applyMatrix4(m);
+        for (let k = 0; k < 3; k++) {
+          lo[k] = Math.min(lo[k], v.getComponent(k));
+          hi[k] = Math.max(hi[k], v.getComponent(k));
+        }
+        any = true;
+      }
+  }
+  return any ? { w: (hi[0] - lo[0]) / 2, l: (hi[2] - lo[2]) / 2 } : null;
+}
+
 export interface CarScene {
+  /** Половини габариту для тіні гаража (`shadowHalf`; задає fe/car3d.ts). */
+  shadowHalf?: { w: number; l: number } | null;
   /** Морфовий дах кабріолета (лише в меню; гараж — render/carDoors.ts). */
   roof?: CarRoof | null;
   group: THREE.Group;

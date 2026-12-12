@@ -525,7 +525,8 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       carHolder.clear();
       car = c;
       const half = c ? seat(c, carHolder) : null;
-      pit?.update(half);
+      // Розмір тіні — габарит меша рівня 5 (0x445090), не видимий габарит (той довший: тінь виходила за звиси).
+      pit?.update(c?.shadowHalf ?? half);
     };
     if (id === 'ID_GARAGE') {
       // Зона — за кутом повороту оригіналу: у порту (дзеркальна z) за тим самим кутом машина стоїть до камери іншим
