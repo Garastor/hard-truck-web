@@ -12,6 +12,7 @@ import type { FileSource } from '@shared/source';
 import { NFS5_CAR_SHARED, NFS5_REQUIRED, readSkyFiles } from './files';
 import { parseClr } from './formats/clr';
 import { parseCarDb } from './formats/carDb';
+import { parseTrackDb } from './formats/trackDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
@@ -38,6 +39,7 @@ import { createHud, type Hud } from './ui/hud';
 import { createPauseMenu } from './ui/pauseMenu';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
 import { currentPlayerName, currentProfile } from './fe/profiles';
+import { plateText } from './fe/paint';
 import { initMusic, pauseMusic, playMusic, resumeMusic, stopMusic, volumes } from './fe/music';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
@@ -567,8 +569,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const carScene = buildCar(carCrp, tpg, carStyle, shared, {
     // З меню — кольори, смуги й номер машини (у швидких перегонах номера немає, 0x4ee3b0); без меню — секція `.clr`.
     paint: menuPaint
-      ? { colors: menuPaint.colors, package: menuPaint.package, license: currentPlayerName() || null, raceNumber: menuPaint.raceNumber }
-      : paint ? { section: paint, license: currentPlayerName() || null, raceNumber: racing ? 1 : null } : null,
+      ? { colors: menuPaint.colors, package: menuPaint.package, license: plateText(currentPlayerName()), raceNumber: menuPaint.raceNumber }
+      : paint ? { section: paint, license: plateText(currentPlayerName()), raceNumber: racing ? 1 : null } : null,
     race: racing,
     scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
     lod: carLod,
@@ -765,16 +767,33 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
     const yy = Number(/^'(\d\d)/.exec(record?.name ?? '')?.[1] ?? 99);
     const year = yy < 30 ? 2000 + yy : 1900 + yy;
-    const names = year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
+    // Моделі — за трасою (`nfs5.trk +0x7C`, 7 номерів `nfs5.car`, i-та машина — [i mod 7]; re/notes/nfs5/drive.md
+    // «Трафік»): так, напр., снігоочисник EAS4 є лише на alps і monaco2. Без запису траси — за епохою (ГІПОТЕЗА).
+    const trackRec = await source
+      .read('FEData/Data/nfs5.trk')
+      .then((d) => parseTrackDb(d).find((r) => r.file === t.toLowerCase()) ?? null)
+      .catch(() => null);
+    const byTrack = (trackRec?.traffic ?? []).flatMap((id) => {
+      const crp = db.find((c) => c.id === id)?.crp;
+      return id && crp ? [crp.toLowerCase()] : [];
+    });
+    const names = byTrack.length ? byTrack
+      : year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
     // Міліція — машина епохи (ГІПОТЕЗА): до 1975 — 356, до 1995 — 930, далі — 993.
     // Перша модель — міліція: їй дістаються машини 0 і 11 із 12.
     const copModel = year < 1975 ? 'cop356' : year < 1995 ? 'cop930' : 'cop993';
     // Є точки `.cop` — міліція в пулі (остання модель); інакше доставка — міліція в трафіку (як раніше).
     if (copSpots.length) names.push(copModel);
     else if (delivery) names.unshift(copModel);
+    // Повтори в списку траси (вага моделі) читаються один раз.
+    const loads = new Map<string, Promise<unknown>>();
+    const once = <T,>(m: string, f: () => Promise<T>): Promise<T> => {
+      if (!loads.has(m)) loads.set(m, f());
+      return loads.get(m) as Promise<T>;
+    };
     const models = (
       await Promise.all(
-        names.map(async (m) => {
+        names.map((m) => once(m, async () => {
           try {
             const [mc, mt, mclr] = await Promise.all([
               source.read(`CarModel/${m}.crp`),
@@ -785,7 +804,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
           } catch {
             return null;
           }
-        }),
+        })),
       )
     ).filter((m): m is NonNullable<typeof m> => !!m);
     if (models.length) {

@@ -56,7 +56,7 @@ import {
 } from './profiles';
 import { loadKnockout, newKnockout, saveKnockout, settleKnockout, type KnockoutField, type KnockoutState } from './knockout';
 import { parsePer, pickPersonalities } from '../formats/per';
-import { colorList, intRgb, normSlots, pickColor, rgbInt, type ColorSlots, type Rgb } from './paint';
+import { colorList, intRgb, normSlots, pickColor, plateText, rgbInt, type ColorSlots, type Rgb } from './paint';
 import { ColorEditor } from './colorEditor';
 import { imageCanvas } from './assets';
 import type { DrivePaint } from '../driveUrl';
@@ -577,7 +577,7 @@ export async function runFrontEnd(
     const bodyV = custom ?? own?.body;
     const body = bodyV !== undefined && bodyV !== null ? intRgb(bodyV) : rgbOf(base?.body);
     if (!body) return null;
-    const license = profile()?.name ?? null;
+    const license = plateText(profile()?.name);
     // Без машини гаража (швидкі перегони, салон, тест-драйв): S1/S2 і салон — запис палітри 0, без смуг і номера
     // (0x4ee3b0: пакет 0, номер −1) — смуги й номер вибираються лише у фарбуванні кар'єри.
     if (!o) {

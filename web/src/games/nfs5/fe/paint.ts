@@ -21,6 +21,31 @@ export const rgbInt = (c: Rgb): number => ((c.r & 255) << 16) | ((c.g & 255) << 
 export const intRgb = (v: number): Rgb => ({ r: (v >> 16) & 255, g: (v >> 8) & 255, b: v & 255 });
 export const rgbCss = (c: Rgb): string => `rgb(${c.r},${c.g},${c.b})`;
 
+/** Транслітерація кирилиці (українська — за таблицею КМУ 2010, російські ы/э/ъ/ь/ё додатково). */
+const TRANSLIT: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'h', ґ: 'g', д: 'd', е: 'e', є: 'ie', ж: 'zh', з: 'z', и: 'y', і: 'i', ї: 'i', й: 'i',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch',
+  ш: 'sh', щ: 'shch', ь: '', ю: 'iu', я: 'ia', ы: 'y', э: 'e', ъ: '', ё: 'io', 'ʼ': '', "'": '',
+};
+
+/**
+ * Текст номерного знака з імені профілю. Оригінал пише ім'я як є (`.LICENSE` = `.DRIVERNAME`, re/notes/nfs5/fe.md),
+ * але шрифт `license.ffn` має лише латиницю (із західними діакритиками) — кирилиця ставала сміттям на кодах
+ * cp1251 (`äääöü`). Тому кирилиця транслітерується, регістр зберігається: «Тарас» → «Taras» (відступ порту:
+ * в оригіналі кириличне ім'я ввести не можна).
+ */
+export function plateText(name: string | null | undefined): string | null {
+  if (!name) return null;
+  let out = '';
+  for (const ch of name) {
+    const low = ch.toLowerCase();
+    const t = TRANSLIT[low];
+    if (t === undefined) out += ch;
+    else out += ch !== low && t ? t[0].toUpperCase() + t.slice(1) : t;
+  }
+  return out.trim() || null;
+}
+
 /** Порожні 8 клітинок або збережені (довжина й тип перевіряються). */
 export function normSlots(v: unknown): ColorSlots {
   const a = Array.isArray(v) ? v : [];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colorList, hlsToRgb, normSlots, pickColor, rgbToHls } from '../../src/games/nfs5/fe/paint';
+import { colorList, hlsToRgb, normSlots, pickColor, plateText, rgbToHls } from '../../src/games/nfs5/fe/paint';
 import { paintParam, parsePaint } from '../../src/games/nfs5/driveUrl';
 
 describe('NFS5 — кольори фарбування (fe/paint.ts)', () => {
@@ -36,5 +36,15 @@ describe('NFS5 — кольори фарбування (fe/paint.ts)', () => {
     expect(parsePaint(s)).toEqual(p);
     expect(parsePaint(paintParam({ ...p, raceNumber: null }))?.raceNumber).toBeNull();
     expect(parsePaint('нісенітниця')).toBeUndefined();
+  });
+});
+
+describe('номерний знак', () => {
+  it('кирилиця — транслітом із регістром, латиниця як є', () => {
+    expect(plateText('Тарас')).toBe('Taras');
+    expect(plateText('Їжак Щука')).toBe('Izhak Shchuka');
+    expect(plateText('Taras')).toBe('Taras');
+    expect(plateText('')).toBeNull();
+    expect(plateText(null)).toBeNull();
   });
 });

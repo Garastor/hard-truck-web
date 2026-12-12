@@ -145,6 +145,10 @@ describe.skipIf(!has)('NFS5: формати меню (FEData)', () => {
       expect(art.has(`${t.artSmall.toLowerCase()}.fsh`), t.artSmall).toBe(true);
     }
     expect(tracks.find((t) => t.file === 'alps')?.nameId).toBe(305);
+    // Трафік і міліція траси (+0x7C, +0x8A): номери записів nfs5.car; снігоочисник EAS4 (195) — лише alps і monaco2.
+    expect(tracks.find((t) => t.file === 'forest')?.traffic).toEqual([202, 201, 200, 188, 190, 202, 201]);
+    expect(tracks.find((t) => t.file === 'coastal')?.cops).toEqual([131, 219, 219, 131, 219]);
+    expect(tracks.filter((t) => t.traffic.includes(195)).map((t) => t.file).sort()).toEqual(['alps', 'monaco2']);
   });
 
   it('тексти машин: у кожної машини гравця — свій .loc з технічними даними', () => {
