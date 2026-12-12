@@ -1493,7 +1493,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${look.room ? `${def.blendMode}|${def.lightMul?.join('/')}` : ''}`
         : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
@@ -1515,19 +1515,23 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
     const glass = def?.name === 'CarWindow' || shade || (!!def && (!!look.room?.blendPages.has(def.page) || (!look.room && pageSet.blend.has(def.page))));
+    // Адитивне змішування блоку стану (`mt`+0x10C = 1, SRCALPHA/ONE): плями й смуги світла гаража (`GarageSpot`,
+    // `Lightcast`). Запис глибини вимкнено (ВІДСТУП: оригінал, імовірно, пише глибину; адитивне не залежить від порядку).
+    const additive = !!look.room && def?.blendMode === 1 && !!tex;
     const basic = new THREE.MeshBasicMaterial({
       map: tex,
       color: tex ? 0xffffff : 0x888888,
-      alphaTest: glass ? 0 : 0.03,
-      transparent: glass,
-      depthWrite: !glass,
+      alphaTest: glass || additive ? 0 : 0.03,
+      transparent: glass || additive,
+      depthWrite: !glass && !additive,
       side: THREE.FrontSide,
+      ...(additive ? { blending: THREE.AdditiveBlending } : {}),
     });
     // Наліпки й деталі на кузові (зсув глибини < 0: фари, ліхтарі, хром, ручки) — без mip, як оригінал: інакше збоку
     // видно весь квад картинки (сіре тло сторінки під альфа-тестом), а краї рвуться сходинками.
-    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex);
+    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex, (look.room && def?.lightMul) || [1, 1]);
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${additive}|${look.room ? def?.lightMul?.join('/') : ''}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
     basic.userData.bias = bias;

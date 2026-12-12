@@ -78,7 +78,21 @@ export function createCarLight(): CarLight {
  * оригінал mip не будує (MipMapping — мертвий параметр, нотатки §2а), а наліпкам з альфа-тестом усереднена альфа
  * дальніх рівнів на скісному куті відкривала весь квад картинки.
  */
-export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphereLevel = 0, flat = false): void {
+export function litCarMaterial(
+  m: THREE.MeshBasicMaterial,
+  light: CarLight,
+  interior: boolean,
+  env = false,
+  sphereLevel = 0,
+  flat = false,
+  lightMul: readonly [number, number] = [1, 1],
+): void {
+  // Вершинне світло оригіналу (`R3DLightLayer` 0x446530): min(255, 255·(p0·фон + p1·сонце·d)) — множники матеріалу й
+  // обрізання до 1 (трубки ламп гаража з p0 = p1 = 20 — білі за будь-якого світла). Обрізання — лише за множників ≠ 1:
+  // за одиничних сумарне світло машини й кімнат не перевищує 1 (у заїзді не звірено).
+  const mulA = lightMul[0].toFixed(3);
+  const mulD = lightMul[1].toFixed(3);
+  const unit = lightMul[0] === 1 && lightMul[1] === 1;
   const sphere = sphereLevel > 0;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.carAmbient = interior ? light.interiorAmbient : light.ambient;
@@ -138,7 +152,7 @@ void main() {`,
         `{
           vec3 n = normalize( vCarNormal ) * ( gl_FrontFacing ? 1.0 : -1.0 );
           vec3 l = normalize( ( viewMatrix * vec4( carToLight, 0.0 ) ).xyz );
-          outgoingLight *= carAmbient + carDiffuse * max( dot( n, l ), 0.0 );${
+          outgoingLight *= ${unit ? 'carAmbient + carDiffuse * max( dot( n, l ), 0.0 )' : `min( vec3( 1.0 ), ${mulA} * carAmbient + ${mulD} * carDiffuse * max( dot( n, l ), 0.0 ) )`};${
             env ? '\n          if ( carEnvOn > 0.5 ) { vec4 e = texture2D( carEnvMap, vCarEnvUv ); outgoingLight += e.rgb * e.a; }' : ''
           }${
             // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); змішування за
@@ -155,7 +169,7 @@ void main() {`,
       );
   };
   m.customProgramCacheKey = () =>
-    (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}` : ''}`) + (flat ? '-flat' : '');
+    (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}` : ''}`) + (flat ? '-flat' : '') + (unit ? '' : `-l${mulA}/${mulD}`);
 }
 
 /**
