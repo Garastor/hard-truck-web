@@ -79,6 +79,8 @@ export const FE_ROOM_FILES = [
 ];
 
 export const NFS5_LOOK_FILES: string[] = [
+  // Сферична карта відблисків машини в меню («FE  », FEDU, FESH; crpScene SPHERE_MATERIALS, fe/car3d.ts).
+  'CarModel/carcmn.fsh',
   // Фарба (`.clr` є не в усіх машин: без нього — текстура як є).
   ...[
     '356_1', '356a', '356b', '550', '901', '914', '930', '935', '944', '959', '964', '993', '996', 'boxster', 'cop356',

@@ -11,7 +11,8 @@ import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
-import { buildCar, type CarScene } from '../render/crpScene';
+import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
+import { buildCar, fshTexture, type CarScene } from '../render/crpScene';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
 export function paintKey(p: CarPaint | null): string {
@@ -29,6 +30,8 @@ export class Car3d {
   private shared: Promise<Map<string, Fsh>> | null = null;
   /** Спільні файли фарби (`packages.ini`, шрифти номерів) — раз на меню. */
   private kit: Promise<PaintKit> | null = null;
+  /** Відблиски машини в меню: `Render/common.fsh` (білборди ламп) і сферична карта «FE  » з `CarModel/carcmn.fsh`. */
+  private looks: Promise<{ common: Fsh | null; sphere: THREE.Texture | null }> | null = null;
   private wanted = '';
   /** Прямокутник поля в CSS-пікселях (null — сховано). */
   rect: { x: number; y: number; w: number; h: number } | null = null;
@@ -61,15 +64,40 @@ export class Car3d {
       NFS5_CAR_SHARED.map(async (f) => [f.toLowerCase(), parseFsh(await this.source.read(`CarModel/${f}`))] as const),
     ).then((e) => new Map(e));
     this.kit ??= loadPaintKit(this.source);
-    const [raw, tpgRaw, shared, kit] = await Promise.all([
+    this.looks ??= Promise.all([
+      this.source.read('Render/common.fsh').then(parseFsh).catch(() => null),
+      this.source.read('CarModel/carcmn.fsh').then(parseFsh).catch(() => null),
+    ]).then(([common, carcmn]) => {
+      const im = carcmn?.images.find((i) => i.name === 'FE  ') ?? null;
+      const sphere = im ? fshTexture(im) : null;
+      if (sphere) sphere.wrapS = sphere.wrapT = THREE.ClampToEdgeWrapping;
+      return { common, sphere };
+    });
+    const [raw, tpgRaw, shared, kit, looks] = await Promise.all([
       this.source.read(`CarModel/${crp}.crp`),
       this.source.read(`CarModel/${crp}.tpg`),
       this.shared,
       this.kit,
+      this.looks,
     ]);
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
-    const built = buildCar(parseCrp(raw), tpg, tpg.styles[style] ?? null, shared, { paint: paint ? { kit, ...paint } : null });
+    const crpData = parseCrp(raw);
+    const built = buildCar(crpData, tpg, tpg.styles[style] ?? null, shared, {
+      paint: paint ? { kit, ...paint } : null,
+      // Водія в меню немає: у гаражі оригіналу салон порожній (знімки 20261212-0213*, двері відчинені).
+      driver: null,
+    });
+    // Як в оригіналі в меню (re/notes/nfs5/look.md §6н): сферична карта «FE  » на кузові й склі, білборди ламп з
+    // блиском хрому коліс і ручки капота (лампа 9), фари 0,8, стопи 0,6.
+    if (looks.sphere) {
+      built.light.sphereMap.value = looks.sphere;
+      built.light.sphereOn.value = 1;
+    }
+    if (looks.common) {
+      built.glares = buildCarGlares(crpData, looks.common, true);
+      built.group.add(built.glares.object);
+    }
     const car = built.group;
     const box = new THREE.Box3().setFromObject(car);
     const c = box.getCenter(new THREE.Vector3());
@@ -130,6 +158,7 @@ export class Car3d {
     gl.setScissor(r.x, y, r.w, r.h);
     gl.setScissorTest(true);
     gl.setClearColor(this.background, 1);
+    this.currentScene?.glares?.update(this.camera, MENU_CAR_LAMPS);
     gl.render(this.scene, this.camera);
     gl.setScissorTest(false);
     gl.setViewport(0, 0, w, h);

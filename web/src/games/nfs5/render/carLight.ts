@@ -39,6 +39,12 @@ export interface CarLight {
   envMap: { value: THREE.Texture | null };
   envOn: { value: number };
   envParams: { value: THREE.Vector4 };
+  /**
+   * Сферична карта відблисків (`R3DSpecularTextureLayer`, 0x8100, 0x445520) на `CarExtEnv`, `CarExtEnvNS`, `CarWindow`:
+   * у меню — «FE  » з `CarModel/carcmn.fsh` (плями ламп), у заїзді — SPC1–3 (не відтворено). sphereOn 0 — вимкнено.
+   */
+  sphereMap: { value: THREE.Texture | null };
+  sphereOn: { value: number };
 }
 
 /** Зсув вершини вздовж нормалі для env-проєкції (конструктор машини 0x440780). */
@@ -58,6 +64,8 @@ export function createCarLight(): CarLight {
     envMap: { value: null },
     envOn: { value: 0 },
     envParams: { value: new THREE.Vector4(1 / 6, 1 / 6, 0.5, 0.5) },
+    sphereMap: { value: null },
+    sphereOn: { value: 0 },
   };
 }
 
@@ -65,7 +73,7 @@ export function createCarLight(): CarLight {
  * Освітлити `MeshBasicMaterial` машини світлом `light` (interior — салон). Нормаль — у просторі камери, як і
  * напрям світла (через viewMatrix у фрагментному шейдері).
  */
-export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false): void {
+export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphere = false): void {
   m.onBeforeCompile = (shader) => {
     shader.uniforms.carAmbient = interior ? light.interiorAmbient : light.ambient;
     shader.uniforms.carDiffuse = interior ? light.interiorDiffuse : light.diffuse;
@@ -73,6 +81,8 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
     shader.uniforms.carEnvMap = light.envMap;
     shader.uniforms.carEnvOn = light.envOn;
     shader.uniforms.carEnvParams = light.envParams;
+    shader.uniforms.carSphereMap = light.sphereMap;
+    shader.uniforms.carSphereOn = light.sphereOn;
     const envVert = env
       ? `\nvec3 envQ = transformed + ${ENV_NORMAL_PUSH.toFixed(2)} * carN;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
       : '';
@@ -88,7 +98,7 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
         'void main() {',
         `varying vec3 vCarNormal;\nuniform vec3 carAmbient;\nuniform vec3 carDiffuse;\nuniform vec3 carToLight;\n${
           env ? 'uniform sampler2D carEnvMap;\nuniform float carEnvOn;\nvarying vec2 vCarEnvUv;\n' : ''
-        }void main() {`,
+        }${sphere ? 'uniform sampler2D carSphereMap;\nuniform float carSphereOn;\n' : ''}void main() {`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -97,12 +107,18 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
           vec3 l = normalize( ( viewMatrix * vec4( carToLight, 0.0 ) ).xyz );
           outgoingLight *= carAmbient + carDiffuse * max( dot( n, l ), 0.0 );${
             env ? '\n          if ( carEnvOn > 0.5 ) { vec4 e = texture2D( carEnvMap, vCarEnvUv ); outgoingLight += e.rgb * e.a; }' : ''
+          }${
+            // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); додавання за
+            // альфою (ГІПОТЕЗА: стани змішування EAGL не розібрано). v — як у Direct3D (рядки згори).
+            sphere
+              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight += s.rgb * s.a; }'
+              : ''
           }
         }
         #include <opaque_fragment>`,
       );
   };
-  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : env ? 'nfs5-car-env' : 'nfs5-car');
+  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? '-sph' : ''}`);
 }
 
 /**
