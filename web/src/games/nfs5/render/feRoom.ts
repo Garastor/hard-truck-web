@@ -81,6 +81,14 @@ const CABIN_POS: [number, number, number] = [0, -0.8, 0.3];
 /** Ширина віджета 3D-машини в макеті (ГІПОТЕЗА: увесь макет 640). */
 const WIDGET_W = 640;
 const WIDGET_H = 480;
+/** Перетягування камери (ВІДСТУП): обертів на ширину макета, обертів нахилу на висоту макета. */
+const DRAG_TURNS = 0.5;
+const DRAG_PITCH = 0.25;
+/** Межі кута камери від горизонту, обертів (2° — не під підлогу, 75° — як просив користувач). */
+const MIN_ELEV = 2 / 360;
+const MAX_ELEV = 75 / 360;
+/** Швидкість вирівнювання висоти після відпускання, 1/с (за 1 с лишається ≈2 %). */
+const PITCH_RETURN = 4;
 
 /** Світло машини в кімнаті (0x4e84c0): фон 0,3, сонце 0,7, напрям (0, −0,7071, 0,7071) — униз і від камери. */
 export const ROOM_CAR_LIGHT = { ambient: 0.3, sun: 0.7, dir: [0, -0.7071, 0.7071] as [number, number, number] };
@@ -124,6 +132,14 @@ export interface FeRoom {
   hover(x: number, y: number): DoorCursor | null;
   /** Гараж: натискання в точці макета — відчинити/зачинити деталь, у салон чи назовні. */
   tap(x: number, y: number): void;
+  /**
+   * Перетягування (ВІДСТУП від оригіналу, на прохання користувача): зсув у пікселях макета 640×480 — по горизонталі
+   * повертає кімнату з машиною, по вертикалі змінює висоту камери (кут від горизонту 2…75°). Поки тримають,
+   * самообертання стоїть.
+   */
+  drag(dx: number, dy: number): void;
+  /** Відпустили: обертання йде далі з того ж кута, висота плавно (≈1 с) вертається до звичайної. */
+  release(): void;
   /** Звук події (слот `fesfx.bnk`): дах, дверцята, капот, багажник. */
   onSound: ((slot: number) => void) | null;
   /** Параметр меню `Car.Roof` (дах кабріолета складено): стан на старті й перемикання кліком по даху. */
@@ -312,6 +328,8 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     setTrackArt: () => {},
     hover: () => null,
     tap: () => {},
+    drag: () => {},
+    release: () => {},
     onSound: null,
     roof: null,
     render(renderer) {
@@ -512,7 +530,20 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     // Гараж: дверцята, капот, багажник і погляд із салону (render/carDoors.ts, look.md §10ж). Обертання не
     // зупиняється ні з відчиненими дверцятами, ні в салоні — як в оригіналі.
     let garage: GarageCar | null = null;
-    const yRot = () => ticks / (TICKS * params.spin);
+    // Перетягування (ВІДСТУП, прохання користувача): поворот і висота камери поверх самообертання.
+    let yawUser = 0;
+    let pitchUser = 0;
+    let holding = false;
+    const baseElev = Math.atan2(-params.pos[1], params.pos[2]) / TURN;
+    const yRot = () => ticks / (TICKS * params.spin) + yawUser;
+    room.drag = (dx, dy) => {
+      holding = true;
+      yawUser -= (dx / WIDGET_W) * DRAG_TURNS;
+      pitchUser = Math.min(MAX_ELEV - baseElev, Math.max(MIN_ELEV - baseElev, pitchUser + (dy / WIDGET_H) * DRAG_PITCH));
+    };
+    room.release = () => {
+      holding = false;
+    };
     room.setCar = (c) => {
       // Інша машина — усе зачинено, камера назовні; та сама (повторний показ) — стан лишається.
       if (c !== car) {
@@ -538,10 +569,13 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     }
     room.update = (dt) => {
       ticks += dt * TICKS;
+      // Тримають — самообертання стоїть (зсув з'їдає приріст тактів); відпустили — висота згасає до звичайної.
+      if (holding) yawUser -= dt / params.spin;
+      else pitchUser *= Math.exp(-dt * PITCH_RETURN);
       garage?.update(ticks);
       const t = garage?.zoom ?? 0;
       const pos = [0, 1, 2].map((k) => params.pos[k] + (CABIN_POS[k] - params.pos[k]) * t) as [number, number, number];
-      place(pos, params.xRot, yRot());
+      place(pos, params.xRot + pitchUser * (1 - t), yRot());
       // Вентилятори (0x4e9c40, 0x4e9990): 1 оберт/с і 1/1,5 оберта/с; у гаражі — навколо z, на заводі — навколо x.
       const axis = id === 'ID_FACTORY' ? 'x' : 'z';
       spinJoint(built.joints, 1, axis, ticks / 128);

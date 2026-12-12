@@ -114,6 +114,15 @@ export class MenuRoom {
     this.ready()?.tap(x, y);
   }
 
+  /** Перетягування камери кімнати (пікселі макета) і відпускання — render/feRoom.ts `drag`/`release`. */
+  drag(dx: number, dy: number): void {
+    this.ready()?.drag(dx, dy);
+  }
+
+  release(): void {
+    this.room?.release();
+  }
+
   /** Кімната, що вже розгорілася (під час згасання й збирання — без інтерактиву). */
   private ready(): FeRoom | null {
     const room = this.room;
