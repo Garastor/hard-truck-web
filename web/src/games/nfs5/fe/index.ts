@@ -1290,9 +1290,13 @@ export async function runFrontEnd(
   const pickSav = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.sav';
+    // Без `accept`: iOS не знає типу `.sav` і робить такі файли в «Файлах» недоступними для вибору. Чи це профіль —
+    // перевіряє розбір (`parseSav`), не розширення. Поле — у документі: iOS Safari інакше може не дати `change`.
+    input.style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px;opacity:0';
+    document.body.append(input);
     input.onchange = async () => {
       const f = input.files?.[0];
+      input.remove();
       if (!f) return;
       try {
         const prof = importSav(parseSav(new Uint8Array(await f.arrayBuffer())), { cars: assets.cars, parts: assets.parts, events, missions });
