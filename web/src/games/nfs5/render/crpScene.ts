@@ -1056,6 +1056,8 @@ export interface CarScene {
   glares?: CarGlares | null;
   /** Кути відчиненого капота й багажника, оберти (`hoodextent`/`trunkextent` `.tpg`; гараж меню — render/carDoors.ts). */
   doorExtents?: { hood: number; trunk: number };
+  /** Вісь дверей `dooraxis` `.tpg` (осі оригіналу; gt1 — двері-«крила»), null — типова y. */
+  doorAxis?: [number, number, number] | null;
   /**
    * Кут, на який кисті водія ходять по ободу між крайніми кадрами (`CarDriver.wheelTurn`, радіани; 993 — 57,8°,
    * 356a — 59°) — для перевірки; кермо крутиться на `STEER_TURN`, як оригінал. null — кистей чи керма немає.

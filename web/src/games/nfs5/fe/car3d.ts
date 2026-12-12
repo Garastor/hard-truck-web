@@ -12,7 +12,7 @@ import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
-import { DOOR_JOINTS, doorExtents } from '../render/carDoors';
+import { DOOR_JOINTS, doorAxis, doorExtents } from '../render/carDoors';
 import { buildCar, fshTexture, inStyle, type CarScene } from '../render/crpScene';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
@@ -106,6 +106,7 @@ export class Car3d {
       built.light.sphereOn.value = 1;
     }
     built.doorExtents = doorExtents(tpg.ini.get('header'));
+    built.doorAxis = doorAxis(tpg.ini.get('header'));
     if (looks.common) {
       // Відблиски — лише статей стилю: у 356 A окремі стопи й поворотники купе й кабріолета (інакше три червоні плями).
       const st = tpg.styles[style] ?? null;
