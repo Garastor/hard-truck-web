@@ -38,6 +38,12 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
   applyDevMute();
   const source = watchUnlisted(cachedSource(nfs5DevSource, NFS5_FILES));
   const params = new URLSearchParams(location.search);
+  // `?import` — повторний імпорт файлів гри (напр., після оновлення набору: ролики, хроніка); далі — гра як завжди.
+  if (params.has('import')) {
+    await ctx.showImport(true);
+    params.delete('import');
+    history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}`);
+  }
   const mode = params.get('mode') ?? (params.has('track') || params.has('car') ? 'view' : 'fe');
   if (mode === 'view') return (await import('./ui/viewer')).runViewer(ctx, source);
   const toMenu = () => {
