@@ -582,7 +582,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const aiName = (p: string) => p.replace(/^.*\//, '').replace(/\.ais$/i, '');
   const tuning: DriveTuning | undefined = opts.tuning ?? (parseTuning(params.get('tuning')) as DriveTuning | undefined);
   const playerSim = withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family)));
-  const car = new Car(carSpec(tuning ? applyTuning(playerSim, tuning) : playerSim, geo));
+  // Ручна коробка дає +5 % тяги (`0x49cb50`); таблиця рахується раз на заїзд — перемикання клавішею її не змінює.
+  const car = new Car(carSpec(tuning ? applyTuning(playerSim, tuning) : playerSim, geo, opts.transmission === 1));
   car.automatic = opts.transmission !== 1;
   car.abs = opts.abs !== 0;
   car.traction = opts.traction !== 0;
