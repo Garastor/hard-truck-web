@@ -3,7 +3,8 @@
  *
  * Стенд на справжньому записі (не в git, тож лише за змінними середовища):
  *   NFS5_ORIG_CSV=<запис.csv> [NFS5_ORIG_TRACK=alps] [NFS5_ORIG_MODE=keys|game|both] [NFS5_ORIG_CAR=996coupe34]
- *   [NFS5_ORIG_OUT=<тека>] npx vitest run test/nfs5/driveOriginal.test.ts
+ *   [NFS5_ORIG_RESYNC=<с>] [NFS5_ORIG_OUT=<тека>] npx vitest run test/nfs5/driveOriginal.test.ts
+ * NFS5_ORIG_RESYNC — щоNс ставити стан порту за записом (розбіжність лише за інтервал, без накопиченого відходу).
  * Без NFS5_ORIG_TRACK трасу вгадує за висотою дороги під першою точкою. NFS5_ORIG_OUT — ряди `<запис>-<режим>.csv`
  * (оригінал і порт по тіках 1/32 с) і зведення `.json`; зведення друкується завжди.
  */
@@ -117,14 +118,22 @@ describe.skipIf(!has)('NFS5: повтор запису оригіналу', () =
     for (const mode of modes) {
       const manualProbe = new OriginalReplay(rows, mode).manual;
       const car = new Car(carSpec(carSim, GEO, manualProbe));
-      const { points, manual } = runOriginalReplay(car, g, w, rows, mode);
+      const resync = Number(process.env.NFS5_ORIG_RESYNC ?? 0);
+      const { points, manual } = runOriginalReplay(car, g, w, rows, mode, Infinity, resync);
       const sum = replaySummary(points);
+      if (resync) {
+        // Пересинхронізація відтворює стан запису: одразу після неї порт збігається з оригіналом.
+        const i = Math.round(resync / STEP);
+        expect(Math.abs(deg(points[i].port.pitch - points[i].orig.pitch)), 'тангаж після синхронізації').toBeLessThan(0.3);
+        expect(Math.abs(deg(points[i].port.roll - points[i].orig.roll)), 'крен після синхронізації').toBeLessThan(0.3);
+        expect(Math.abs(points[i].port.kmh - points[i].orig.kmh), 'км/год після синхронізації').toBeLessThan(1.5);
+      }
       console.log(`\n${basename(csv!)} · ${track} · ${carName} · режим ${mode} · ${manual ? 'ручна' : 'автомат'} · ${(points.length * STEP).toFixed(1)} с`);
       console.log('пороги відхилення:', sum.thresholds.map((x) => `${x.m} м @ ${x.t === null ? '—' : x.t.toFixed(2) + ' с'}`).join(', '));
       console.table(sum.windows);
       if (out) {
         mkdirSync(out, { recursive: true });
-        const name = basename(csv!, '.csv') + '-' + mode;
+        const name = basename(csv!, '.csv') + '-' + mode + (resync ? `-sync${resync}` : '');
         const cols = ['t', 'x', 'y', 'z', 'heading', 'kmh', 'rpm', 'gear', 'pitch', 'roll', 'slip'] as const;
         const lines = [['t', ...cols.slice(1).flatMap((c) => [`o_${c}`, `p_${c}`]), 'dPos', 'dHeading'].join(',')];
         for (const p of points) {

@@ -107,6 +107,8 @@ export class OriginalReplay {
   private prevKeys = 0;
   private i = 0;
   readonly tick0: number;
+  /** Висота центру в записі мінус висота машини порту на старті (точки відліку різні, ≈0,33 м). */
+  yOffset = 0;
   /** Тік порту (1/32 с від старту). */
   k = 0;
 
@@ -146,11 +148,41 @@ export class OriginalReplay {
     car.shift(Math.max(0, r.gear - 1));
     // Оберти на старті: оригінал крутить двигун на нейтралі під час відліку.
     car.rpm = r.rpm;
+    this.yOffset = r.y - car.pos[1];
     Object.assign(car.controls, { steer: 0, throttle: 0, brake: 0, handbrake: false });
     this.axes.steer = this.axes.throttle = this.axes.brake = 0;
     this.prevKeys = r.keys;
     this.i = 0;
     this.k = 0;
+  }
+
+  /**
+   * Стан машини — як у поточному рядку запису (пересинхронізація стенду): місце, курс, швидкості, кутова швидкість
+   * курсу (`yaw_rate` — оберти/с), тангаж і крен кузова, кермо, передача, лічильник перемикання, оберти.
+   */
+  sync(car: Car): void {
+    const r = this.row();
+    car.pos[0] = r.x;
+    car.pos[1] = r.y - this.yOffset;
+    car.pos[2] = -r.z;
+    car.vel[0] = r.vx;
+    car.vel[1] = r.vy;
+    car.vel[2] = -r.vz;
+    // Курс порту ψ: уперед (sin ψ, cos ψ) у дзеркальному z ⇒ курс гри = π − ψ.
+    car.yaw = Math.atan2(r.fwd_x, -r.fwd_z);
+    car.yawRate = -r.yaw_rate * 2 * Math.PI;
+    // Тангаж порту додатний — ніс донизу; крен — правий бік угору (за знаком orient()).
+    const body = car as unknown as { pitch: number; roll: number; pitchRate: number; rollRate: number; shiftTicks: number };
+    body.pitch = -asin(r.fwd_y);
+    body.roll = -asin(r.rt_y);
+    body.pitchRate = body.rollRate = 0;
+    car.steerUnits = -r.steer;
+    car.gear = r.gear - 1;
+    body.shiftTicks = r.shift_cnt ?? 0;
+    car.rpm = r.rpm;
+    (car as unknown as { orient(): void }).orient();
+    car.prevPos.splice(0, 3, ...car.pos);
+    car.prevQ = car.q;
   }
 
   /** Входи поточного тіку в `car.controls` (і передачі ручної коробки). */
@@ -203,7 +235,7 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** Детермінований прогін повтору: кожен тік порту — входи, крок фізики, точка порівняння. */
 export function runOriginalReplay(car: Car, ground: Ground, walls: Walls | null, rows: OrigRow[], mode: ReplayMode,
-  maxSec = Infinity): { points: ReplayPoint[]; manual: boolean } {
+  maxSec = Infinity, resync = 0): { points: ReplayPoint[]; manual: boolean } {
   const rep = new OriginalReplay(rows, mode);
   let seed = 12345;
   car.random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
@@ -215,7 +247,13 @@ export function runOriginalReplay(car: Car, ground: Ground, walls: Walls | null,
     points.push({ orig: o, port: p, dPos: Math.hypot(o.x - p.x, o.z - p.z), dHeading: wrap(p.heading - o.heading) });
   };
   push();
+  const every = resync > 0 ? Math.round(resync / STEP) : 0;
   while (!rep.done && rep.k * STEP < maxSec) {
+    // Пересинхронізація: розбіжність лише за інтервал — без накопиченого відходу траєкторії.
+    if (every && rep.k > 0 && rep.k % every === 0) {
+      rep.sync(car);
+      points[points.length - 1] = { ...points[points.length - 1], port: portSample(car, rep.k * STEP), dPos: 0, dHeading: 0 };
+    }
     rep.apply(car);
     car.step(ground, walls);
     rep.k++;
