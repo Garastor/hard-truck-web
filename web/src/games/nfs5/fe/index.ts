@@ -1887,7 +1887,8 @@ export async function runFrontEnd(
       case 'ID_OPTIONSBUTTON':
         return current !== 'options' && current !== 'display';
       case 'ID_EXITBUTTON':
-        return current === 'main' && !!ctx.exit;
+        // «exit» — на всіх екранах, як в оригіналі (bottombar.lay); у порту — вихід до вибору гри.
+        return !!ctx.exit;
       case 'ID_CASHBKGD':
       case 'ID_ACCOUNTTHINGY':
         return careerScreen() && !!cs;

@@ -507,14 +507,15 @@ export class ScreenPainter {
     const tw = t ? f.measure(t) : 0;
     const iw = s.image.width;
     const ih = s.image.height;
-    // align 0 — значок від posx, текст праворуч; 1 — від правого краю: текст, потім значок.
-    const ix = align === 1 ? px - iw : px;
+    // align 0 — значок від posx, текст праворуч; 1 — те саме («✕ exit», як на знімках оригіналу), але вся група
+    // прилягає правим краєм тексту до posx.
+    const ix = align === 1 ? px - tw - (t ? space : 0) - iw : px;
     drawFlipped(g, s.canvas, ix, py - (sh === this.shapes('racebutton.fsh') ? 0 : Math.round(ih / 2) - 4), layNum(it, 'flip', 0));
     const iy = py - (sh === this.shapes('racebutton.fsh') ? 0 : Math.round(ih / 2) - 4);
     let x0 = ix;
     let x1 = ix + iw;
     if (t) {
-      const tx = align === 1 ? ix - space - tw : ix + iw + space;
+      const tx = ix + iw + space;
       f.draw(g, t, tx, iy + Math.round((ih - f.height) / 2), hot ? '#ffbb00' : '#d8d8d8');
       x0 = Math.min(x0, tx);
       x1 = Math.max(x1, tx + tw);
