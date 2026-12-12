@@ -803,12 +803,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     });
     const names = byTrack.length ? byTrack
       : year < 1975 ? ['eden1', 'eden2', 'eden3', 'eden4', 'eden5'] : ['eas1', 'eas4', 'eas5', 'eas6', 'eas7', 'eas8', 'eas9', 'eas10', 'eas11', 'eas2'];
-    // Міліція — машина епохи (ГІПОТЕЗА): до 1975 — 356, до 1995 — 930, далі — 993.
-    // Перша модель — міліція: їй дістаються машини 0 і 11 із 12.
-    const copModel = year < 1975 ? 'cop356' : year < 1995 ? 'cop930' : 'cop993';
-    // Є точки `.cop` — міліція в пулі (остання модель); інакше доставка — міліція в трафіку (як раніше).
-    if (copSpots.length) names.push(copModel);
-    else if (delivery) names.unshift(copModel);
+    // Міліція — моделі траси `nfs5.trk +0x8A` (5 номерів `nfs5.car`, i-та машина — [i mod 5]; 0x4ecf00); без запису
+    // траси — машина епохи (ГІПОТЕЗА): до 1975 — 356, до 1995 — 930, далі — 993.
+    const copByTrack = (trackRec?.cops ?? []).flatMap((id) => {
+      const crp = db.find((c) => c.id === id)?.crp;
+      return id && crp ? [crp.toLowerCase()] : [];
+    });
+    const copNames = copByTrack.length ? copByTrack : [year < 1975 ? 'cop356' : year < 1995 ? 'cop930' : 'cop993'];
+    // Є точки `.cop` — міліція в пулі (останні моделі); інакше доставка — перша модель міліції в трафіку (машини 0 і
+    // 11 із 12).
+    const copStart = copSpots.length ? names.length : delivery ? 0 : -1;
+    if (copSpots.length) names.push(...copNames);
+    else if (delivery) names.unshift(copNames[0]);
+    const copCount = copSpots.length ? copNames.length : delivery ? 1 : 0;
     // Повтори в списку траси (вага моделі) читаються один раз.
     const loads = new Map<string, Promise<unknown>>();
     const once = <T,>(m: string, f: () => Promise<T>): Promise<T> => {
@@ -817,7 +824,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     };
     const models = (
       await Promise.all(
-        names.map((m) => once(m, async () => {
+        names.map((m, i) => once(m, async () => {
           try {
             const [mc, mt, mclr] = await Promise.all([
               source.read(`CarModel/${m}.crp`),
@@ -828,14 +835,15 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
           } catch {
             return null;
           }
-        })),
+        }).then((m) => (m ? { ...m, cop: i >= copStart && i < copStart + copCount } : null))),
       )
     ).filter((m): m is NonNullable<typeof m> => !!m);
     if (models.length) {
       // Кількість (реверс 0x4fc0b0, 0x4ecf00): швидка гонка — рівень × 2,5 → 0 / 2 / 5 / 7; учасників разом ≤ 9.
       const count = !trafficWanted ? 0 : delivery ? 12 : testDrive ? TEST_DRIVE_TRAFFIC
         : Math.min(Math.floor(Math.min(3, trafficLevel) * 2.5), Math.max(0, 8 - opponents.length));
-      const pool = copSpots.length > 0 && models[models.length - 1].name.startsWith('cop');
+      const copIdx = models.flatMap((m, i) => (m.cop ? [i] : []));
+      const pool = copSpots.length > 0 && copIdx.length > 0;
       const sizes: { halfLen: number; halfWid: number }[] = [];
       const scenes = models.map((m) => {
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: m.colors.length ? { section: m.colors[0] } : null, driver: null });
@@ -843,11 +851,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         sizes.push({ halfLen: (box.max.z - box.min.z) / 2, halfWid: (box.max.x - box.min.x) / 2 });
         return { m, minY: box.min.y, cz: (box.max.z + box.min.z) / 2, cx: (box.max.x + box.min.x) / 2 };
       });
-      traffic = new Traffic(path, ground, pool && sizes.length === 1 ? 0 : count, pool ? sizes.slice(0, -1) : sizes);
+      const plain = pool ? sizes.slice(0, copIdx[0]) : sizes;
+      traffic = new Traffic(path, ground, plain.length ? count : 0, plain.length ? plain : sizes);
       // Міліція (race/traffic.ts): розшук і погоня за гравцем.
-      traffic.cops = new Set(models.flatMap((m, i) => (m.name.startsWith('cop') && !pool ? [i] : [])));
+      traffic.cops = new Set(pool ? [] : copIdx);
       if (pool) {
-        traffic.addCopPool(COP_POOL, models.length - 1, sizes[sizes.length - 1]);
+        traffic.addCopPool(COP_POOL, copIdx.map((i) => ({ model: i, size: sizes[i] })));
         traffic.setCopSpots(copSpots, copFile!.length, difficulty);
       }
       // Напрямок заїзду випробування відносно маршруту (старт сцени дивиться проти маршруту — доставка «назад»).

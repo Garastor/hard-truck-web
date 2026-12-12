@@ -32,7 +32,7 @@ export class Car3d {
   /** Спільні файли фарби (`packages.ini`, шрифти номерів) — раз на меню. */
   private kit: Promise<PaintKit> | null = null;
   /** Відблиски машини в меню: `Render/common.fsh` (білборди ламп) і сферична карта «FE  » з `CarModel/carcmn.fsh`. */
-  private looks: Promise<{ common: Fsh | null; sphere: THREE.Texture | null }> | null = null;
+  private looks: Promise<{ common: Fsh | null; sphere: THREE.Texture | null; sphere2: THREE.Texture | null }> | null = null;
   private wanted = '';
   /** Прямокутник поля в CSS-пікселях (null — сховано). */
   rect: { x: number; y: number; w: number; h: number } | null = null;
@@ -69,10 +69,14 @@ export class Car3d {
       this.source.read('Render/common.fsh').then(parseFsh).catch(() => null),
       this.source.read('CarModel/carcmn.fsh').then(parseFsh).catch(() => null),
     ]).then(([common, carcmn]) => {
-      const im = carcmn?.images.find((i) => i.name === 'FE  ') ?? null;
-      const sphere = im ? fshTexture(im) : null;
-      if (sphere) sphere.wrapS = sphere.wrapT = THREE.ClampToEdgeWrapping;
-      return { common, sphere };
+      // Рівні сферичної карти в меню (0x441aa1): 1 — `FE  `, 2 — `FESH` (рівень 0 `FEDU` — порожній).
+      const tex = (name: string) => {
+        const im = carcmn?.images.find((i) => i.name === name) ?? null;
+        const t = im ? fshTexture(im) : null;
+        if (t) t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+        return t;
+      };
+      return { common, sphere: tex('FE  '), sphere2: tex('FESH') };
     });
     const [raw, tpgRaw, shared, kit, looks] = await Promise.all([
       this.source.read(`CarModel/${crp}.crp`),
@@ -90,12 +94,15 @@ export class Car3d {
       race: (paint?.raceNumber ?? -1) >= 0,
       // Водія в меню немає: у гаражі оригіналу салон порожній (знімки 20261212-0213*, двері відчинені).
       driver: null,
+      // Картинки меню (`frontend=1` у .tpg): колеса `whf` — темний опуклий ковпак, як на кадрах оригіналу; `whg` — траса.
+      frontend: true,
       extraJoints: DOOR_JOINTS,
     });
     // Як в оригіналі в меню (re/notes/nfs5/look.md §6н): сферична карта «FE  » на кузові й склі, білборди ламп з
     // блиском хрому коліс і ручки капота (лампа 9), фари 0,8, стопи 0,6.
     if (looks.sphere) {
       built.light.sphereMap.value = looks.sphere;
+      built.light.sphereMap2.value = looks.sphere2 ?? looks.sphere;
       built.light.sphereOn.value = 1;
     }
     built.doorExtents = doorExtents(tpg.ini.get('header'));

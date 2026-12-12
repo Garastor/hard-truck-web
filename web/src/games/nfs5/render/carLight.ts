@@ -44,6 +44,8 @@ export interface CarLight {
    * у меню — «FE  » з `CarModel/carcmn.fsh` (плями ламп), у заїзді — SPC1–3 (не відтворено). sphereOn 0 — вимкнено.
    */
   sphereMap: { value: THREE.Texture | null };
+  /** Рівень 2 («хром», сила матеріалу ≥ 0,95): у меню — `FESH`. */
+  sphereMap2: { value: THREE.Texture | null };
   sphereOn: { value: number };
 }
 
@@ -65,6 +67,7 @@ export function createCarLight(): CarLight {
     envOn: { value: 0 },
     envParams: { value: new THREE.Vector4(1 / 6, 1 / 6, 0.5, 0.5) },
     sphereMap: { value: null },
+    sphereMap2: { value: null },
     sphereOn: { value: 0 },
   };
 }
@@ -73,7 +76,8 @@ export function createCarLight(): CarLight {
  * Освітлити `MeshBasicMaterial` машини світлом `light` (interior — салон). Нормаль — у просторі камери, як і
  * напрям світла (через viewMatrix у фрагментному шейдері).
  */
-export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphere = false): void {
+export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphereLevel = 0): void {
+  const sphere = sphereLevel > 0;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.carAmbient = interior ? light.interiorAmbient : light.ambient;
     shader.uniforms.carDiffuse = interior ? light.interiorDiffuse : light.diffuse;
@@ -81,7 +85,7 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
     shader.uniforms.carEnvMap = light.envMap;
     shader.uniforms.carEnvOn = light.envOn;
     shader.uniforms.carEnvParams = light.envParams;
-    shader.uniforms.carSphereMap = light.sphereMap;
+    shader.uniforms.carSphereMap = sphereLevel === 2 ? light.sphereMap2 : light.sphereMap;
     shader.uniforms.carSphereOn = light.sphereOn;
     const envVert = env
       ? `\nvec3 envQ = transformed + ${ENV_NORMAL_PUSH.toFixed(2)} * carN;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
@@ -111,17 +115,17 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
             // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); змішування за
             // альфою, mix(колір, s, a) (ГІПОТЕЗА: стани EAGL не розібрано; додавання давало вдвічі яскравіші плями, ніж на
             // кадрі оригіналу з сірою 356 — дах 163 на тлі ≈ 90 саме як змішування). v — як у Direct3D (рядки згори).
-            // Лише на фарбі: альфа текстури кузова < 255 — смуги фарби (77…230); 255 — незафарбоване (хром, гума, брезент
-            // `top1`, лампи) — без карти (ГІПОТЕЗА за кадрами 356 у гаражі: брезент матовий чорний, сіре скло на ньому зникло).
+            // Етап 1 — BLENDTEXTUREALPHA(TEXTURE, CURRENT) (реверс §6ш): саме mix за альфою карти. Текстуру (рівень) обирає
+            // сила матеріалу (`CrpMaterial.specular`): рівень 0 — карти немає (брезент, частина салону), 1 — FE, 2 — FESH.
             sphere
-              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a * ( diffuseColor.a < 0.99 ? 1.0 : 0.0 ) ); }'
+              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
               : ''
           }
         }
         #include <opaque_fragment>`,
       );
   };
-  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? '-sph' : ''}`);
+  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}` : ''}`);
 }
 
 /**

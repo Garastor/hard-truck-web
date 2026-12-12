@@ -170,6 +170,13 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const MIN_STRENGTH = 0.1;
 /** Суглоб мигалки міліції (ef+0x55, Base+0x4B; 0x438440). */
 const SIREN_JOINT = 22;
+/**
+ * Зсув квада до камери, м на одиницю f·лампа. Оригінал зсуває глибину шару на round(−20000·f·лампа·[view+0xc]/d²)
+ * (0x537a60, §6ч): у буфері глибини ∝ 1/d² — це стала відстань у світі. Площина `GlareHeadLight` лежить за склом
+ * фари, яке виступає вперед; без зсуву скло ховало половину відблиску. ГІПОТЕЗА: значення — за кадрами 356
+ * (одиниці [view+0xc] не з'ясовано).
+ */
+const DEPTH_PULL = 0.1;
 /** Види з «гострим» блиском (таблиця 0x5cd73c, прапорець шару 0): f = (f − 0,95)·20. */
 const SHARP_KINDS = new Set([4, 5]);
 /** Види, у яких другий шар — `GLNT`, а не `SPIK` (таблиця 0x5cd740). */
@@ -245,6 +252,7 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   const look = new THREE.Vector3();
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
+  const toCam = new THREE.Vector3();
   const q = new THREE.Quaternion();
   const qi = new THREE.Quaternion();
   const spinQ = new THREE.Quaternion();
@@ -262,6 +270,8 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
       // Осі екрана камери в осях машини (як у спрайта: квад у площині екрана).
       right.setFromMatrixColumn(camera.matrixWorld, 0).applyQuaternion(qi).divide(scale);
       up.setFromMatrixColumn(camera.matrixWorld, 1).applyQuaternion(qi).divide(scale);
+      // До камери в осях машини.
+      toCam.copy(look).applyQuaternion(qi).divide(scale).normalize().negate();
       spinQ.setFromAxisAngle(Y_AXIS, SPIN * time);
       let k = 0;
       if (atlas) {
@@ -275,14 +285,16 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
           strength[i] = f > MIN_STRENGTH ? f : 0;
           if (f <= MIN_STRENGTH) return;
           const h = r.size * f;
+          const pull = DEPTH_PULL * f;
+          const cx = r.pos.x + toCam.x * pull, cy = r.pos.y + toCam.y * pull, cz = r.pos.z + toCam.z * pull;
           for (const c of [r.color1, r.color2]) {
             const p = k * 12;
             for (let v = 0; v < 4; v++) {
               const sx = v === 0 || v === 3 ? -h : h;
               const sy = v < 2 ? -h : h;
-              pos[p + v * 3] = r.pos.x + right.x * sx + up.x * sy;
-              pos[p + v * 3 + 1] = r.pos.y + right.y * sx + up.y * sy;
-              pos[p + v * 3 + 2] = r.pos.z + right.z * sx + up.z * sy;
+              pos[p + v * 3] = cx + right.x * sx + up.x * sy;
+              pos[p + v * 3 + 1] = cy + right.y * sx + up.y * sy;
+              pos[p + v * 3 + 2] = cz + right.z * sx + up.z * sy;
               col.set([c.r, c.g, c.b, f], k * 16 + v * 4);
             }
             k++;
