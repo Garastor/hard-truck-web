@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import * as THREE from 'three';
 import { articleMeshes, articleTransform, parseCrp } from '@nfs5/formats/crp';
 import { FLARE_RECORD, parseFlareDat } from '@nfs5/formats/flareDat';
-import { isTemplate, uvInUnit } from '@nfs5/render/crpScene';
+import { isTemplate, uvAxesInUnit, uvInUnit } from '@nfs5/render/crpScene';
 import { occluded, trackFlarePoints, trackOccluders } from '@nfs5/render/trackFlares';
 import { NFS5_DIR } from '../gameDirs';
 
 const DAT = join(NFS5_DIR, 'GameData', 'Render', 'flare.dat');
 const AUTOBAHN = join(NFS5_DIR, 'GameData', 'Track', 'autobahn.crp');
+const ALPS = join(NFS5_DIR, 'GameData', 'Track', 'alps.crp');
 
 describe.skipIf(!existsSync(DAT))('NFS5 ліхтарі траси (flare.dat, ef тип 2)', () => {
   it('flare.dat: 39 записів по 0x8C до останнього байта, ідентифікатори відсортовані', () => {
@@ -70,5 +71,13 @@ describe.skipIf(!existsSync(DAT))('NFS5 ліхтарі траси (flare.dat, ef
     // Дорога повторює текстуру — їй лишається повтор.
     const road = crp.articles.flatMap((a) => articleMeshes(crp, a, 0)).filter((m) => m.uvs.some((v) => v > 1.5));
     expect(uvInUnit(road)).toBe(false);
+  });
+
+  it.skipIf(!existsSync(ALPS))('Alps: смуга `cem3` біля серпантину — повтор лише по u, по v обрізання (без «дроту» над горами)', () => {
+    const crp = parseCrp(new Uint8Array(readFileSync(ALPS)));
+    const meshes = crp.articles.flatMap((a) => articleMeshes(crp, a, 0)).filter((m) => crp.materials[m.material]?.texture === 'cem3');
+    expect(meshes.length).toBeGreaterThan(10);
+    expect(uvAxesInUnit(meshes)).toEqual([false, true]);
+    expect(uvInUnit(meshes)).toBe(false);
   });
 });
