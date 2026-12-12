@@ -18,6 +18,7 @@ import { buildCarDriver, driverTypes, type CarDriver, type DriverMode } from './
 import type { CarGlares } from './carGlares';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
+import { articleVisibility, type ArticleVisibility } from './trackOcclusion';
 import type { FlareDef } from '../formats/flareDat';
 
 /** Текстура з зображення FSH (рядки згори — як v у Direct3D, тож без перевертання). */
@@ -142,6 +143,18 @@ function mergeGeometry(meshes: CrpMesh[], matrix: THREE.Matrix4 | null): THREE.B
   return g;
 }
 
+/** Атрибут `trackArt` злитої сітки траси: номер статті + 1 на вершину (0 — шаблони сцен, завжди видно). */
+function setTrackArt(g: THREE.BufferGeometry, list: CrpMesh[], artOf: Map<CrpMesh, number>): void {
+  const out = new Float32Array(g.getAttribute('position').count);
+  let k = 0;
+  for (const m of list) {
+    const c = m.positions.length / 3;
+    out.fill((artOf.get(m) ?? -1) + 1, k, k + c);
+    k += c;
+  }
+  g.setAttribute('trackArt', new THREE.BufferAttribute(out, 1));
+}
+
 /** Зім'ята сітка машини: базові позиції, повна різниця вм'ятини й зона на вершину. */
 interface Dent {
   base: Float32Array;
@@ -227,6 +240,8 @@ export interface TrackScene {
    * один раз — далі малюються самі (група вже в `group`).
    */
   flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number; hidden(): number };
+  /** Відсікання статей оклюдерами `Vis ` (render/trackOcclusion.ts); null — у траси стін немає. */
+  occlusion: ArticleVisibility | null;
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -331,7 +346,7 @@ function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
  * Масиви текстур траси (див. TrackBuildOptions.layers): забирає з byMaterial матеріали, що зливаються, і додає в group
  * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
  */
-function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group): void {
+function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group, artOf: Map<CrpMesh, number>): void {
   type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; clamp: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
   const buckets = new Map<string, Bucket>();
   const alpha = new Map<string, { cut: boolean; blend: boolean }>();
@@ -399,6 +414,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
         k += n;
       }
       g.setAttribute('layer', new THREE.BufferAttribute(layers, 1));
+      setTrackArt(g, list, artOf);
       const mesh = new THREE.Mesh(g, material);
       mesh.name = material.name;
       if (b.mode.blend) mesh.renderOrder = 1;
@@ -419,6 +435,9 @@ export interface TrackBuildOptions {
 export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts: TrackBuildOptions = {}): TrackScene {
   const byMaterial = new Map<number, CrpMesh[]>();
   const road: THREE.Vector3[] = [];
+  // Статті для відсікання оклюдерами (render/trackOcclusion.ts): номер статті сітки й центр габариту (x, z порту).
+  const artOf = new Map<CrpMesh, number>();
+  const centers: number[] = [];
   let triangles = 0;
   // Шаблони за типом: вершини шаблону — у просторі бібліотеки навколо його `tr` (FinishLine — 0…6 м навколо (3, 0, 3),
   // конус уже масштабований), тож локальна геометрія — вершина мінус горизонтальне перенесення `tr` (ГІПОТЕЗА: висоту
@@ -457,13 +476,23 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     // координатах.
     if (isTemplate(crp, a, matrix)) continue;
     const meshes = articleMeshes(crp, a, 0);
+    const art = centers.length / 2;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (const m of meshes) {
       if (matrix) bake(m, matrix);
+      for (let i = 0; i < m.positions.length; i += 3) {
+        x0 = Math.min(x0, m.positions[i]);
+        x1 = Math.max(x1, m.positions[i]);
+        z0 = Math.min(z0, m.positions[i + 2]);
+        z1 = Math.max(z1, m.positions[i + 2]);
+      }
+      artOf.set(m, art);
       const list = byMaterial.get(m.material) ?? [];
       list.push(m);
       byMaterial.set(m.material, list);
       triangles += m.positions.length / 9;
     }
+    if (meshes.length) centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
     if (/^RD/.test(a.name) && meshes.length) {
       const b = new THREE.Box3();
       for (const m of meshes) for (let i = 0; i < m.positions.length; i += 3) b.expandByPoint(new THREE.Vector3(m.positions[i], m.positions[i + 1], -m.positions[i + 2]));
@@ -473,7 +502,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   const textures = new Map<string, { tex: THREE.Texture; alpha: { cut: boolean; blend: boolean } }>();
   const group = new THREE.Group();
   const scrolling: THREE.Texture[] = [];
-  if (opts.layers) layeredMaterials(crp, fsh, byMaterial, group);
+  if (opts.layers) layeredMaterials(crp, fsh, byMaterial, group, artOf);
   for (const [mi, meshes] of byMaterial) {
     const mat = crp.materials[mi];
     let t = mat ? textures.get(mat.texture) : undefined;
@@ -533,7 +562,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       else cells.set(key, [m]);
     }
     for (const list of cells.values()) {
-      const mesh = new THREE.Mesh(mergeGeometry(list, null), material);
+      const g = mergeGeometry(list, null);
+      setTrackArt(g, list, artOf);
+      const mesh = new THREE.Mesh(g, material);
       mesh.name = material.name;
       if (mode.blend) mesh.renderOrder = 1;
       group.add(mesh);
@@ -549,10 +580,13 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     spheres.push({ mesh: o, sphere: g.boundingSphere!.clone().applyMatrix4(o.matrixWorld) });
   });
   const camPos = new THREE.Vector3();
+  const occluders = trackOccluders(crp);
+  const visibility = occluders.length ? articleVisibility(new Float32Array(centers), occluders) : null;
   const update = (camera: THREE.Camera, dt: number, viewDistance?: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
     if (viewDistance === undefined) return;
     camera.getWorldPosition(camPos);
+    visibility?.update(camPos.x, camPos.z);
     for (const s of spheres) s.mesh.visible = camPos.distanceTo(s.sphere.center) - s.sphere.radius < viewDistance;
   };
   // Світло фар на дорозі вночі (render/roadLights.ts) — у всіх матеріалах із запеченими кольорами вершин.
@@ -565,6 +599,17 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       attachRoadLights(m, roadLights);
     }
   });
+  // Відсікання статей оклюдерами — у всіх матеріалах траси (після світла фар: ланцюжок onBeforeCompile).
+  if (visibility) {
+    const seen = new Set<THREE.Material>();
+    group.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !seen.has(m)) {
+        seen.add(m);
+        visibility.attach(m);
+      }
+    });
+  }
   // Ліхтарі траси — після сфер відсікання (квади рахує шейдер, згасання за відстанню — теж).
   const flareSet = buildTrackFlares(
     trackFlarePoints(crp, crp.articles.filter((a) => {
@@ -574,7 +619,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       const tr = articleTransform(crp, a, 0);
       return tr ? new THREE.Matrix4().fromArray(tr) : null;
     }),
-    trackOccluders(crp),
+    occluders,
   );
   group.add(flareSet.object);
   const flares: TrackScene['flares'] = {
@@ -594,7 +639,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       });
     },
   };
-  return { group, road, triangles, update, roadLights, flares };
+  return { group, road, triangles, update, roadLights, flares, occlusion: visibility };
 }
 
 /** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */
