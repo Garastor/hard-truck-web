@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Crp } from '../formats/crp';
+import type { Crp, CrpArticle } from '../formats/crp';
 import type { Fsh } from '../formats/fsh';
 import { fshTexture } from './crpScene';
 
@@ -40,13 +40,15 @@ export interface GlareRecord {
 const EF_LENGTH = 88;
 
 /** Записи `ef` машини разом із дзеркальними копіями. Блиск хрому (вид 4) — лише якщо `chrome`. */
-export function carGlareRecords(crp: Crp, chrome = false): GlareRecord[] {
+export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) => boolean = () => true): GlareRecord[] {
   const v = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
   const out: GlareRecord[] = [];
   const seen = new Set<string>();
   for (const a of crp.articles) {
     const ef = a.parts.find((p) => p.tag === 'ef' && p.length === EF_LENGTH);
     if (!ef || v.getUint32(ef.offset, true) !== 5) continue;
+    // Відблиски окремих кузовів (`GlareBrakeCoupe`/`GlareBrakeCabrio` у 356 A) — лише свого стилю (`keep`).
+    if (!keep(a)) continue;
     const o = ef.offset;
     const kind = crp.data[o + 0x54];
     if (kind === 4 && !chrome) continue;
@@ -190,8 +192,8 @@ function glareAtlas(common: Fsh): { texture: THREE.DataTexture; rects: [number, 
   return { texture, rects };
 }
 
-export function buildCarGlares(crp: Crp, common: Fsh, chrome = false): CarGlares {
-  const records = carGlareRecords(crp, chrome);
+export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a: CrpArticle) => boolean): CarGlares {
+  const records = carGlareRecords(crp, chrome, keep);
   const atlas = glareAtlas(common);
   // Квади: на запис — пляма (CARG, C1) і промені (SPIK, C2); вершини лицем до камери рахуються щокадру.
   const quads = atlas ? records.length * 2 : 0;
