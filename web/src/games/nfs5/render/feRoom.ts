@@ -80,6 +80,7 @@ const ROOM_JOINTS = new Set([1, 2, ...Array.from({ length: 12 }, (_, i) => 0x14 
 const CABIN_POS: [number, number, number] = [0, -0.8, 0.3];
 /** Ширина віджета 3D-машини в макеті (ГІПОТЕЗА: увесь макет 640). */
 const WIDGET_W = 640;
+const WIDGET_H = 480;
 
 /** Світло машини в кімнаті (0x4e84c0): фон 0,3, сонце 0,7, напрям (0, −0,7071, 0,7071) — униз і від камери. */
 export const ROOM_CAR_LIGHT = { ambient: 0.3, sun: 0.7, dir: [0, -0.7071, 0.7071] as [number, number, number] };
@@ -123,8 +124,10 @@ export interface FeRoom {
   hover(x: number, y: number): DoorCursor | null;
   /** Гараж: натискання в точці макета — відчинити/зачинити деталь, у салон чи назовні. */
   tap(x: number, y: number): void;
-  /** Звук події (слот `fesfx.bnk`): дверцята, капот, багажник. */
+  /** Звук події (слот `fesfx.bnk`): дах, дверцята, капот, багажник. */
   onSound: ((slot: number) => void) | null;
+  /** Параметр меню `Car.Roof` (дах кабріолета складено): стан на старті й перемикання кліком по даху. */
+  roof: { get(): boolean; set(down: boolean): void } | null;
   dispose(): void;
 }
 
@@ -310,6 +313,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     hover: () => null,
     tap: () => {},
     onSound: null,
+    roof: null,
     render(renderer) {
       roomAmbient.setRGB(params.ambient[0] / 255, params.ambient[1] / 255, params.ambient[2] / 255).multiplyScalar(room.fade);
       for (const l of lights) setLight(l, roomAmbient, (room.fade * params.sun) / 255, sunDir);
@@ -512,8 +516,11 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     room.setCar = (c) => {
       // Інша машина — усе зачинено, камера назовні; та сама (повторний показ) — стан лишається.
       if (c !== car) {
-        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents, c.doorAxis ?? null) : null;
-        if (garage) garage.onEvent = (e) => room.onSound?.(GARAGE_SFX[e]);
+        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents, c.doorAxis ?? null, room.roof?.get() ?? false) : null;
+        if (garage) {
+          garage.onEvent = (e) => room.onSound?.(GARAGE_SFX[e]);
+          garage.onRoof = (down) => room.roof?.set(down);
+        }
       }
       carHolder.clear();
       car = c;
@@ -523,9 +530,10 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     if (id === 'ID_GARAGE') {
       // Зона — за кутом повороту оригіналу: у порту (дзеркальна z) за тим самим кутом машина стоїть до камери іншим
       // кінцем, тож кут зсунуто на пів оберта (перевірено проєкцією суглобів: за f оригіналу 0 — багажник, 0,75 — суглоб 6).
-      const zone = (x: number) => garageZone(yRot() + 0.5, x, 0, WIDGET_W);
-      room.hover = (x) => (garage ? garage.cursor(zone(x)) : null);
-      room.tap = (x) => garage?.click(zone(x), ticks);
+      // Дах (зона 0, 0x4c0d10) — лише з морфом каналу 1 і y ≤ T + 5·(B − T)/16 віджета (віджет — увесь макет, ГІПОТЕЗА).
+      const zone = (x: number, y: number) => (garage?.hasRoof && y <= (WIDGET_H * 5) / 16 ? 0 : garageZone(yRot() + 0.5, x, 0, WIDGET_W));
+      room.hover = (x, y) => (garage ? garage.cursor(zone(x, y)) : null);
+      room.tap = (x, y) => garage?.click(zone(x, y), ticks);
     }
     room.update = (dt) => {
       ticks += dt * TICKS;
