@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import type { FileSource } from '@shared/source';
 import { parseFsh } from '../formats/fsh';
 import type { CarScene } from '../render/crpScene';
+import type { DoorCursor } from '../render/carDoors';
 import { buildRoom, type FeRoom, type RoomId } from '../render/feRoom';
 
 /** Тривалість згасання (і розгоряння) кімнати, с (*гіпотеза*). */
@@ -95,6 +96,28 @@ export class MenuRoom {
       .read(`FEData/TrackArt/${art}.fsh`)
       .then((raw) => this.room === room && this.trackArt === art && room.setTrackArt(parseFsh(raw)))
       .catch(() => {});
+  }
+
+  /** Звук події гаража (слот `fesfx.bnk`). */
+  onSound: ((slot: number) => void) | null = null;
+
+  /** Гараж: курсор над точкою макета 640×480, null — звичайний. */
+  hover(x: number, y: number): DoorCursor | null {
+    const room = this.ready();
+    return room ? room.hover(x, y) : null;
+  }
+
+  /** Гараж: натискання в точці макета — дверцята, капот, багажник, лупа. */
+  tap(x: number, y: number): void {
+    this.ready()?.tap(x, y);
+  }
+
+  /** Кімната, що вже розгорілася (під час згасання й збирання — без інтерактиву). */
+  private ready(): FeRoom | null {
+    const room = this.room;
+    if (!room || this.fading !== 0 || room.fade < 1) return null;
+    room.onSound = this.onSound;
+    return room;
   }
 
   private async build(): Promise<void> {

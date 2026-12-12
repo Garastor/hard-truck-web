@@ -15,7 +15,7 @@ import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
 import { parseSkyBin, type SkyBin } from './formats/skyBin';
 import { parsePer, pickPersonalities } from './formats/per';
-import { clampSkill, parseIdList, parseTuning, type DriveWear, testDriveKind, type TestDriveKind } from './driveUrl';
+import { clampSkill, type DrivePaint, parseIdList, parsePaint, parseTuning, type DriveWear, testDriveKind, type TestDriveKind } from './driveUrl';
 import { loadReplay, packReplay, ReplayRecorder, saveReplay, type ReplayFrame } from './race/replay';
 import { parseReplayCameras, ReplayCameraDirector } from './race/replayCameras';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
@@ -79,8 +79,10 @@ export interface DriveOptions {
   /** Машина гравця (NFS5_CARS) і стиль кузова (номер з 0 у `.tpg`). */
   car: string;
   style: number;
-  /** Колір фарби: номер секції `.clr` з 0 (`[section1]` — 0). */
+  /** Колір фарби: номер секції `.clr` з 0 (`[section1]` — 0); з `paint` — не діє для гравця. */
   color: number;
+  /** Фарба гравця з меню (кольори, пакет смуг, номер; driveUrl.ts) — замість секції `.clr`. Адреса: `&paint=`. */
+  paint?: DrivePaint;
   /** Напрямок траси: false — уперед, true — назад (`*_backwards.key`). */
   reverse: boolean;
   /** Кількість суперників (0 — вільна їзда). */
@@ -532,16 +534,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Фарба: секція `.clr` з 0; файла немає — без фарби.
   const colors = clrRaw ? parseClr(clrRaw) : [];
   const paint = colors.length ? colors[Math.max(0, Math.min(colors.length - 1, opts.color))] : null;
+  // Фарба з меню (кузов, S1, S2, салон, смуги, номер) — замість секції `.clr`.
+  const menuPaint = opts.paint ?? parsePaint(params.get('paint'));
   /** CSS-колір кузова секції `.clr` (значки мінікарти). */
   const clrCss = (c: ClrSection | null) => (c?.colors[0] ? `rgb(${c.colors[0].r},${c.colors[0].g},${c.colors[0].b})` : '#fff');
+  const playerCss = menuPaint ? `rgb(${menuPaint.colors[0].r},${menuPaint.colors[0].g},${menuPaint.colors[0].b})` : clrCss(paint);
   const carCrp = parseCrp(carRaw);
   // Пошкодження (physics/damage.ts): доставка Factory Driver, `damage` > 0 (меню) чи `&damage=1`.
   const delivery = !!mission && isDelivery(mission);
   const damageOn = delivery || (opts.damage ?? (params.has('damage') ? Number(params.get('damage')) : 0)) > 0;
   /** Подряпини моделі (`CarModel/<crp>D|L.fsh` за яскравістю фарби; у 928 темний — `928d.fsh`); без пошкоджень — ні. */
-  const loadScratches = async (name: string, section: ClrSection | null): Promise<Fsh | null> => {
+  const loadScratches = async (name: string, section: ClrSection | null, colors?: DrivePaint['colors']): Promise<Fsh | null> => {
     if (!damageOn) return null;
-    const v = scratchVariant(section ? { section } : null);
+    const v = scratchVariant(colors ? { colors } : section ? { section } : null);
     const d = await readKnown(`CarModel/${name}${v}.fsh`);
     return d ? parseFsh(d) : null;
   };
@@ -558,9 +563,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Водій (render/carDriver.ts): варіант за портретом профілю меню (8 — не вибрано); у Factory Driver (місія) — шолом.
   const driverMode: DriverMode = mission ? 'factory' : 'normal';
   const carScene = buildCar(carCrp, tpg, carStyle, shared, {
-    paint: paint ? { section: paint, license: currentPlayerName() || null, raceNumber: racing ? 1 : null } : null,
+    // З меню — кольори, смуги й номер машини (у швидких перегонах номера немає, 0x4ee3b0); без меню — секція `.clr`.
+    paint: menuPaint
+      ? { colors: menuPaint.colors, package: menuPaint.package, license: currentPlayerName() || null, raceNumber: menuPaint.raceNumber }
+      : paint ? { section: paint, license: currentPlayerName() || null, raceNumber: racing ? 1 : null } : null,
     race: racing,
-    scratches: await loadScratches(opts.car, paint),
+    scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
     lod: carLod,
     driver: currentProfile()?.picture ?? 8,
     driverMode,
@@ -1577,7 +1585,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         laps: race && race.path.loop ? race.laps : undefined,
         time: missionRun ? missionRun.total : race && me ? me.finish ?? race.raceTime : simTime,
         // Мінікарта (ui/hud.ts): значки кольору кузова розміром машини; міліція — блимає, трафіку немає.
-        player: { x: car.pos[0], z: car.pos[2], heading: car.yaw, color: clrCss(paint), length: car.p.geo.size[2], width: car.p.geo.size[0] },
+        player: { x: car.pos[0], z: car.pos[2], heading: car.yaw, color: playerCss, length: car.p.geo.size[2], width: car.p.geo.size[0] },
         others: [
           ...opponents.map((o, i) => ({ x: o.car.pos[0], z: o.car.pos[2], heading: o.car.yaw, color: oppHudColors[i], length: o.car.p.geo.size[2], width: o.car.p.geo.size[0] })),
           ...(traffic?.cars ?? []).filter((c) => !c.hidden && traffic!.cops.has(c.model))

@@ -1,0 +1,175 @@
+/**
+ * Інтерактив машини в гаражі меню, як віджет 3D-машини оригіналу (Docs/nfs5/look.md §10ж, re/notes/nfs5/look.md §6х):
+ * дверцята, капот, багажник і погляд із салону.
+ *
+ * - Деталі — статті CRP із суглобом `Base+0x4B`: 6 — дверцята зони 1, 7 — дверцята зони 2, 8 — капот, 9 — багажник;
+ *   шарнір — матриця `tr` статті, кут — оберти навколо осі статті (0x43c830).
+ * - Зона під курсором (0x4c0d10) — не за геометрією, а за дробовою частиною кута повороту кімнати f і x миші у
+ *   віджеті: f > 0,9 чи ≤ 0,1 — багажник (4); 0,4 < f ≤ 0,6 — капот (3); 0,6 < f ≤ 0,9 — крайня шоста частина
+ *   ширини зліва — капот, справа — багажник, решта — дверцята 1; 0,1 < f ≤ 0,4 — навпаки (зліва багажник, справа
+ *   капот), решта — дверцята 2. Дах кабріолетів (зона 0) не відтворено.
+ * - Дверцята (0x4c0520): стан 0…255 лінійно — відчинити за 77 тактів, зачинити за 99 (такт — 1/128 с); кут суглоба
+ *   6 = стан/255·0,15 оберта навколо y, суглоба 7 — з мінусом (вісь `dooraxis` з `.tpg`, типово y; нетипова лише в
+ *   gt1 — не відтворено).
+ * - Капот і багажник (0x439a00…0x439bd0, 0x438440): кут суглоба 8/9 навколо x лінійно за 1 с до `hoodextent` /
+ *   `trunkextent` з `[header]` `.tpg` (типово 0,15 і −0,15) і назад до 0; повторний клік чекає, доки скінчиться
+ *   логічний стан (капот 89 тактів, багажник 143 / 102).
+ * - Клік по дверцятах (0x4c0eb0): зачинені — відчинити й поставити прапорець; із прапорцем — у салон; відчинені без
+ *   прапорця (після виходу з салону) — зачинити. У салоні клік будь-де — назовні, прапорець знімається з дверцят зони
+ *   під курсором (так і в оригіналі). Між входом і виходом — щонайменше 64 такти. Наближення — лінійно за 64 такти.
+ */
+import * as THREE from 'three';
+import type { CarScene } from './crpScene';
+
+/** Курсор над машиною: рука на дверцятах, рука-підйом на кришці, лупа «+» (у салон) і «−» (назовні). */
+export type DoorCursor = 'door' | 'lift' | 'zoomIn' | 'zoomOut';
+
+/** Суглоби дверцят (6, 7), капота (8) і багажника (9). */
+export const DOOR_JOINTS: ReadonlySet<number> = new Set([6, 7, 8, 9]);
+
+/** Числа оригіналу (такти по 1/128 с). */
+export const GARAGE = {
+  doorTurns: 0.15,
+  doorOpenTicks: 77,
+  doorCloseTicks: 99,
+  hoodTicks: 89,
+  trunkOpenTicks: 143,
+  trunkCloseTicks: 102,
+  lidSeconds: 1,
+  cabinTicks: 64,
+  hoodExtent: 0.15,
+  trunkExtent: -0.15,
+} as const;
+
+/** Звуки `fesfx.bnk` (0x4aadb0): дверцята, капот, багажник — відчиняється / зачинилися. */
+export const GARAGE_SFX = { doorOpen: 0x30, doorShut: 0x31, hoodOpen: 0x32, hoodShut: 0x33, trunkOpen: 0x34, trunkShut: 0x35 } as const;
+
+/** Події для звуку. */
+export type GarageEvent = keyof typeof GARAGE_SFX;
+
+/** Зона 1…4 (1, 2 — дверцята, 3 — капот, 4 — багажник) за дробовою частиною повороту `f` і x у віджеті [left, right]. */
+export function garageZone(f: number, x: number, left: number, right: number): 1 | 2 | 3 | 4 {
+  f -= Math.floor(f);
+  const w = Math.floor((right - left) / 6);
+  if (f > 0.9 || f <= 0.1) return 4;
+  if (f > 0.4 && f <= 0.6) return 3;
+  const edgeL = x < left + w;
+  const edgeR = x > right - w;
+  if (f > 0.6) return edgeL ? 3 : edgeR ? 4 : 1;
+  return edgeL ? 4 : edgeR ? 3 : 2;
+}
+
+const rot = new THREE.Matrix4();
+
+/** Повернути суглоб `joint` машини на `turns` обертів навколо локальної осі `axis` (z оригіналу — дзеркальна). */
+export function turnJoint(car: CarScene, joint: number, axis: 'x' | 'y', turns: number): void {
+  const a = turns * 2 * Math.PI;
+  if (axis === 'x') rot.makeRotationX(-a);
+  else rot.makeRotationY(-a);
+  for (const j of car.joints) {
+    if (j.joint !== joint) continue;
+    j.node.matrix.multiplyMatrices(j.base, rot);
+    j.node.matrixWorldNeedsUpdate = true;
+  }
+}
+
+const KIND = ['', 'door', 'door', 'hood', 'trunk'] as const;
+
+/** Стан інтерактиву однієї машини; час — такти кімнати. */
+export class GarageCar {
+  /** Зони 1…4: стан 0…255, напрям ±1, чи йде анімація, такт старту. */
+  private st = [0, 0, 0, 0, 0];
+  private dir = [0, 0, 0, 0, 0];
+  private anim = [false, false, false, false, false];
+  private start = [0, 0, 0, 0, 0];
+  /** Прапорці дверцят (зона 1, 2): «відчинено кліком — наступний клік веде в салон». */
+  private flag = [false, false, false];
+  /** Кут кришок (8, 9), оберти: від, до, такт старту, поточний. */
+  private lid = new Map<number, { from: number; to: number; t0: number; now: number }>([
+    [8, { from: 0, to: 0, t0: -1e9, now: 0 }],
+    [9, { from: 0, to: 0, t0: -1e9, now: 0 }],
+  ]);
+  /** У салоні. */
+  inside = false;
+  private insideT = -1e9;
+  /** Наближення в салон 0…1. */
+  zoom = 0;
+  onEvent: ((e: GarageEvent) => void) | null = null;
+
+  constructor(
+    readonly car: CarScene,
+    private extents: { hood: number; trunk: number } = { hood: GARAGE.hoodExtent, trunk: GARAGE.trunkExtent },
+  ) {}
+
+  cursor(zone: number): DoorCursor {
+    if (this.inside) return 'zoomOut';
+    if (zone === 1 || zone === 2) return this.flag[zone] ? 'zoomIn' : 'door';
+    return 'lift';
+  }
+
+  click(zone: number, ticks: number): void {
+    if (this.inside) {
+      if (ticks - this.insideT <= GARAGE.cabinTicks) return;
+      this.inside = false;
+      this.insideT = ticks;
+      this.flag[zone === 1 ? 1 : 2] = false;
+      return;
+    }
+    if (this.anim[zone]) return;
+    if ((zone === 1 || zone === 2) && this.flag[zone]) {
+      if (ticks - this.insideT <= GARAGE.cabinTicks) return;
+      this.inside = true;
+      this.insideT = ticks;
+      return;
+    }
+    const opening = this.st[zone] === 0;
+    if ((zone === 1 || zone === 2) && opening) this.flag[zone] = true;
+    this.dir[zone] = opening ? 1 : -1;
+    this.anim[zone] = true;
+    this.start[zone] = ticks;
+    if (zone === 3 || zone === 4) {
+      const l = this.lid.get(zone === 3 ? 8 : 9)!;
+      // Інтерполяція кришки, що ще триває, нового старту не приймає (0x439a00).
+      if (ticks - l.t0 >= GARAGE.lidSeconds * 128) {
+        l.from = l.now;
+        l.to = opening ? (zone === 3 ? this.extents.hood : this.extents.trunk) : 0;
+        l.t0 = ticks;
+      }
+    }
+    if (opening) this.onEvent?.(`${KIND[zone]}Open` as GarageEvent);
+  }
+
+  /** Кадр: стани, кути суглобів, наближення. */
+  update(ticks: number): void {
+    for (let i = 1; i <= 4; i++) {
+      if (!this.anim[i]) continue;
+      const open = this.dir[i] > 0;
+      const len =
+        i <= 2 ? (open ? GARAGE.doorOpenTicks : GARAGE.doorCloseTicks) : i === 3 ? GARAGE.hoodTicks : open ? GARAGE.trunkOpenTicks : GARAGE.trunkCloseTicks;
+      const n = Math.min(255, Math.floor(((ticks - this.start[i]) / len) * 255));
+      this.st[i] = open ? n : 255 - n;
+      if (n >= 255) {
+        this.anim[i] = false;
+        if (!open) this.onEvent?.(`${KIND[i]}Shut` as GarageEvent);
+      }
+    }
+    turnJoint(this.car, 6, 'y', (this.st[1] / 255) * GARAGE.doorTurns);
+    turnJoint(this.car, 7, 'y', (-this.st[2] / 255) * GARAGE.doorTurns);
+    for (const [j, l] of this.lid) {
+      const p = Math.min(1, Math.max(0, (ticks - l.t0) / (GARAGE.lidSeconds * 128)));
+      l.now = l.from + (l.to - l.from) * p;
+      turnJoint(this.car, j, 'x', l.now);
+    }
+    const s = Math.min(1, Math.max(0, (ticks - this.insideT) / GARAGE.cabinTicks));
+    this.zoom = this.inside ? s : 1 - s;
+  }
+}
+
+/** `hoodextent` / `trunkextent` з `[header]` `.tpg` (оберти; без них — типові). */
+export function doorExtents(header: ReadonlyMap<string, string> | undefined): { hood: number; trunk: number } {
+  const num = (k: string, d: number) => {
+    const v = Number(header?.get(k));
+    return Number.isFinite(v) && header?.has(k) ? v : d;
+  };
+  return { hood: num('hoodextent', GARAGE.hoodExtent), trunk: num('trunkextent', GARAGE.trunkExtent) };
+}

@@ -108,10 +108,11 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
           outgoingLight *= carAmbient + carDiffuse * max( dot( n, l ), 0.0 );${
             env ? '\n          if ( carEnvOn > 0.5 ) { vec4 e = texture2D( carEnvMap, vCarEnvUv ); outgoingLight += e.rgb * e.a; }' : ''
           }${
-            // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); додавання за
-            // альфою (ГІПОТЕЗА: стани змішування EAGL не розібрано). v — як у Direct3D (рядки згори).
+            // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); змішування за
+            // альфою, mix(колір, s, a) (ГІПОТЕЗА: стани EAGL не розібрано; додавання давало вдвічі яскравіші плями, ніж на
+            // кадрі оригіналу з сірою 356 — дах 163 на тлі ≈ 90 саме як змішування). v — як у Direct3D (рядки згори).
             sphere
-              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight += s.rgb * s.a; }'
+              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
               : ''
           }
         }

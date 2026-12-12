@@ -87,3 +87,33 @@ export function gameUrl(search: string, loc: Location = location): string {
   url.hash = '';
   return url.toString();
 }
+
+/**
+ * Фарба машини гравця з меню (fe/paint.ts; ключі заїзду оригіналу `.COLORCONFIG` — кузов, S1, S2, салон,
+ * `.STRIPEPACKAGE`, `.RACENUMBER`): кольори 0…255 і пакет смуг 0…7 (0 — без смуг), номер 0…99 чи null — без номера.
+ */
+export interface DrivePaint {
+  colors: { r: number; g: number; b: number }[];
+  package: number;
+  raceNumber: number | null;
+}
+
+const hex = (c: { r: number; g: number; b: number }) => ((((c.r & 255) << 16) | ((c.g & 255) << 8) | (c.b & 255)) >>> 0).toString(16).padStart(6, '0');
+
+/** Фарба → параметр `paint`: `кузов.S1.S2.салон.пакет.номер` (кольори — 6 hex-цифр, номер −1 — без номера). */
+export function paintParam(p: DrivePaint | undefined): string | null {
+  if (!p || p.colors.length < 4) return null;
+  return [...p.colors.slice(0, 4).map(hex), String(p.package | 0), String(p.raceNumber ?? -1)].join('.');
+}
+
+/** Параметр `paint` → фарба; зіпсований — undefined. */
+export function parsePaint(s: string | null): DrivePaint | undefined {
+  const m = /^([0-9a-f]{6})\.([0-9a-f]{6})\.([0-9a-f]{6})\.([0-9a-f]{6})\.(\d+)\.(-?\d+)$/i.exec(s ?? '');
+  if (!m) return undefined;
+  const colors = m.slice(1, 5).map((h) => {
+    const v = parseInt(h, 16);
+    return { r: (v >> 16) & 255, g: (v >> 8) & 255, b: v & 255 };
+  });
+  const num = Number(m[6]);
+  return { colors, package: Math.min(7, Number(m[5])), raceNumber: num >= 0 && num <= 99 ? num : null };
+}

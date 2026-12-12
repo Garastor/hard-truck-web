@@ -7,6 +7,7 @@ import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
 import { H, W, type DrawState, type Hit } from './screen';
 import { playSfx, SFX } from './sfx';
+import type { Modal } from './colorEditor';
 
 export interface Painter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
@@ -36,6 +37,8 @@ export class FeView {
   private hover: LayItem | null = null;
   private down: { hit: Hit; part: number } | null = null;
   private list: ListState | null = null;
+  /** Модальна панель (редактор кольору): забирає весь ввід, поки відкрита. */
+  private modal: Modal | null = null;
   private listDrag: { y: number; scroll: number; moved: boolean } | null = null;
   private raf = 0;
   private t0 = performance.now();
@@ -57,6 +60,15 @@ export class FeView {
   onFrame: ((time: number) => void) | null = null;
   /** Escape / системне «назад». */
   onBack: (() => void) | null = null;
+  /**
+   * 3D-машина під меню (гараж: дверцята, капот, лупа): точки — координати макета 640×480. `hover` — CSS-курсор над
+   * порожнім місцем (null — звичайний), `tap` — натискання поза кнопками.
+   */
+  scene3d: { hover(x: number, y: number): string | null; tap(x: number, y: number, touch: boolean): void } | null = null;
+  private down3d: { x: number; y: number } | null = null;
+  private cursor = '';
+  /** Остання точка миші (макет 640×480) — курсор над машиною оновлюється щокадру (рука анімується, машина обертається). */
+  private mouse3d: [number, number] | null = null;
   /** Поле введення тексту (INPUTBOX): справжній `<input>` поверх сцени — на телефоні відкриває клавіатуру. */
   private field: { el: HTMLInputElement; x: number; y: number; w: number; h: number } | null = null;
 
@@ -80,6 +92,7 @@ export class FeView {
     this.canvas.addEventListener('pointermove', this.onMove);
     this.canvas.addEventListener('pointerup', this.onUp);
     this.canvas.addEventListener('pointercancel', () => (this.down = null));
+    this.canvas.addEventListener('pointerleave', () => (this.mouse3d = null));
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', this.onKey);
@@ -92,6 +105,7 @@ export class FeView {
 
   setPainter(p: Painter): void {
     this.closeInput();
+    this.modal = null;
     this.painter = p;
     this.hover = null;
     this.down = null;
@@ -108,6 +122,15 @@ export class FeView {
    * Показати поле введення в логічному прямокутнику 640×480. `onInput` — на кожну зміну, `onEnter` — Enter.
    * Поле зникає при зміні екрана.
    */
+  openModal(m: Modal): void {
+    this.list = null;
+    this.modal = m;
+  }
+
+  closeModal(): void {
+    this.modal = null;
+  }
+
   openInput(x: number, y: number, w: number, h: number, value: string, maxLength: number, onInput: (v: string) => void, onEnter: () => void): void {
     this.closeInput();
     const el = document.createElement('input');
@@ -185,11 +208,13 @@ export class FeView {
 
   private render(): void {
     this.resize();
+    if (this.mouse3d && !this.hover && !this.list) this.setCursor(this.scene3d?.hover(...this.mouse3d) || '');
     const time = (performance.now() - this.t0) / 1000;
     const fg = this.fg;
     fg.clearRect(0, 0, W, H);
     if (this.painter) this.hits = this.painter.draw(fg, { time, hover: this.hover, down: this.down?.hit.item ?? null });
     if (this.list) this.drawList(fg);
+    if (this.modal) this.modal.draw(fg);
     const g = this.g;
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -239,6 +264,10 @@ export class FeView {
   private onDown = (e: PointerEvent): void => {
     e.preventDefault();
     const [x, y] = this.toLogical(e);
+    if (this.modal) {
+      this.canvas.setPointerCapture(e.pointerId);
+      return this.modal.down(x, y);
+    }
     if (this.list) {
       this.listDrag = { y, scroll: this.list.scroll, moved: false };
       this.canvas.setPointerCapture(e.pointerId);
@@ -247,10 +276,18 @@ export class FeView {
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
     this.down = h;
     this.hover = h?.hit.item ?? null;
+    this.down3d = h ? null : { x: e.clientX, y: e.clientY };
   };
+
+  private setCursor(c: string): void {
+    if (c === this.cursor) return;
+    this.cursor = c;
+    this.canvas.style.cursor = c;
+  }
 
   private onMove = (e: PointerEvent): void => {
     const [x, y] = this.toLogical(e);
+    if (this.modal) return this.modal.move(x, y);
     if (this.list && this.listDrag) {
       const dy = y - this.listDrag.y;
       if (Math.abs(dy) > 4) this.listDrag.moved = true;
@@ -261,11 +298,14 @@ export class FeView {
       const hv = this.hitAt(x, y, false)?.hit.item ?? null;
       if (hv && hv !== this.hover) playSfx(SFX.hover);
       this.hover = hv;
+      this.mouse3d = [x, y];
+      this.setCursor((!hv && this.scene3d?.hover(...this.mouse3d)) || '');
     }
   };
 
   private onUp = (e: PointerEvent): void => {
     const [x, y] = this.toLogical(e);
+    if (this.modal) return this.modal.up(x, y);
     if (this.list) {
       const drag = this.listDrag;
       this.listDrag = null;
@@ -275,6 +315,11 @@ export class FeView {
     }
     const d = this.down;
     this.down = null;
+    const d3 = this.down3d;
+    this.down3d = null;
+    if (d3 && Math.hypot(e.clientX - d3.x, e.clientY - d3.y) < 12) {
+      this.scene3d?.tap(x, y, e.pointerType !== 'mouse');
+    }
     if (!d) return;
     const h = this.hitAt(x, y, e.pointerType !== 'mouse');
     if (h && h.hit.item === d.hit.item) {
@@ -292,7 +337,8 @@ export class FeView {
   private onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape' && e.key !== 'Backspace') return;
     if (e.target instanceof HTMLInputElement) return;
-    if (this.list) {
+    if (this.modal) this.modal.cancel();
+    else if (this.list) {
       this.list = null;
       playSfx(SFX.listClose);
     } else this.onBack?.();

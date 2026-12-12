@@ -30,6 +30,8 @@ export interface Choice {
   index: number;
   /** Колір-зразок для кожного варіанта (ColorBox). */
   swatches?: string[];
+  /** Пункт, який кроки ◂▸ пропускають («custom...» у ColorBox, 0x4b95a0). */
+  skip?: number;
 }
 
 /** Що екран знає про гру: значення `accessor`, дії кнопок, власні тексти. */
@@ -471,7 +473,12 @@ export class ScreenPainter {
       hits.push({
         x, y, w, h, item: it, help: this.help(it),
         run: (part) => {
-          if (part !== 0) this.bind.select?.(acc, (ch.index + part + ch.labels.length) % ch.labels.length);
+          if (part !== 0) {
+            const n = ch.labels.length;
+            let i = (ch.index + part + n) % n;
+            if (i === ch.skip && n > 1) i = (i + part + n) % n;
+            this.bind.select?.(acc, i);
+          }
           else this.bind.press(it);
         },
       });
