@@ -351,7 +351,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
 
   /**
    * Схема пошкоджень 127×105 (HGraphicDamage 0x421e00): силует CarN двічі (низ — дзеркально) у (5, 4), шматки
-   * кольору рівня зони; легенда «0%»/«100%» курсивом `unviers9bi` на y = 60, смуга з 6 ліній через піксель
+   * кольору рівня зони; легенда «0%»/«100%» курсивом `unviers9bi` на y = 60, смуга з 3 ліній через піксель
    * (зелений → жовтий → червоний, α 0xB2), підпис «пошкодження» з рискою.
    */
   const drawDamage = (r: Rect, zones: ArrayLike<number>) => {
@@ -385,7 +385,8 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     g.addColorStop(0.5, 'rgba(255,255,0,0.7)');
     g.addColorStop(1, 'rgba(220,25,5,0.7)');
     ctx.fillStyle = g;
-    for (let k = 0; k < 6; k++) ctx.fillRect(r.x + 5, by + 2 * k, r.w - 10, 1);
+    // Лічильник +0x40 = 6 іде кроком 2 (рядки y, y+2, y+4): на кадрі оригіналу смуга ≈ 6 пікселів при 640×480, не 11.
+    for (let k = 0; k < 6; k += 2) ctx.fillRect(r.x + 5, by + k, r.w - 10, 1);
     const ly = r.y + r.h - 2 - big.height;
     hline(r.x, r.x + r.w, ly - 2, AMBER_LINE);
     big.draw(ctx, 'пошкодження', r.x + 5, ly, LABEL);
