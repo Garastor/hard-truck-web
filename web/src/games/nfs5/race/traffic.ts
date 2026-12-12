@@ -323,10 +323,28 @@ export class Traffic {
     const seg = (s > dist[n - 1] ? this.path.length : dist[Math.min(n - 1, lo + 1)]) - dist[lo];
     const t = seg > 1e-6 ? Math.max(0, Math.min(1, (s - dist[lo]) / seg)) : 0;
     const dx = b.x - a.x, dz = b.z - a.z;
-    const l = Math.hypot(dx, dz) || 1;
+    // Напрям і бік — плавно між точками шляху (центральні різниці в точках, лінійно вздовж відрізка): з напрямом
+    // відрізка й боком його початку курс і бічний зсув смуги стрибали на кожному зрізі. Оригінал ставить кузов за
+    // рамкою зрізу (`0x408840`), тож теж ступінчасто, але зрізи там щільні (≈6 м, ГІПОТЕЗА) — згладження — рішення порту.
+    const at = (i: number) => pts[this.path.loop ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i))];
+    const dirAt = (i: number) => {
+      const p0 = at(i - 1), p1 = at(i + 1);
+      const ex = p1.x - p0.x, ez = p1.z - p0.z;
+      const el = Math.hypot(ex, ez) || 1;
+      return [ex / el, ez / el];
+    };
+    const da = dirAt(lo), db = dirAt(lo + 1);
+    let fx = da[0] + (db[0] - da[0]) * t, fz = da[1] + (db[1] - da[1]) * t;
+    const fl = Math.hypot(fx, fz) || 1;
+    fx /= fl;
+    fz /= fl;
+    let sx = a.sx + (b.sx - a.sx) * t, sz = a.sz + (b.sz - a.sz) * t;
+    const sl = Math.hypot(sx, sz) || 1;
+    sx /= sl;
+    sz /= sl;
     return {
       x: a.x + dx * t, y: a.y + (b.y - a.y) * t, z: a.z + dz * t,
-      fx: dx / l, fz: dz / l, sx: a.sx, sz: a.sz, half: a.half,
+      fx, fz, sx, sz, half: a.half + (b.half - a.half) * t,
     };
   }
 

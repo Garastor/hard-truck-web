@@ -66,6 +66,8 @@ import { carSpec, type CarGeometry } from './physics/params';
 import { aisPath, pickCar, simPath } from './physics/carSpecs';
 import { parseAis } from './formats/ais';
 import { COUNTDOWN, Race } from './race/race';
+import { countdownArt, createCountdown, type Countdown } from './race/countdown';
+import { OriginalReplay, origSample, parseTelemetry, portSample, type PoseSample, type ReplayMode } from './physics/original';
 import { DriveInput, type DriveCommand, type InputOptions } from './input/controls';
 import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
@@ -590,7 +592,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const aiName = (p: string) => p.replace(/^.*\//, '').replace(/\.ais$/i, '');
   const tuning: DriveTuning | undefined = opts.tuning ?? (parseTuning(params.get('tuning')) as DriveTuning | undefined);
   const playerSim = withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family)));
-  const car = new Car(carSpec(tuning ? applyTuning(playerSim, tuning) : playerSim, geo));
+  // Ручна коробка дає +5 % тяги (`0x49cb50`); таблиця рахується раз на заїзд — перемикання клавішею її не змінює.
+  const car = new Car(carSpec(tuning ? applyTuning(playerSim, tuning) : playerSim, geo, opts.transmission === 1));
   car.automatic = opts.transmission !== 1;
   car.abs = opts.abs !== 0;
   car.traction = opts.traction !== 0;
@@ -740,7 +743,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const oc = new Car(carSpec(withParts(opp.sim, oppPartIds?.[i], opp.aiName), g.geo, false));
       if (damageOn) oc.damage = new Damage(opp.sim.engineLayout);
       oc.human = false;
-      oc.bodyMotion = false;
+      // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
+      // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
       opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }
@@ -960,6 +964,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
   }
 
+  // Відлік старту за оригіналом (race/countdown.ts): коло, цифри 3-2-1, «приціл» — графіка DashHud.
+  let countdown: Countdown | null = null;
+  {
+    const fsh = (f: string) => source.read(`DashHud/${f}.fsh`).then(parseFsh).catch(() => null);
+    const [fill, outline, go, go2] = await Promise.all([fsh('circlefull'), fsh('circleoutline'), fsh('321go'), fsh('321go2')]);
+    if (go && go2) {
+      countdown = createCountdown(countdownArt(fill, outline, go, go2));
+      (ctx.overlay ?? document.body).append(countdown.element);
+    }
+  }
+
   let camMode: CameraMode = CAMERAS[fe.camera ?? 0] ?? 'chase';
   /** Телекамери повтору (є лише в повторі). */
   let tvCams: ReplayCameraDirector | null = null;
@@ -995,6 +1010,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
+    countdown?.dispose();
     stopSound();
     if (musicOn) stopMusic();
     input.dispose();
@@ -1036,6 +1052,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   /** Крок симуляції: керування з input (чи заданого override), фізика. */
   let simTime = 0;
+  let origReplay: OriginalReplay | null = null;
+  const originalTrace: { orig: PoseSample; port: PoseSample }[] = [];
   let override: Partial<{ steer: number; throttle: number; brake: number; handbrake: boolean }> | null = null;
   /** Автопілот (клавіша O, `run(с, 'auto')`) — той самий водій, що в суперників. */
   let autopilot = params.has('auto');
@@ -1282,6 +1300,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       simTime += STEP;
       if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
       if (missionRun) stepMission();
+      return;
+    }
+    if (origReplay) {
+      // Повтор входів із запису оригіналу (physics/original.ts): ряд оригінал/порт — у `originalTrace`.
+      origReplay.apply(car);
+      car.step(ground, walls);
+      origReplay.k++;
+      simTime += STEP;
+      if (origReplay.done) origReplay = null;
+      else originalTrace.push({ orig: origSample(origReplay.row(), origReplay.k * STEP), port: portSample(car, origReplay.k * STEP) });
       return;
     }
     c.steer = override?.steer ?? input.steer;
@@ -1554,6 +1582,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   const NO_DAMAGE = new Array<number>(10).fill(0);
   const updateHud = () => {
+    // До старту (тік 448) табла немає — лише проліт і відлік (`0x425950`).
+    const beforeGo = !!race && !race.started && !replay;
+    countdown?.update(race && !replay ? race.time : Infinity);
+    for (const el of [hud, raceHud, lookHud?.element]) if (el) el.style.visibility = beforeGo ? 'hidden' : '';
     if (lookHud) {
       const me = race?.racers.find((x) => x.player);
       const st = race?.standings();
@@ -1650,7 +1682,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const along = (car.vel[0] * (a1.x - a0.x) + car.vel[2] * (a1.z - a0.z)) / (Math.hypot(a1.x - a0.x, a1.z - a0.z) || 1);
     wrongWay = r.started && me.finish === null && along < -3 ? wrongWay + 1 / 30 : 0;
     if (wrongWay > 1.5) msg.textContent = hudText(18159);
-    else if (!r.started) msg.textContent = String(Math.ceil(COUNTDOWN - r.time));
+    else if (!r.started) msg.textContent = countdown ? '' : String(Math.ceil(COUNTDOWN - r.time));
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';
@@ -1973,6 +2005,21 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       return engineSound;
     },
     startSound,
+    /**
+     * Повтор керування з запису оригіналу (CSV `tools/re/nfs5/telemetry.py`; текст чи адреса): машина стає як у
+     * першому рядку після старту, далі входи — із запису (`keys` — клавіші через обробку порту, `game` — значення гри).
+     * Лише вільна їзда (без заїзду); ряд порівняння — `originalTrace`. Повертає тривалість, с.
+     */
+    async original(csv: string, mode: ReplayMode = 'game') {
+      const text = /^[\w./:-]+\.csv$/i.test(csv.trim()) ? await (await fetch(csv)).text() : csv;
+      origReplay = new OriginalReplay(parseTelemetry(text), mode);
+      // ×1,05 тяги ручної коробки — зі специфікації машини (`&transmission=1` у адресі), повтор її не міняє.
+      origReplay.start(car, ground);
+      originalTrace.length = 0;
+      autopilot = false;
+      return origReplay.duration;
+    },
+    originalTrace,
     /** Прогнати симуляцію sec секунд синхронно (керування — override або з input). */
     run(sec: number, controls?: typeof override | 'auto') {
       const wasAuto = autopilot;

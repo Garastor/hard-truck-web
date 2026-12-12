@@ -75,11 +75,16 @@ export function torqueAt(curve: number[], rpm: number): number {
   return curve[i] + (curve[i + 1] - curve[i]) * (x - i);
 }
 
-export function carSpec(sim: SimData, geo: CarGeometry, human = true): CarSpec {
+/**
+ * `manual` — ручна коробка гравця: ×1,05 до тяги (і до опору, що з неї рахується) — `0x49cb50`, умова «запис гравця
+ * +0xc == 0», а +0xc — це перемикач автомата (`0x658098`). Записи 2026-12-12 (заводська 996, автомат) без нього
+ * збігаються на всіх передачах.
+ */
+export function carSpec(sim: SimData, geo: CarGeometry, manual = false): CarSpec {
   const C = ((sim.rimInches * 25.4 + 2 * (sim.tireProfile / 100) * sim.tireWidth) * Math.PI) / 1000;
   const eff = sim.efficiency / 100;
   const rpmPerMs = sim.gears.map((g) => (g * sim.finalDrive * 60) / C);
-  const accelPerLbFt = rpmPerMs.map((n) => ((n * 0.1 * eff) / sim.mass) * (human ? 1.05 : 1));
+  const accelPerLbFt = rpmPerMs.map((n) => ((n * 0.1 * eff) / sim.mass) * (manual ? 1.05 : 1));
   const vmax = sim.topSpeedMph * MPH;
   const top = rpmPerMs.length - 1;
   const rpmTop = Math.min(vmax * rpmPerMs[top], sim.redline);

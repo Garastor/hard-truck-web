@@ -166,7 +166,10 @@ export class Car {
   roll = 0;
   private pitchRate = 0;
   private rollRate = 0;
-  /** Тангаж, крен і хід коліс (у оригіналі лише в машини гравця: суперники йдуть спрощеною `0x4998c0`). */
+  /**
+   * Повна модель кузова й опори (`0x499a70`): гравець і суперники. false — спрощена машина (рівна площина під
+   * колесами, кузов за нормаллю), лише для власних перевірок.
+   */
   bodyMotion = true;
   /**
    * Вертикаль гравця (`0x49bd40` → `0x499a70` → `0x49a900`): висота дороги під машиною минулого тіку (`car+0x41c`),
@@ -258,8 +261,8 @@ export class Car {
       // Ліво = (cos ψ, 0, −sin ψ), уперед = (sin ψ, 0, cos ψ).
       const x = this.pos[0] + ox * c + oz * s;
       const z = this.pos[2] - ox * s + oz * c;
-      // Гравець — поверхня з «липким» елементом на колесо (`0x474060`); запасна (`0x494480`) — якщо елемента немає чи
-      // він далі за 4 м від кузова. Суперники й стенд — промінь униз, як було.
+      // Поверхня з «липким» елементом на колесо (`0x474060`) — гравець і суперники; запасна (`0x494480`) — якщо
+      // елемента немає чи він далі за 4 м від кузова. Без `bodyMotion` (спрощена машина) — промінь униз.
       let h: GroundHit | null = null;
       if (this.bodyMotion && 'wheel' in ground) {
         const wy = this.pos[1] + rotY(this.q, ox, -this.p.geo.wheelRadius, oz);
@@ -272,7 +275,7 @@ export class Car {
         const w = this.wheels[i];
         w.material = h.material;
         w.surface = h.surface ?? 1;
-        // Нерівності (`0x499730`) — лише в машини гравця, як в оригіналі (AI бере одну площину).
+        // Нерівності (`0x499730`, з `0x499a70`) — у гравця й суперників (у предметів траси з `0x80` їх немає).
         this.heights[i] = h.y + (this.bodyMotion ? this.bump(i, w.surface) : 0);
         n++;
       }
@@ -338,7 +341,6 @@ export class Car {
     this.wheelAir.fill(false);
     for (const c of this.surf) c.elem = -1;
     for (const b of this.bumps) b.prev = b.next = b.phase = 0;
-    this.levelBody();
     this.onGround = true;
     this.gear = 1;
     this.rpm = 0;
@@ -347,8 +349,10 @@ export class Car {
     this.airTime = 0;
     this.steerUnits = 0;
     this.lastLat = this.lastLong = this.dc4 = this.dc8 = 0;
-    this.pitch = this.roll = this.pitchRate = this.rollRate = 0;
+    this.pitch = this.roll = 0;
     for (const w of this.wheels) w.compression = 0;
+    // Кузов уздовж площини дороги під колесами (раніше нулі після levelBody ставили машину горизонтально на схилі).
+    this.levelBody();
     this.orient();
     this.prevPos.splice(0, 3, ...this.pos);
     this.prevQ = this.q;
