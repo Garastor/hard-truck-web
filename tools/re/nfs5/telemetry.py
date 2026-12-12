@@ -82,7 +82,22 @@ CAM_FIELDS = [
 ]
 CAM_BASE = 0x627E88
 CAM_SIZE = 0x627F48 - CAM_BASE
-COLUMNS = ["t", "tick", "throttle", "brake"] + [f[0] for f in FIELDS] + [
+# Сирий стан клавіатури (для повтору керування в порту): біт i — клавіша KEYS[i] натиснута.
+KEYS = [("up", 0x26), ("down", 0x28), ("left", 0x25), ("right", 0x27), ("space", 0x20),
+        ("a", 0x41), ("z", 0x5A), ("q", 0x51), ("w", 0x57), ("s", 0x53), ("d", 0x44),
+        ("shift", 0x10), ("ctrl", 0x11), ("x", 0x58), ("c", 0x43), ("e", 0x45)]
+
+
+def keys_mask():
+    g = ctypes.windll.user32.GetAsyncKeyState
+    m = 0
+    for i, (_, vk) in enumerate(KEYS):
+        if g(vk) & 0x8000:
+            m |= 1 << i
+    return m
+
+
+COLUMNS = ["t", "tick", "keys", "throttle", "brake"] + [f[0] for f in FIELDS] + [
     f"w{i}_{n}" for i in range(4) for n, _, _ in WHEEL_FIELDS] + [f[0] for f in CAM_FIELDS]
 
 
@@ -121,7 +136,7 @@ def sample(p, car, t0):
     raw = p.read(car, CAR_SIZE)
     if not raw or len(raw) < CAR_SIZE:
         return None
-    row = {"t": round(time.perf_counter() - t0, 4), "tick": p.u32(TICK),
+    row = {"t": round(time.perf_counter() - t0, 4), "tick": p.u32(TICK), "keys": keys_mask(),
            "throttle": p.f32(G_THROTTLE), "brake": p.f32(G_BRAKE)}
     for name, off, fmt in FIELDS:
         row[name] = struct.unpack_from("<" + fmt, raw, off)[0]
@@ -230,7 +245,7 @@ def cmd_record(p, secs, out, hz=32):
     record(p, car, float(secs), out, hz)
 
 
-def cmd_auto(folder=None, hz=32, shot_every=4.0):
+def cmd_auto(folder=None, hz=64, shot_every=4.0):
     folder = folder or os.path.join(ROOT, "re", "telemetry", "nfs5")
     print("Чекаю Porsche.exe чи nfs5.exe… (Ctrl+C — стоп)", flush=True)
     shots = None
