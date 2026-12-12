@@ -86,12 +86,14 @@ describe('сесія мережевої гри NFS5', () => {
     taras.setReady(true);
     expect(host.allReady).toBe(true);
     expect(taras.players.get(1)?.ready).toBe(true);
-    host.setSetup({ track: 'monaco', reverse: true, laps: 3, damage: 2, collision: false });
-    expect(ira.setup).toEqual({ track: 'monaco', reverse: true, laps: 3, damage: 2, collision: false });
+    const setup = { track: 'monaco', reverse: true, laps: 3, damage: 2, collision: false, bots: 3, botCar: 44, difficulty: 2 };
+    host.setSetup(setup);
+    expect(ira.setup).toEqual(setup);
     const got: NetMessage[] = [];
     taras.events = { onMessage: (m) => got.push(m) };
-    host.start();
-    expect(got[0]).toMatchObject({ t: 'start', setup: { track: 'monaco', laps: 3 } });
+    host.start([{ carId: 44, color: 0 }, { carId: 44, color: 1 }]);
+    // Боти — у повідомленні старту (кожен будує їх тими самими суперниками після машин гравців).
+    expect(got[0]).toMatchObject({ t: 'start', setup: { track: 'monaco', laps: 3, bots: 3 }, bots: [{ carId: 44, color: 0 }, { carId: 44, color: 1 }] });
     expect((got[0] as { players: { id: number }[] }).players.map((p) => p.id)).toEqual([0, 1, 2]);
     expect(taras.players.get(0)?.driving).toBe(true);
     // Завантаження трас лічить господар.

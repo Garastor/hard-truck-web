@@ -6,7 +6,7 @@
  * приєднання). Будова — як у games/ht2/net/session.ts (Docs/ht2/multiplayer.md §2); поля — свої (екрани creategame /
  * joingame NFS5: машина, колір, «готовий», «вилучити гравця», чат).
  */
-import { DEFAULT_SETUP, type CloseReason, type NetCar, type NetMessage, type NetPeer, type NetPlayer, type NetSetup } from './peer';
+import { DEFAULT_SETUP, type CloseReason, type NetBot, type NetCar, type NetMessage, type NetPeer, type NetPlayer, type NetSetup } from './peer';
 import { FleetMixer, STATE_RATE } from './state';
 
 /** Господар і до 7 гостей: в оригіналі мережева гра — 2…8 гравців, у заїзді — до 8 машин (як решітка швидких перегонів). */
@@ -215,12 +215,12 @@ export class NetSession {
     this.addChat({ id: -1, text });
   }
 
-  /** Господар: старт заїзду — усім вибір і гравці з машинами; усі вважаються на трасі. */
-  start(): NetMessage & { t: 'start' } {
+  /** Господар: старт заїзду — усім вибір, гравці з машинами й боти; усі вважаються на трасі. */
+  start(bots: NetBot[] = []): NetMessage & { t: 'start' } {
     for (const p of this.players.values()) p.driving = true;
     this.loaded.clear();
     this.loaded.add(0);
-    const m = { t: 'start' as const, setup: { ...this.setup }, players: this.list.map((p) => ({ ...p })) };
+    const m = { t: 'start' as const, setup: { ...this.setup }, players: this.list.map((p) => ({ ...p })), bots };
     this.send(m);
     this.sendRoster();
     return m;
