@@ -93,6 +93,9 @@ const GRID_STEP = 20;
 const MAP_HALF = 185;
 /** Значок машини — квадрат габаритів × 20 (0x431ef0). */
 const ICON_SCALE = 20;
+/** Збільшення значків мінікарти понад оригінал (відступ на прохання користувача): ПК і телефон. */
+const ICON_GROW = 1.3;
+const ICON_GROW_PHONE = 1.8;
 
 /** Колір шматка схеми за рівнем floor(зона/10) 0…10 (0x422470): зелений → жовтий → червоний, ARGB. */
 const DAMAGE_COLORS = [
@@ -199,20 +202,6 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   const carParts = carFsh ? carFsh.images.map(imageCanvas) : [];
   const carIcon = radar ? pick(radar, 0) : null;
   const tint = tinter();
-  /** Суцільний світлий силует значка (контур під ним). */
-  const halo = carIcon
-    ? (() => {
-        const c = document.createElement('canvas');
-        c.width = carIcon.width;
-        c.height = carIcon.height;
-        const g = c.getContext('2d')!;
-        g.drawImage(carIcon, 0, 0);
-        g.globalCompositeOperation = 'source-in';
-        g.fillStyle = 'rgba(255,255,255,0.85)';
-        g.fillRect(0, 0, c.width, c.height);
-        return c;
-      })()
-    : null;
   const rpmK = opts.redline && opts.redline > 750 ? (opts.redline - 750) / opts.redline : 0;
   const under = pick(circle, 0);
   const sSpec = units === 'kmh' ? opts.gauges.kmh : opts.gauges.mph;
@@ -276,7 +265,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   };
 
   /** Мінікарта (0x431ef0): підкладка, нерухома сітка, траса курсом угору, значки машин. */
-  const drawMap = (r: Rect, s: HudInput, t: number) => {
+  const drawMap = (r: Rect, s: HudInput, t: number, phone: boolean) => {
     if (!map || !s.player) return;
     ctx.fillStyle = 'rgba(0,0,0,0.25)';
     ctx.fillRect(r.x, r.y, r.w, r.h);
@@ -299,20 +288,16 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     for (let i = 0; i < map.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, map[i], map[i + 1]);
     ctx.stroke();
     const icon = (c: HudCar) => {
-      // Центр ± пів-габарит ×20 (0x433110) — тобто повні габарити ×20 у масштабі карти (≈12×29 пікс на 120² карті).
-      const len = (c.length ?? 4.4) * ICON_SCALE;
-      const wid = (c.width ?? 1.8) * ICON_SCALE;
+      // Центр ± пів-габарит ×20 (0x433110) — тобто повні габарити ×20 у масштабі карти (≈12×29 пікс на 120² карті);
+      // ВІДСТУП (відгук користувача): значок більший — ×ICON_GROW, на телефоні ×ICON_GROW_PHONE (карта там дрібніша).
+      const grow = phone ? ICON_GROW_PHONE : ICON_GROW;
+      const len = (c.length ?? 4.4) * ICON_SCALE * grow;
+      const wid = (c.width ?? 1.8) * ICON_SCALE * grow;
       ctx.save();
       ctx.translate(c.x, c.z);
       ctx.rotate(-c.heading + Math.PI);
       const color = c.cop ? (Math.floor(t * 2) % 2 ? 'rgb(255,0,0)' : 'rgb(0,0,255)') : visibleColor(c.color ?? '#fff');
-      if (carIcon) {
-        // Світлий контур (силует на 2 пікс екрана більший) — ВІДСТУП: в оригіналі його немає, але чорні й темні
-        // машини (0x202020) на темній карті зливались із тлом (відгук користувача).
-        const o = 2 / k;
-        if (halo) ctx.drawImage(halo, -wid / 2 - o, -len / 2 - o, wid + 2 * o, len + 2 * o);
-        ctx.drawImage(tint(carIcon, 'icon', color), -wid / 2, -len / 2, wid, len);
-      }
+      if (carIcon) ctx.drawImage(tint(carIcon, 'icon', color), -wid / 2, -len / 2, wid, len);
       else {
         ctx.fillStyle = color;
         ctx.fillRect(-wid / 2, -len / 2, wid, len);
@@ -521,7 +506,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       drawDial(dials.tach, at.tach, rpmUnit);
       drawDial(dials.speed, at.speed, kmh);
       box(at.gear, 'передача', gear);
-      drawMap(at.map, s, clock);
+      drawMap(at.map, s, clock, L.phone);
       if (s.damage) drawDamage(at.damage, s.damage);
       if (mirrorOn) drawMirrorFrame(at.mirror);
       if (s.best !== undefined) box(at.record, 'рекорд', fmtTime(s.best));
