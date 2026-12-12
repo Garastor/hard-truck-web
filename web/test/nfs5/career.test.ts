@@ -18,6 +18,10 @@ const has = existsSync(join(NFS5_DIR, 'FEData/Data/nfs5.trn'));
 const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
 
 describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
+  if (!has) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const events = parseTrn(read('FEData/Data/nfs5.trn'));
   const cars = parseCarDb(read('FEData/Data/nfs5.car'));
   const name = (f: string) => f;

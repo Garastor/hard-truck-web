@@ -8,6 +8,10 @@ import { NFS5_DIR } from '../gameDirs';
 const F = `${NFS5_DIR}/GameData/CarModel/993.crp`;
 
 describe.skipIf(!existsSync(F))('NFS5 пошкодження моделі (dz, vt | 0x8000)', () => {
+  if (!existsSync(F)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const crp = parseCrp(new Uint8Array(readFileSync(F)));
   const art = (n: string) => crp.articles.find((a) => a.name.trim() === n)!;
 

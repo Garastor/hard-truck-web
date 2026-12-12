@@ -46,6 +46,10 @@ function syntheticRow(x: number, y: number, zGame: number, fx: number, fzGame: n
 }
 
 describe.skipIf(!has)('NFS5: повтор запису оригіналу', () => {
+  if (!has) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const sim = parseSim(read('Simulation/CarData/996coupe34.sim'));
   const crp = parseCrp(read('Track/alps.crp'));
   const ground = new Ground(crp);

@@ -9,6 +9,10 @@ import { NFS5_DIR } from '../gameDirs';
 const T = `${NFS5_DIR}/GameData/Track`;
 
 describe.skipIf(!existsSync(`${T}/monaco1.crp`))('NFS5 масиви текстур траси (buildTrack layers)', () => {
+  if (!existsSync(`${T}/monaco1.crp`)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const crp = parseCrp(new Uint8Array(readFileSync(`${T}/monaco1.crp`)));
   const fsh = parseFsh(new Uint8Array(readFileSync(`${T}/monaco1.fsh`)));
   const count = (g: THREE.Group) => {

@@ -9,6 +9,10 @@ const CAR = `${NFS5_DIR}/FEData/Data/nfs5.car`;
 const DASH = `${NFS5_DIR}/GameData/DashHud`;
 
 describe.skipIf(!existsSync(CAR))('NFS5 прилади машин (nfs5.car) і шкали DashHud', () => {
+  if (!existsSync(CAR)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const raw = new Uint8Array(readFileSync(CAR));
   const db = parseCarDb(raw);
   const g = parseCarGauges(raw);

@@ -10,6 +10,10 @@ const rgb = (c: { r: number; g: number; b: number }) => [c.r, c.g, c.b].map((x) 
 const CAR = join(NFS5_DIR, 'GameData', 'CarModel', '993.crp');
 
 describe.skipIf(!existsSync(CAR))('NFS5 відблиски ламп (ef)', () => {
+  if (!existsSync(CAR)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const crp = parseCrp(new Uint8Array(readFileSync(CAR)));
 
   it('993: 10 записів × дзеркальна копія, лампи й кольори', () => {

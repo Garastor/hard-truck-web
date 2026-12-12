@@ -12,6 +12,10 @@ const has = existsSync(GAME) && existsSync(FAC);
 const text = (p: string) => readFileSync(join(GAME, p), 'latin1');
 
 describe.skipIf(!has)('NFS5: випробування Factory Driver (race/mission.ts)', () => {
+  if (!has) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const fac = new Uint8Array(readFileSync(FAC));
 
   it('NFS5_MISSION_SCENES — усі `_st*.scn` теки Track', () => {

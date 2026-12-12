@@ -8,6 +8,10 @@ import { NFS5_DIR } from '../gameDirs';
 const PER = join(NFS5_DIR, 'FEData', 'Data', 'nfs5.per');
 
 describe.skipIf(!existsSync(PER))('NFS5: особистості суперників nfs5.per', () => {
+  if (!existsSync(PER)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const d = new Uint8Array(readFileSync(PER));
   const list = parsePer(d);
 

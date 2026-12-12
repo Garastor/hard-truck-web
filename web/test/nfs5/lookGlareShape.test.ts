@@ -15,6 +15,10 @@ const COMMON = join(NFS5_DIR, 'GameData', 'Render', 'common.fsh');
  * витягнута вздовж екранної проєкції V. Центральний стоп 996 (`GlareBrake4`: |U| 0,05, |V| 0,13) — смужка.
  */
 describe.skipIf(!existsSync(CAR) || !existsSync(COMMON))('NFS5: форма відблиску лампи', () => {
+  if (!existsSync(CAR) || !existsSync(COMMON)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const crp = parseCrp(new Uint8Array(readFileSync(CAR)));
   const common = parseFsh(new Uint8Array(readFileSync(COMMON)));
 

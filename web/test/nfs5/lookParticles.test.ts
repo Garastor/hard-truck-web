@@ -8,6 +8,10 @@ import { NFS5_DIR } from '../gameDirs';
 const R = join(NFS5_DIR, 'GameData', 'Render');
 
 describe.skipIf(!existsSync(R))('NFS5 частинки (Render/*.ini)', () => {
+  if (!existsSync(R)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const fsh = parseFsh(new Uint8Array(readFileSync(join(R, 'particle.fsh'))));
   const names = new Set(fsh.images.map((i) => i.name.trim()));
 
@@ -33,6 +37,10 @@ describe.skipIf(!existsSync(R))('NFS5 частинки (Render/*.ini)', () => {
 });
 
 describe.skipIf(!existsSync(R))('NFS5 емітер частинок', () => {
+  if (!existsSync(R)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   it('SMRT: за lifetime тіків з інтенсивністю 1 живе ≈ numparticles, дим підіймається', async () => {
     const { ParticleEmitter } = await import('@nfs5/render/particleSystem');
     const car = parseParticleIni(readFileSync(join(R, 'carpart.ini'), 'latin1'));

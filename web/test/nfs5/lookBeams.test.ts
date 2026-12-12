@@ -12,6 +12,10 @@ const CAR = join(NFS5_DIR, 'GameData', 'CarModel', '996.crp');
 const COMMON = join(NFS5_DIR, 'GameData', 'Render', 'common.fsh');
 
 describe.skipIf(!existsSync(CAR))('конус променя фар 996', () => {
+  if (!existsSync(CAR)) {
+    it.skip('немає файлів гри', () => {});
+    return;
+  }
   const gl = buildCarGlares(parseCrp(new Uint8Array(readFileSync(CAR))), parseFsh(new Uint8Array(readFileSync(COMMON))));
   const beam = gl.object.children.find((o) => o.name === 'beams') as THREE.Mesh;
   const cam = new THREE.PerspectiveCamera();
