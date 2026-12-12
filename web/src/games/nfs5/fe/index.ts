@@ -14,6 +14,8 @@ import type { FileSource } from '@shared/source';
 import { initMusic, playMusic, setMusicVolume, stopMusic } from './music';
 import { initSfx, playSfx, setSfxVolume, SFX } from './sfx';
 import { MenuRoom, roomOf } from './menuRoom';
+import { attachGarage } from './garageCursors';
+import { useScreenColors } from '../render/screenColors';
 import { deleteReplay, listReplays, refreshReplays, replayUrl, type ReplayMeta } from '../race/replay';
 import { boxMovie, fullscreenMovies, hasMovies, MOVIES, ovalMovie, setMoviePlayer, stopBoxMovie, stopOvalMovie } from './movies';
 import { moviePlayer } from '../render/movie';
@@ -352,13 +354,17 @@ export async function runFrontEnd(
     });
   };
   const view = new FeView(ctx.overlay, () => listFont);
+  // Кольори «як Direct3D» і в меню (кімнати, машина): без цього 3D проходило через sRGB і вицвітало (render/screenColors.ts).
+  useScreenColors(ctx.renderer);
   const car3d = new Car3d(ctx.renderer, source);
   const car3dB = new Car3d(ctx.renderer, source);
   // 3D-кімната за овалом (room= макета); ролик кімнати перемоги — завжди er1 (look.md §6н).
   const menuRoom = new MenuRoom(ctx.renderer, source);
   menuRoom.movieFrame = () => ovalMovie(1)?.frame() ?? null;
+  // Гараж: дверцята, капот, багажник і лупа салону — курсори й натискання поза кнопками (look.md §10ж).
+  attachGarage(view, menuRoom, source);
   // Налагодження: window.nfs5menu.room — кімната (id, frameMs, render), view.rect — прямокутник сцени.
-  (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect };
+  (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect, view };
   // Кімната меню — на весь екран (як заїзд); макет лишається 4:3 по центру.
   view.fullBleed = () => menuRoom.id !== null && !intro;
   /** Салон: номер машини, з яким кімната бачила її востаннє (для напрямку переїзду). */

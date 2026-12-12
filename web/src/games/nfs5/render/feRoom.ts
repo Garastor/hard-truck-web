@@ -29,6 +29,7 @@ import { parseTpg, type Tpg } from '../formats/tpg';
 import type { CarLight } from './carLight';
 import { buildCarGlares, MENU_CAR_LAMPS, type CarGlares } from './carGlares';
 import { buildCarShadow, shadowTexture } from './carShadow';
+import { GARAGE_SFX, GarageCar, garageZone, type DoorCursor } from './carDoors';
 import { alphaKind, buildCar, type CarJoint, type CarScene } from './crpScene';
 
 export type RoomId = 'ID_GARAGE' | 'ID_FACTORY' | 'ID_VICTORY' | 'ID_DEALER' | 'ID_TRACK' | 'ID_NONE';
@@ -75,6 +76,11 @@ const MODELS: Record<Exclude<RoomId, 'ID_NONE'>, string[]> = {
 /** Рухомі суглоби кімнат: 1, 2 — вентилятори (у салоні 1 — поворотний стіл), 0x14…0x1F — планки щита трас. */
 const ROOM_JOINTS = new Set([1, 2, ...Array.from({ length: 12 }, (_, i) => 0x14 + i)]);
 
+/** Погляд із салону (0x4e9ff0): модель лінійно за 64 такти їде з (X, Y, Z) кімнати в (0; −0,8; 0,3) — камера на місці водія. */
+const CABIN_POS: [number, number, number] = [0, -0.8, 0.3];
+/** Ширина віджета 3D-машини в макеті (ГІПОТЕЗА: увесь макет 640). */
+const WIDGET_W = 640;
+
 /** Світло машини в кімнаті (0x4e84c0): фон 0,3, сонце 0,7, напрям (0, −0,7071, 0,7071) — униз і від камери. */
 export const ROOM_CAR_LIGHT = { ambient: 0.3, sun: 0.7, dir: [0, -0.7071, 0.7071] as [number, number, number] };
 
@@ -110,6 +116,15 @@ export interface FeRoom {
   setTrackArt(fsh: Fsh | null): void;
   /** Кадр у вʼюпорт рендерера (уже виставлений викликачем). */
   render(renderer: THREE.WebGLRenderer): void;
+  /**
+   * Гараж: курсор над точкою макета (x, y — 640×480; віджет машини — увесь макет, ГІПОТЕЗА) — дверцята, кришка, лупа;
+   * null — нічого (інші кімнати — завжди null).
+   */
+  hover(x: number, y: number): DoorCursor | null;
+  /** Гараж: натискання в точці макета — відчинити/зачинити деталь, у салон чи назовні. */
+  tap(x: number, y: number): void;
+  /** Звук події (слот `fesfx.bnk`): дверцята, капот, багажник. */
+  onSound: ((slot: number) => void) | null;
   dispose(): void;
 }
 
@@ -263,6 +278,9 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     setCar: () => {},
     turn: () => {},
     setTrackArt: () => {},
+    hover: () => null,
+    tap: () => {},
+    onSound: null,
     render(renderer) {
       roomAmbient.setRGB(params.ambient[0] / 255, params.ambient[1] / 255, params.ambient[2] / 255).multiplyScalar(room.fade);
       for (const l of lights) setLight(l, roomAmbient, (room.fade * params.sun) / 255, sunDir);
@@ -455,15 +473,34 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     lights.push(built.light);
     root.add(built.group, carHolder);
     const pit = id === 'ID_GARAGE' ? garageShadow(built.group, common) : null;
+    // Гараж: дверцята, капот, багажник і погляд із салону (render/carDoors.ts, look.md §10ж). Обертання не
+    // зупиняється ні з відчиненими дверцятами, ні в салоні — як в оригіналі.
+    let garage: GarageCar | null = null;
+    const yRot = () => ticks / (TICKS * params.spin);
     room.setCar = (c) => {
+      // Інша машина — усе зачинено, камера назовні; та сама (повторний показ) — стан лишається.
+      if (c !== car) {
+        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents) : null;
+        if (garage) garage.onEvent = (e) => room.onSound?.(GARAGE_SFX[e]);
+      }
       carHolder.clear();
       car = c;
       const half = c ? seat(c, carHolder) : null;
       pit?.update(half);
     };
+    if (id === 'ID_GARAGE') {
+      // Зона — за кутом повороту оригіналу: у порту (дзеркальна z) за тим самим кутом машина стоїть до камери іншим
+      // кінцем, тож кут зсунуто на пів оберта (перевірено проєкцією суглобів: за f оригіналу 0 — багажник, 0,75 — суглоб 6).
+      const zone = (x: number) => garageZone(yRot() + 0.5, x, 0, WIDGET_W);
+      room.hover = (x) => (garage ? garage.cursor(zone(x)) : null);
+      room.tap = (x) => garage?.click(zone(x), ticks);
+    }
     room.update = (dt) => {
       ticks += dt * TICKS;
-      place(params.pos, params.xRot, ticks / (TICKS * params.spin));
+      garage?.update(ticks);
+      const t = garage?.zoom ?? 0;
+      const pos = [0, 1, 2].map((k) => params.pos[k] + (CABIN_POS[k] - params.pos[k]) * t) as [number, number, number];
+      place(pos, params.xRot, yRot());
       // Вентилятори (0x4e9c40, 0x4e9990): 1 оберт/с і 1/1,5 оберта/с; у гаражі — навколо z, на заводі — навколо x.
       const axis = id === 'ID_FACTORY' ? 'x' : 'z';
       spinJoint(built.joints, 1, axis, ticks / 128);
