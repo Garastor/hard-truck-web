@@ -221,7 +221,9 @@ export class DriveInput {
       b.className = 'top';
       b.innerHTML = label;
       b.title = title;
-      b.style.right = `calc(${left}px + env(safe-area-inset-right))`;
+      // Безпечна зона оболонки (app/platform/notch.ts): з боку «бровки» — виріз, з протилежного — 0. Кнопки руху
+      // лишаються на `env(safe-area-inset-*)` з обох боків — симетрично, як у HT2.
+      b.style.right = `calc(${left}px + var(--sar, env(safe-area-inset-right)))`;
       b.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         this.onCommand?.(c);

@@ -337,8 +337,18 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       const color = c.cop ? (Math.floor(t * 2) % 2 ? 'rgb(255,0,0)' : 'rgb(0,0,255)') : visibleColor(c.color ?? '#fff');
       if (carIcon) ctx.drawImage(tint(carIcon, 'icon', color), -wid / 2, -len / 2, wid, len);
       else {
+        // Без `radar.fsh` (не імпортовано) — власна стрілка з темним контуром: видно курс і світлу машину на білій трасі.
+        ctx.beginPath();
+        ctx.moveTo(0, len / 2);
+        ctx.lineTo(wid / 2, -len / 2);
+        ctx.lineTo(0, -len / 4);
+        ctx.lineTo(-wid / 2, -len / 2);
+        ctx.closePath();
         ctx.fillStyle = color;
-        ctx.fillRect(-wid / 2, -len / 2, wid, len);
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, wid / 8);
+        ctx.strokeStyle = 'rgb(32,32,32)';
+        ctx.stroke();
       }
       ctx.restore();
     };
@@ -451,6 +461,22 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
    * нижні групи (кермо й педалі) за тим, з якого боку вони стоять; `top` — верхні кнопки.
    */
   let avoidAt = -1;
+  /**
+   * Безпечна зона з боків, пікс: змінні оболонки `--sal`/`--sar` (style.css, app/platform/notch.ts) — з боку «бровки»
+   * виріз, з протилежного 0, коли бік відомий (`data-notch`); інакше — `env(safe-area-inset-*)` з обох боків.
+   */
+  let probe: HTMLDivElement | null = null;
+  let inset = { l: 0, r: 0 };
+  const readInsets = () => {
+    if (!probe) {
+      probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;top:0;left:0;width:0;height:0;' +
+        'padding-left:var(--sal, env(safe-area-inset-left, 0px));padding-right:var(--sar, env(safe-area-inset-right, 0px))';
+      document.body.append(probe);
+    }
+    const cs = getComputedStyle(probe);
+    inset = { l: parseFloat(cs.paddingLeft) || 0, r: parseFloat(cs.paddingRight) || 0 };
+  };
   let zones: { left: DOMRect | null; right: DOMRect | null; top: DOMRect | null } = { left: null, right: null, top: null };
   const readZones = (W: number) => {
     const union = (a: DOMRect | null, b: DOMRect) =>
@@ -475,10 +501,11 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     if (frame - avoidAt > 30 || avoidAt < 0) {
       avoidAt = frame;
       readZones(W);
+      readInsets();
     }
     const touch = !!(zones.left || zones.right);
     const phone = opts.layout ? opts.layout === 'phone' : touch;
-    const key = `${W}x${H} ${phone} ${[zones.left, zones.right, zones.top].map((r) => (r ? `${r.left},${r.top}` : '-')).join(' ')}`;
+    const key = `${W}x${H} ${phone} ${inset.l},${inset.r} ${[zones.left, zones.right, zones.top].map((r) => (r ? `${r.left},${r.top}` : '-')).join(' ')}`;
     if (layout && key === layoutKey) return layout;
     layoutKey = key;
     const base = Math.min(W / 640, H / 480);
@@ -490,7 +517,9 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       const [x, y, w, h] = BOX[name];
       const nx = x < 320 && x + w > 320 ? x + (vw - 640) / 2 : x >= 320 ? x + vw - 640 : x;
       const ny = y >= 240 ? y + vh - 480 : y;
-      at[name] = { x: nx, y: ny, w, h };
+      // Біля бічного краю — відступ на безпечну зону (виріз): ліві блоки праворуч від неї, праві — ліворуч.
+      const sx = x < 320 && x + w > 320 ? 0 : x >= 320 ? -inset.r / s : inset.l / s;
+      at[name] = { x: nx + sx, y: ny, w, h };
     }
     if (!phone) {
       // Рекорд і час — щільно праворуч від дзеркала, як у Config 1 (427 = 185 + 240 + 2): на широкому екрані
@@ -734,6 +763,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     },
     dispose() {
       canvas.remove();
+      probe?.remove();
     },
   };
 }

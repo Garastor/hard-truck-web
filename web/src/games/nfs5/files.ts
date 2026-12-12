@@ -104,7 +104,8 @@ export const NFS5_LOOK_FILES: string[] = [
   ].flatMap((c) => [`CarModel/${c}D.fsh`, `CarModel/${c}L.fsh`]),
   'CarModel/928d.fsh', 'CarModel/928L.fsh', 'CarModel/eas3L.fsh',
   // Табло (ui/hud.ts): шкали, стрілки, підкладка, шрифти.
-  ...['tach', 'speedK', 'speedM', 'needle', 'needle2', 'circletach', 'car'].map((f) => `DashHud/${f}.fsh`),
+  // radar — значок машин мінікарти (без нього — запасна стрілка).
+  ...['tach', 'speedK', 'speedM', 'needle', 'needle2', 'circletach', 'car', 'radar'].map((f) => `DashHud/${f}.fsh`),
   ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
   // Дальність огляду за зрізами (formats/viewKey.ts).
   ...VIEW_KEY_FILES,
