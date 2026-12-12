@@ -11,6 +11,7 @@ import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
 import { gameUrl, paintParam, parseIdList, parseWear, wearParam } from './driveUrl';
 import { applyDevMute } from './audio/devMute';
+import { installAudioUnlock } from './audio/unlock';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill', 'era'] as const;
@@ -35,6 +36,8 @@ function watchUnlisted(src: FileSource): FileSource {
 }
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
+  // Спершу облік контекстів (розблокування жестом), потім dev-тиша поверх нього.
+  installAudioUnlock();
   applyDevMute();
   const source = watchUnlisted(cachedSource(nfs5DevSource, NFS5_FILES));
   const params = new URLSearchParams(location.search);
