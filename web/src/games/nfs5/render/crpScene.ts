@@ -888,6 +888,10 @@ export interface CarJoint {
   base: THREE.Matrix4;
 }
 
+/** polygonOffset на одиницю зсуву статті `Base+0x4A` (ГІПОТЕЗА: підібрано, щоб −3 перемагало площину кузова). */
+const BIAS_FACTOR = 0.5;
+const BIAS_UNITS = 2;
+
 /** Суглоби салону, які порт показує рухомими. */
 const COCKPIT_JOINTS = new Set([5, 11, 12]);
 const DRIVER = /^(DriverBody|LODDriver|LeftArm|RightArm|Legs|LeftHand|RightHand)/;
@@ -1281,33 +1285,35 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const pageSet = pageCanvases(crp, tpg, shared, style, look);
   const pages = pageSet.textures;
   const group = new THREE.Group();
-  const materials = new Map<number, THREE.Material>();
+  const materials = new Map<string, THREE.Material>();
   const light = createCarLight();
   // Матеріали — за тим, що їх розрізняє (сторінка, скло/тінь, салон, env), а не за номером у .crp: у машини
   // ≈30 номерів на ≈6 різних матеріалів, і злиття статей (mergeNodes) дає одну сітку на матеріал.
   const byKey = new Map<string, THREE.Material>();
-  const materialFor = (mi: number, shade = false) => {
-    let m = materials.get(shade ? -1 - mi : mi);
+  const materialFor = (mi: number, shade = false, bias = 0) => {
+    const own = `${shade ? -1 - mi : mi}|${bias}`;
+    let m = materials.get(own);
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${SPHERE_MATERIALS.has(def.name)}`
-        : `#${mi}`;
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${SPHERE_MATERIALS.has(def.name)}|${bias}`
+        : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
-        materials.set(shade ? -1 - mi : mi, same);
+        materials.set(own, same);
         return same;
       }
-      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade);
+      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade, bias);
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       if (shade) m.name += ' shadow';
-      materials.set(shade ? -1 - mi : mi, m);
+      if (bias) m.name += ` z${bias}`;
+      materials.set(own, m);
       byKey.set(key, m);
     }
     return m;
   };
   /** Матеріал за описом .crp з довільною текстурою (сторінка чи атлас). */
-  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean): THREE.Material {
+  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean, bias = 0): THREE.Material {
     // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
@@ -1322,9 +1328,17 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     });
     litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', !!def && SPHERE_MATERIALS.has(def.name));
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${bias}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
+    basic.userData.bias = bias;
+    // Зсув глибини статті (`Base+0x4A`): фари, наліпки й номер (−3) лежать у площині кузова і мають бути перед
+    // ним, ручки (−10) — ще ближче, салон (+3) — за кузовом. Одиниця зсуву — ГІПОТЕЗА (у D3D — ZBIAS).
+    if (bias) {
+      basic.polygonOffset = true;
+      basic.polygonOffsetFactor = bias * BIAS_FACTOR;
+      basic.polygonOffsetUnits = bias * BIAS_UNITS;
+    }
     return basic;
   }
   let triangles = 0;
@@ -1345,6 +1359,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       const basePart = a.parts.find((p) => p.tag === 'Base');
       const mask = basePart && basePart.length > 0x4e ? dv.getUint8(basePart.offset + 0x4e) & 0xf0 : 0;
       if (!take(mask, a.name.trim())) continue;
+      const bias = basePart && basePart.length > 0x4a ? dv.getInt8(basePart.offset + 0x4a) : 0;
       const meshes = articleMeshes(crp, a, level);
       if (!meshes.length) continue;
       const tr = articleTransform(crp, a, level);
@@ -1352,7 +1367,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       const byMat = new Map<number, CrpMesh[]>();
       for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
       const node = new THREE.Group();
-      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name))));
+      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias)));
       out.push(node);
     }
     return out;
@@ -1379,6 +1394,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     node.name = a.name;
     const basePart = a.parts.find((p) => p.tag === 'Base');
     const joint = basePart && basePart.length > 0x4b ? dv.getUint8(basePart.offset + 0x4b) : 0;
+    const bias = basePart && basePart.length > 0x4a ? dv.getInt8(basePart.offset + 0x4a) : 0;
     // Рухомі деталі салону: геометрія в осях статті, матриця — на вузлі (F·M·F, F — дзеркалення z).
     const movable = matrix && ((look.room?.joints ?? COCKPIT_JOINTS).has(joint) || !!look.extraJoints?.has(joint));
     if (movable) {
@@ -1388,7 +1404,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       joints.push({ joint, name: a.name.trim(), node, base });
     }
     for (const [mi, list] of byMat) {
-      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name)));
+      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias));
       node.add(mesh);
       triangles += list.reduce((s, m) => s + m.positions.length / 9, 0);
     }
@@ -1416,7 +1432,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         const kind = m.userData.kind as string;
         let a = atlasMaterials.get(kind);
         if (!a) {
-          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean);
+          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean, (m.userData.bias as number) ?? 0);
           a.name = `атлас ${(m.userData.def as CrpMaterial | undefined)?.name ?? ''}${m.userData.shade ? ' shadow' : ''}`;
           atlasMaterials.set(kind, a);
         }
