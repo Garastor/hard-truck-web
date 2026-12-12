@@ -153,6 +153,8 @@ export class Car {
   /** Перемикання: тіки, що лишилися, і напрям (1 — угору, −1 — униз). */
   private shiftTicks = 0;
   private shiftDir = 0;
+  /** Перемикання з нейтралі (`car+0xd81 == 1`): оберти не скидаються. */
+  private fromNeutral = false;
   /** Відсічка палива на обмежувачі, тіки. */
   private cut = 0;
   /**
@@ -247,6 +249,7 @@ export class Car {
     const g = Math.max(-1, Math.min(this.gearCount, gear));
     if (g === this.gear) return;
     this.shiftDir = g > this.gear ? 1 : -1;
+    this.fromNeutral = this.gear === 0;
     this.gear = g;
     this.shiftTicks = g === 0 ? 0 : this.p.shiftTicks;
   }
@@ -375,13 +378,17 @@ export class Car {
     const free = this.gear === 0 || this.shiftTicks > 0;
     const target = throttle * (red + (free ? 250 : 100));
     if (free) {
-      // Двигун від'єднано: вільні оберти до цілі (+250/тік); при перемиканні — скидання чи підгазовка.
-      if (this.shiftTicks > 0) {
+      // Двигун від'єднано: вільні оберти до цілі (+250/тік, спад −200/тік); при перемиканні між передачами —
+      // скидання чи підгазовка, з нейтралі — оберти не ростуть, лише спадають до цілі (запис 114308: 6750 на старті).
+      if (this.shiftTicks > 0 && !this.fromNeutral) {
         this.shiftTicks--;
         if (this.shiftDir > 0) this.rpm -= this.gear >= 4 ? 200 : 100;
         else this.rpm = Math.min(red, this.rpm + (BLIP[Math.max(0, gi - 2)] ?? 125));
+      } else if (this.shiftTicks > 0) {
+        this.shiftTicks--;
+        if (this.rpm >= target) this.rpm = Math.max(target, this.rpm - 200);
       } else if (this.rpm < target) this.rpm = Math.min(target, this.rpm + 250);
-      else this.rpm = Math.max(target, this.rpm - 250); // ГІПОТЕЗА: спад вільних обертів 250/тік
+      else this.rpm = Math.max(target, this.rpm - 200);
       this.rpm = Math.max(0, this.rpm);
       return 0;
     }
@@ -398,9 +405,18 @@ export class Car {
       a = -vf * 32;
       this.rpm = 0;
     } else if (this.rpm - aW > 250 && throttle > 0) {
-      // Зчеплення ковзає: оберти спадають до коліс, на колеса — повний момент (ГІПОТЕЗА: без члена навантаження).
-      const rate = 100 / Math.max(throttle, 0.3) + (1 - throttle) * 100;
-      this.rpm = Math.max(aW, this.rpm - rate);
+      // Зчеплення ковзає (`0x49e440`): на колеса — повний момент; оберти тягнуться до коліс на
+      // min(різниця, (1 − газ)·100 + (100 − (|a|·15 − Σмеж ведучих коліс))/max(газ, 0,3)) за тік (повний привід —
+      // 120 і 4 колеса). Коли момент більший за зчеплення, крок від'ємний — оберти ростуть (рушання на 6000+).
+      // Газ < 0,5 — спад на різниця/6; час перемикання < 5 тіків і передача ≥ 2 — ще різниця/6.
+      const diff = this.rpm - aW;
+      const w = this.wheels;
+      const four = p.frontDrive > 0;
+      const grip = four ? w[0].load + w[1].load + w[2].load + w[3].load : w[2].load + w[3].load;
+      const drop = (four ? 120 : 100) - (Math.abs(aFull * 15) - grip);
+      if (p.shiftTicks < 5 && this.gear >= 2) this.rpm -= diff / 6;
+      if (throttle < 0.5) this.rpm -= diff / 6;
+      else this.rpm -= Math.min(diff, (1 - throttle) * 100 + drop / Math.max(throttle, 0.3));
       a = aFull;
     } else if (aW < target) {
       // Розгін: оберти до коліс кроками 200.
