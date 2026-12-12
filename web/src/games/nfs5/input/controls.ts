@@ -71,7 +71,7 @@ const CSS = `
 .nfs5-touch.mirror .right { left: auto; right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); }
 .nfs5-touch.mirror .gas { right: auto; left: calc(110px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
-.nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; border-radius: 4px; }
+.nfs5-touch .top { top: calc(6px + env(safe-area-inset-top)); width: 40px; height: 34px; font-size: 18px; border-radius: 4px; }
 `;
 
 const ICON = {
@@ -83,6 +83,9 @@ const ICON = {
   pause: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
   camera: '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
   reset: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
+  // Фари — власний значок (знак фар на щитку): у ресурсах оригіналу (DashHud/hud.psh, FEData/Art/hud.fsh,
+  // weeicons.fsh, replay.fsh) значка фар немає — оригінал вмикав їх лише клавішею.
+  lights: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
 };
 
 export interface DriveAxes {
@@ -118,6 +121,8 @@ export class DriveInput {
   handbrake = false;
   onCommand: ((c: DriveCommand) => void) | null = null;
   private touch: HTMLElement | null = null;
+  /** Верхні кнопки-команди з перемикачем (фари): підсвічення `.on` ставить гра — `setOn`. */
+  private readonly cmdButtons = new Map<DriveCommand, HTMLButtonElement>();
   /** Кермо нахилом: останнє значення −1…1 (null — датчик ще не дав даних). */
   private tilt: number | null = null;
   private readonly opts: Required<InputOptions>;
@@ -217,6 +222,7 @@ export class DriveInput {
     hold('brake', 'brake', ICON.brake);
     hold('hand', 'handbrake', 'Ручне');
     const cmd = (label: string, title: string, c: DriveCommand, left: number) => {
+      // `left` — відступ від правого краю (від безпечної зони), пікс; кнопки 40 пікс із кроком 44.
       const b = document.createElement('button');
       b.className = 'top';
       b.innerHTML = label;
@@ -229,12 +235,20 @@ export class DriveInput {
         this.onCommand?.(c);
       });
       root.append(b);
+      this.cmdButtons.set(c, b);
     };
-    cmd(ICON.pause, 'Пауза', 'pause', 10);
-    cmd(ICON.camera, 'Камера', 'camera', 66);
-    cmd(ICON.reset, 'На дорогу', 'reset', 122);
+    // Чотири кнопки 40×34 з кроком 44 (було три 48×40 з кроком 56): ряд ширший лише на 8 пікс.
+    cmd(ICON.pause, 'Пауза', 'pause', 8);
+    cmd(ICON.camera, 'Камера', 'camera', 52);
+    cmd(ICON.reset, 'На дорогу', 'reset', 96);
+    cmd(ICON.lights, 'Фари', 'lights', 140);
     parent.append(root);
     this.touch = root;
+  }
+
+  /** Підсвітити верхню кнопку-перемикач (фари) — стан той самий, що й від клавіші. */
+  setOn(c: DriveCommand, on: boolean): void {
+    this.cmdButtons.get(c)?.classList.toggle('on', on);
   }
 
   /** Оновити осі за час dt (с) при швидкості машини v (м/с). */

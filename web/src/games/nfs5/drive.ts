@@ -750,6 +750,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
     const particles = partSystems && partFsh ? buildCarParticles(partSystems, partFsh, detail) : null;
     if (particles) scene.add(particles.object);
+    // Конус променя фар (0x43d4f0) — лише на нічній трасі ([0x628a28] > 0), як і світло на дорозі.
+    if (glares) glares.beams = nightTrack;
     return { glares, particles, popup: new PopupLamps(look, headlightExtent(header), raised), wing: new SpeedWing(look) };
   };
   const playerFx = makeFx(carCrp, carScene, tpg.ini.get('header'), 1, playerLook.style ?? carStyle, lightsOn);
@@ -1173,6 +1175,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const fe = readFeOptions();
   const input = new DriveInput(fe);
   input.mountTouch(ctx.overlay ?? document.body, params.has('touch'));
+  input.setOn('lights', lightsOn);
   const style = document.createElement('style');
   style.textContent = HUD_CSS;
   const hud = document.createElement('div');
@@ -1335,7 +1338,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     } else if (c === 'gearbox') car.automatic = !car.automatic;
     else if (c === 'pause') setPaused(!paused);
     else if (c === 'autopilot') autopilot = !autopilot;
-    else if (c === 'lights') lightsOn = !lightsOn;
+    else if (c === 'lights') {
+      lightsOn = !lightsOn;
+      input.setOn('lights', lightsOn);
+    }
   };
 
   /** Крок симуляції: керування з input (чи заданого override), фізика. */
@@ -2230,11 +2236,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     for (const o of opponents) o.car.wet = wet;
     const h = renderer.getDrawingBufferSize(drawSize).y;
     updateFx(car, playerFx, carRoot, wheelNodes, dt, h, lightsOn, wet, playerSkids);
-    // Фари гравця на дорозі: ГІПОТЕЗА — горять уночі (як відблиски).
+    // Фари гравця на дорозі — лише на нічній трасі (0x4526c0/0x452590: без прапорця 0x628a28 немає ні карти
+    // `night.psh`, ні світла; re/notes/nfs5/look.md §6г). Удень клавіша вмикає лише лампи й відблиски.
     lightOrigin.copy(carRoot.position);
     lightFwd.set(0, 0, 1).applyQuaternion(carRoot.quaternion);
     lightUp.set(0, 1, 0).applyQuaternion(carRoot.quaternion);
-    trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, lightsOn);
+    trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, lightsOn && nightTrack);
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
     rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit' && !flyover);
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
