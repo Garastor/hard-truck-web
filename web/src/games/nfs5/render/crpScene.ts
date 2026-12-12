@@ -913,7 +913,8 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
     const paintable = bands && f.global === null && PAINTED.test(f.name.trim());
     for (const im of fsh.images) {
       if (!imageShown(tpg, i, im.name, style, look)) continue;
-      const px = new Uint8ClampedArray(im.rgba);
+      // Фарбування бачить 8-бітні картинки з палітрою як u32 (fsh.ts `tintRgba`): фон наліпки gt3 — прозорий.
+      const px = new Uint8ClampedArray(paintable && im.tintRgba ? im.tintRgba : im.rgba);
       if (paintable) paintPixels(px, bands);
       // Номери (0x444880): номерний знак і гоночний номер — текстом по центру картинки.
       const sec = paint ? tpg.ini.get(`file${i + 1}.${im.name.trim().toLowerCase()}`) : undefined;

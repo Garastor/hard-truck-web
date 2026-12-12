@@ -25,6 +25,12 @@ export interface FshImage {
   extra: [number, number];
   /** Пікселі RGBA, рядки згори вниз. */
   rgba: Uint8Array;
+  /**
+   * 8-бітне зображення з палітрою не 0x2A — пікселі так, як їх бачить фарбування машини (0x444130): палітра читається
+   * як u32 ARGB по 4 байти незалежно від типу (24-бітна 0x24 — теж; записи за кінцем палітри — наступні байти файлу,
+   * запис 255 — порожній). Лише gt3 `det2` (re/notes/nfs5/look.md Q7).
+   */
+  tintRgba?: Uint8Array;
 }
 
 export interface Fsh {
@@ -141,6 +147,21 @@ function readImage(d: Uint8Array, v: DataView, name: string, off: number): FshIm
     case 0x7b: {
       const pal = readPalette(d, v, attachments, name);
       for (let i = 0; i < n; i++) rgba.set(pal.subarray(pd[px + i] * 4, pd[px + i] * 4 + 4), i * 4);
+      const at = attachments.find((o) => d[o] === 0x24 || d[o] === 0x2d || d[o] === 0x29);
+      if (at !== undefined && !attachments.some((o) => d[o] === 0x2a)) {
+        const tp = new Uint8Array(256 * 4);
+        for (let e = 0; e < 255; e++) {
+          const o = at + 16 + e * 4;
+          if (o + 4 > d.length) break;
+          tp[e * 4] = d[o + 2];
+          tp[e * 4 + 1] = d[o + 1];
+          tp[e * 4 + 2] = d[o];
+          tp[e * 4 + 3] = d[o + 3];
+        }
+        const tint = new Uint8Array(n * 4);
+        for (let i = 0; i < n; i++) tint.set(tp.subarray(pd[px + i] * 4, pd[px + i] * 4 + 4), i * 4);
+        return { name, type, width, height, x, y, extra, rgba, tintRgba: tint };
+      }
       break;
     }
   }
