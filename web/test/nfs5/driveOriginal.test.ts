@@ -4,6 +4,7 @@
  * Стенд на справжньому записі (не в git, тож лише за змінними середовища):
  *   NFS5_ORIG_CSV=<запис.csv> [NFS5_ORIG_TRACK=alps] [NFS5_ORIG_MODE=keys|game|both] [NFS5_ORIG_CAR=996coupe34]
  *   [NFS5_ORIG_RESYNC=<с>] [NFS5_ORIG_OUT=<тека>] npx vitest run test/nfs5/driveOriginal.test.ts
+ * NFS5_ORIG_GEO — габарити JSON `CarGeometry` для машини, не схожої на 996 (колеса — з точок p0…p3 запису в осях кузова).
  * NFS5_ORIG_RESYNC — щоNс ставити стан порту за записом (розбіжність лише за інтервал, без накопиченого відходу).
  * Без NFS5_ORIG_TRACK трасу вгадує за висотою дороги під першою точкою. NFS5_ORIG_OUT — ряди `<запис>-<режим>.csv`
  * (оригінал і порт по тіках 1/32 с) і зведення `.json`; зведення друкується завжди.
@@ -117,7 +118,8 @@ describe.skipIf(!has)('NFS5: повтор запису оригіналу', () =
     const out = process.env.NFS5_ORIG_OUT;
     for (const mode of modes) {
       const manualProbe = new OriginalReplay(rows, mode).manual;
-      const car = new Car(carSpec(carSim, GEO, manualProbe));
+      const geo: CarGeometry = process.env.NFS5_ORIG_GEO ? JSON.parse(process.env.NFS5_ORIG_GEO) : GEO;
+      const car = new Car(carSpec(carSim, geo, manualProbe));
       const resync = Number(process.env.NFS5_ORIG_RESYNC ?? 0);
       const { points, manual } = runOriginalReplay(car, g, w, rows, mode, Infinity, resync);
       const sum = replaySummary(points);

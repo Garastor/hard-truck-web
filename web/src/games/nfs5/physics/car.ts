@@ -514,27 +514,29 @@ export class Car {
     if (this.gear < 0) [throttle, brake] = [brake, throttle];
     if (this.automatic) this.autoShift(v, throttle, slip);
 
-    // Кермо: наздоганяє введення ≤12 од./тік; кут коліс — від швидкості.
-    let want = -c.steer * 127;
-    // Ухил дороги (`0x49dd20`): до керма додається round(g_бік·8), ±64 — бічна складова тяжіння в площині дороги
-    // (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82).
-    want += Math.max(-64, Math.min(64, Math.round(-G * ly * 8)));
+    // Кермо (`0x49dd20`, `car+0xd94`): наздоганяє введення ≤12 од./тік.
+    this.steerUnits += Math.max(-12, Math.min(12, -c.steer * 127 - this.steerUnits));
+    // Уже після обмеження швидкості (`0x49f160`): ухил дороги round(g_бік·8), ±64 — бічна складова тяжіння в площині
+    // дороги (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82), тяга вбік
+    // від різниці передніх кутів і смикання від підвіски раз на 4 тіки (`0x493bc0`); сума обрізається до ±127. Раніше
+    // доданки йшли в ціль керма без обрізки: на повному кермі в повороті з ухилом порт мав до 137 од. — +8 % кута.
+    let extra = 0;
     const dmg = this.damage;
     this.ticks++;
     if (dmg) {
-      // Кермо тягне вбік від різниці передніх кутів (0x49f160) і смикається від підвіски раз на 4 тіки (0x493bc0).
-      want += (dmg.zones[2] - dmg.zones[0]) * 0.25;
+      extra += (dmg.zones[2] - dmg.zones[0]) * 0.25;
       const S = dmg.suspension;
-      if (S > 0 && this.ticks % 4 === 0) want += (this.random() - 0.5) * S * 0.5 * (v < 15 ? v / 15 : 1);
+      if (S > 0 && this.ticks % 4 === 0) extra += (this.random() - 0.5) * S * 0.5 * (v < 15 ? v / 15 : 1);
     }
-    this.steerUnits += Math.max(-12, Math.min(12, want - this.steerUnits));
+    const slope = Math.max(-64, Math.min(64, Math.round(-G * ly * 8)));
+    const steerTotal = Math.max(-127, Math.min(127, Math.round(extra) + this.steerUnits + slope));
     let lock = this.steerMax / 127;
     if (vf > 80) lock *= 80 / vf;
     const toe = p.toe; // ГІПОТЕЗА: додатне сходження звертає колеса досередини
     // Пошкоджені передні кути зменшують кут свого колеса (зона 0 — ліве, 2 — праве, ×(1 − зона/512)).
-    const dl = (this.steerUnits - toe) * lock * (dmg ? 1 - dmg.zones[0] / 512 : 1);
-    const dr = (this.steerUnits + toe) * lock * (dmg ? 1 - dmg.zones[2] / 512 : 1);
-    this.steerAngle = (this.steerAngle + this.steerUnits * lock) / 2;
+    const dl = (steerTotal - toe) * lock * (dmg ? 1 - dmg.zones[0] / 512 : 1);
+    const dr = (steerTotal + toe) * lock * (dmg ? 1 - dmg.zones[2] / 512 : 1);
+    this.steerAngle = (this.steerAngle + steerTotal * lock) / 2;
 
     // Двигун і опір повітря.
     const aEng = this.engine(vf, throttle);
