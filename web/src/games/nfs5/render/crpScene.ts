@@ -1030,7 +1030,7 @@ export function inStyle(a: CrpArticle, style: TpgStyle | null): boolean {
 const ROOF_MORPH = 0x25;
 const ROOF_STATIC = 0x29;
 
-/** Морфовий дах кабріолета в меню (render/carDoors.ts, зона 0). */
+/** Морф статті: дах кабріолета в меню (render/carDoors.ts, зона 0) чи швидкісне антикрило в заїзді. */
 export interface CarRoof {
   node: THREE.Object3D;
   frames: number;
@@ -1119,6 +1119,10 @@ export interface CarScene {
   shadowHalf?: { w: number; l: number } | null;
   /** Морфовий дах кабріолета (лише в меню; гараж — render/carDoors.ts). */
   roof?: CarRoof | null;
+  /** Швидкісне антикрило — морф каналу 2 (`SpoilerW*`, лише в заїзді; render/carDoors.ts `SpeedWing`). */
+  wing?: CarRoof | null;
+  /** `movespoilerextent` з `.tpg` (оберти): кришка відсіку даху, суглоб 0x10 (лише меню; задає fe/car3d.ts). */
+  hatchExtent?: number;
   group: THREE.Group;
   /**
    * Світло машини (render/carLight.ts): машину освітлюють ці кольори, а не світла сцени. На трасі — щокадру
@@ -1692,6 +1696,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const driverArticles: CrpArticle[] = [];
   /** Морфовий дах (канал 1 `Base+0x4D`, кадрів `Base+0x4C` > 1) — лише в меню. */
   let roof: CarRoof | null = null;
+  /** Швидкісне антикрило (морф каналу 2) — лише в заїзді (render/carDoors.ts `SpeedWing`). */
+  let wing: CarRoof | null = null;
   for (const a of crp.articles) {
     if (!inStyle(a, style)) continue;
     // Водій — окремо, з кадрами морфінгу (`LODDriver*` оригінал не малює).
@@ -1734,7 +1740,11 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     group.add(node);
     shown.push(a.name);
     const frames = basePart && basePart.length > 0x4d ? dv.getUint8(basePart.offset + 0x4c) : 0;
-    if (look.frontend && !movable && frames > 1 && dv.getUint8(basePart!.offset + 0x4d) === 1) roof = morphRoof(crp, a, lod, matrix, node, frames, mergeGeometry);
+    const channel = frames > 1 ? dv.getUint8(basePart!.offset + 0x4d) : 0;
+    // Морфи (0x438440): канал 1 — дах (лише меню), канал 2 — швидкісне антикрило `SpoilerW*` (лише заїзд; у меню всі
+    // канали — кадр 0, 0x43ae50).
+    if (look.frontend && channel === 1) roof = morphRoof(crp, a, lod, movable ? null : matrix, node, frames, mergeGeometry);
+    if (!look.frontend && channel === 2 && !wing) wing = morphRoof(crp, a, lod, movable ? null : matrix, node, frames, mergeGeometry);
   }
   const rig = rigOn ? buildCarDriver(crp, driverArticles, mergeGeometry, (mi) => materialFor(mi)) : null;
   if (rig) {
@@ -1746,7 +1756,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   let driverLod = () => true;
   let pageRefresh: (() => void) | null = null;
   if (look.merge ?? !/[?&]carMerge=0/.test(globalThis.location?.search ?? '')) {
-    const keep = new Set([...joints.map((j) => j.node), ...driver, ...(roof ? [roof.node] : [])]);
+    const keep = new Set([...joints.map((j) => j.node), ...driver, ...(roof ? [roof.node] : []), ...(wing ? [wing.node] : [])]);
     const merged = new THREE.Group();
     merged.name = '#merged';
     const atlas = carAtlas(pageSet);
@@ -1809,5 +1819,6 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   const wheel = joints.find((j) => j.joint === 5);
   const steerTurn = rig && wheel ? rig.wheelTurn(new THREE.Vector3().setFromMatrixPosition(wheel.base), new THREE.Vector3(0, 0, 1).transformDirection(wheel.base)) : null;
   roof?.set(0);
-  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig, steerTurn, roof };
+  wing?.set(0);
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig, steerTurn, roof, wing };
 }

@@ -2,7 +2,7 @@
 // відблиск статті із суглобом рухається разом із нею.
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { HEADLIGHT_JOINT, PopupLamps, headlightExtent } from '@nfs5/render/carDoors';
+import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, hatchTurns, headlightExtent } from '@nfs5/render/carDoors';
 import type { CarScene } from '@nfs5/render/crpScene';
 
 const fakeCar = (): CarScene => {
@@ -35,5 +35,36 @@ describe('фари-«віка» в заїзді', () => {
   it('headlightextent з [header]', () => {
     expect(headlightExtent(new Map([['headlightextent', '0.19']]))).toBe(0.19);
     expect(headlightExtent(undefined)).toBe(0);
+  });
+});
+
+describe('швидкісне антикрило (морф каналу 2, 0x438440)', () => {
+  const wingCar = () => {
+    const set: number[] = [];
+    const car = { group: new THREE.Group(), joints: [], wing: { node: new THREE.Object3D(), frames: 5, set: (s: number) => set.push(s) } } as unknown as CarScene;
+    return { car, set };
+  };
+  it('вище 80 км/год — угору за 2 с, між 50 і 80 — тримає, нижче 50 — униз', () => {
+    const { car } = wingCar();
+    const w = new SpeedWing(car);
+    w.update(30, 0);
+    w.update(30, 1000);
+    expect(w.x).toBeCloseTo(2);
+    w.update(30, 2000);
+    expect(w.x).toBeCloseTo(4);
+    w.update(20, 4000);
+    expect(w.x).toBeCloseTo(4);
+    w.update(10, 4100);
+    w.update(10, 5100);
+    expect(w.x).toBeCloseTo(2);
+    w.update(10, 6100);
+    expect(w.x).toBeCloseTo(0);
+  });
+  it('кришка відсіку даху — трапеція за позицією морфа даху', () => {
+    expect(hatchTurns(0, 7, -0.08)).toBeCloseTo(0);
+    expect(hatchTurns(0.5, 7, -0.08)).toBeCloseTo(-0.04);
+    expect(hatchTurns(3, 7, -0.08)).toBeCloseTo(-0.08);
+    expect(hatchTurns(6.5, 7, -0.08)).toBeCloseTo(-0.04);
+    expect(hatchTurns(7, 7, -0.08)).toBeCloseTo(0);
   });
 });

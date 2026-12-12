@@ -27,10 +27,73 @@ export type DoorCursor = 'door' | 'lift' | 'roof' | 'zoomIn' | 'zoomOut';
 /** Суглоб фар, що піднімаються (`HeadLight`, `GlareHeadLight` 914/928/944): поворот навколо x статті на `headlightextent`. */
 export const HEADLIGHT_JOINT = 0x11;
 
+/** Суглоб кришки відсіку даху (`MoveSpoiler`, `MoveSpoilerIn` 996/Boxster): кут `movespoilerextent`. */
+export const HATCH_JOINT = 0x10;
+
+/** Число з `[header]` `.tpg` (`headlightextent`, `movespoilerextent`); 0 — немає. */
+export function headerTurns(header: Map<string, string> | undefined, key: string): number {
+  const v = Number(header?.get(key) ?? 0);
+  return Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * Кут кришки відсіку даху за позицією морфа даху t (кадри; 0x438440, лише меню): t < 1 — t·extent, t ≥ max − 1 —
+ * (max − t)·extent, інакше extent; max — кадрів морфа (ГІПОТЕЗА: car+0x588 не з'ясовано, узгоджено з x = кадрів·стан).
+ * Дах піднятий чи складений — кришка закрита, відкрита лише поки дах рухається.
+ */
+export function hatchTurns(t: number, max: number, extent: number): number {
+  if (t < 1) return t * extent;
+  if (t >= max - 1) return Math.max(0, max - t) * extent;
+  return extent;
+}
+
+/**
+ * Швидкісне антикрило в заїзді (морф каналу 2, 0x438440): вище 80 км/год — піднімається, нижче 50 — опускається
+ * (між ними стан не змінюється); рух лінійний за 2000 мс від поточного кадру до цілі (max каналу — ГІПОТЕЗА: кадрів − 1).
+ * Нова команда — лише коли минув попередній інтервал; поки умова тримається, інтервал перезапускається (тож зворотний
+ * рух починається із затримкою 0–2 с). Однаково для гравця, суперників і трафіку.
+ */
+export class SpeedWing {
+  static readonly UP = 80 / 3.6;
+  static readonly DOWN = 50 / 3.6;
+  static readonly MS = 2000;
+  /** Поточна позиція морфа, кадри. */
+  x = 0;
+  private from = 0;
+  private to = 0;
+  private t0 = -Infinity;
+  constructor(private car: CarScene) {}
+
+  get active(): boolean {
+    return !!this.car.wing;
+  }
+
+  /** Крок: швидкість, м/с (модуль — ГІПОТЕЗА для заднього ходу), час, мс. */
+  update(speed: number, nowMs: number): void {
+    const wing = this.car.wing;
+    if (!wing) return;
+    const max = wing.frames - 1;
+    const at = (t: number) => this.from + (this.to - this.from) * Math.max(0, Math.min(1, (t - this.t0) / SpeedWing.MS));
+    if (nowMs - this.t0 >= SpeedWing.MS) {
+      const v = Math.abs(speed);
+      const target = v > SpeedWing.UP ? max : v < SpeedWing.DOWN ? 0 : null;
+      if (target !== null) {
+        this.from = at(nowMs);
+        this.to = target;
+        this.t0 = nowMs;
+      }
+    }
+    const x = at(nowMs);
+    if (x !== this.x) {
+      this.x = x;
+      wing.set(x / wing.frames);
+    }
+  }
+}
+
 /** `headlightextent` з `[header]` `.tpg` (914 0,19; 944 0,14; 928 −0,18 оберта); 0 — фар, що піднімаються, немає. */
 export function headlightExtent(header: Map<string, string> | undefined): number {
-  const v = Number(header?.get('headlightextent') ?? 0);
-  return Number.isFinite(v) ? v : 0;
+  return headerTurns(header, 'headlightextent');
 }
 
 /**
@@ -228,7 +291,11 @@ export class GarageCar {
         if (!open && i > 0) this.onEvent?.(`${KIND[i]}Shut` as GarageEvent);
       }
     }
-    this.car.roof?.set(this.st[0] / 255);
+    const roof = this.car.roof;
+    if (roof) {
+      roof.set(this.st[0] / 255);
+      if (this.car.hatchExtent) turnJoint(this.car, HATCH_JOINT, 'x', hatchTurns((roof.frames * this.st[0]) / 255, roof.frames, this.car.hatchExtent));
+    }
     // Вісь дверей зони 2 — дзеркальна за x (0x43c830).
     const ax = this.axis;
     turnJoint(this.car, 6, ax ?? 'y', (this.st[1] / 255) * GARAGE.doorTurns);
