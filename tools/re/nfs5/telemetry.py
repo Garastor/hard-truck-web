@@ -219,6 +219,9 @@ def record(p, car, secs, out, hz, shots=None):
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     t0 = time.perf_counter()
     n = 0
+    # Пауза гри (Esc чи вікно без фокуса — NFS5 тоді зупиняє тіки): рядки з тим самим тіком не пишемо, у журнал — одна
+    # позначка на початок і кінець паузи (інакше запис годинами повторює той самий рядок).
+    last_tick, last_change, paused = None, t0, False
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, COLUMNS)
         w.writeheader()
@@ -229,6 +232,18 @@ def record(p, car, secs, out, hz, shots=None):
             r = sample(p, car, t0)
             if not r:
                 break
+            now = time.perf_counter()
+            if r["tick"] != last_tick:
+                if paused:
+                    print(f"  пауза скінчилась на {now - t0:.1f} с", flush=True)
+                last_tick, last_change, paused = r["tick"], now, False
+            elif now - last_change > 1.0:
+                if not paused:
+                    print(f"  гра на паузі з {last_change - t0:.1f} с (тік {last_tick} не змінюється)", flush=True)
+                    paused = True
+                next_t += 1 / hz
+                time.sleep(max(0, next_t - time.perf_counter()))
+                continue
             w.writerow({k: (round(v, 5) if isinstance(v, float) else v) for k, v in r.items()})
             if shots:
                 shots.tick(os.path.splitext(os.path.basename(out))[0])
