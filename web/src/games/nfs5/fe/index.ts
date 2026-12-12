@@ -746,7 +746,7 @@ export async function runFrontEnd(
       case 'Track1.Direction':
         return { labels: [OWN.forward, OWN.backward], index: s.reverse ? 1 : 0 };
       case 'Track1.Traffic':
-        return { labels: [OWN.trafficOff, OWN.trafficOn], index: s.traffic };
+        return { labels: OWN.trafficLevels, index: Math.max(0, Math.min(3, s.traffic)) };
       case 'Factory.Mission':
         return {
           labels: missions.map((m, i) => `${m.name} ${missionTitle(m)}${fs && !playable(fs, i) ? ` (${OWN.careerLockedShort})` : fs?.best[i] !== undefined ? ' +' : ''}`),

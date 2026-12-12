@@ -193,6 +193,8 @@ export const OWN = {
   backward: 'назад',
   trafficOff: 'немає',
   trafficOn: 'є',
+  /** Рівні трафіку (festrings 403…400: none, light, medium, heavy). */
+  trafficLevels: ['немає', 'мало', 'середньо', 'багато'],
   difficulty: ['легко', 'середньо', 'важко'],
   loading: 'завантаження...',
   race: 'старт',
