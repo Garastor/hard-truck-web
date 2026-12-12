@@ -100,6 +100,8 @@ export class MenuRoom {
 
   /** Звук події гаража (слот `fesfx.bnk`). */
   onSound: ((slot: number) => void) | null = null;
+  /** `Car.Roof` (дах складено) для гаража — задає fe/index.ts. */
+  roof: { get(): boolean; set(down: boolean): void } | null = null;
 
   /** Гараж: курсор над точкою макета 640×480, null — звичайний. */
   hover(x: number, y: number): DoorCursor | null {
@@ -117,6 +119,7 @@ export class MenuRoom {
     const room = this.room;
     if (!room || this.fading !== 0 || room.fade < 1) return null;
     room.onSound = this.onSound;
+    room.roof = this.roof;
     return room;
   }
 

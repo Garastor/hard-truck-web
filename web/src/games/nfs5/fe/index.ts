@@ -397,6 +397,14 @@ export async function runFrontEnd(
   ctx.setStatus(null);
 
   const s = load();
+  // Дах кабріолета в гаражі: стан на старті й перемикання кліком — параметр `Car.Roof` (0x4bfdc0, 0x4c0f8b).
+  menuRoom.roof = {
+    get: () => s.roof !== 0,
+    set: (down) => {
+      s.roof = down ? 1 : 0;
+      save(s);
+    },
+  };
   initSfx(source, s.soundVolume);
   const models = new Set<string>(NFS5_CARS.map((c) => c.toLowerCase()));
   const cars: CarRecord[] = playerCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
@@ -910,7 +918,8 @@ export async function runFrontEnd(
       case 'Car.Traction':
         return { labels: ['вимк.', 'увімк.'], index: s.traction };
       case 'Car.Roof':
-        return car().open ? { labels: ['опущений', 'піднятий'], index: s.roof } : { labels: ['—'], index: 0 };
+        // `Car.Roof` ≠ 0 — дах складено (0x4bfdc0: стан даху 255 → останній кадр морфа, re/notes/nfs5/look.md §6ю).
+        return car().open ? { labels: ['піднятий', 'опущений'], index: s.roof } : { labels: ['—'], index: 0 };
       case 'Game.Damage':
         return { labels: ['вимк.', 'вигляд', 'повні'], index: s.damage };
       default:

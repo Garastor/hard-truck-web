@@ -11,7 +11,7 @@ import { playSfx } from './sfx';
 
 export type { GarageCursor };
 
-const NAMES: Record<GarageCursor, string> = { door: 'grab', lift: 'Lift', zoomIn: 'magP', zoomOut: 'mags' };
+const NAMES: Record<GarageCursor, string> = { door: 'grab', lift: 'Lift', roof: 'Poin', zoomIn: 'magP', zoomOut: 'mags' };
 /** Секунд на кадр руки (4 такти по 1/128 с). */
 const FRAME_S = 4 / 128;
 
@@ -82,7 +82,7 @@ export function attachGarage(
     tap: (x, y) => {
       const kind = room.hover(x, y);
       room.tap(x, y);
-      if (kind === 'door' || kind === 'lift') press = { kind, t0: performance.now() };
+      if (kind === 'door' || kind === 'lift' || kind === 'roof') press = { kind, t0: performance.now() };
     },
   };
 }

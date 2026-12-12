@@ -695,6 +695,8 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
 export interface CarLook {
   /** Машина в меню оригіналу (`frontend=1` у секціях `.tpg`); у грі — false. */
   frontend?: boolean;
+  /** Заїзд: дах кабріолета складено (`Car.Roof` гравця, `.CABRIODOWN`; суперники — піднятий). */
+  roofDown?: boolean;
   /** Тест-драйв (`testdrive=1`). */
   testdrive?: boolean;
   /** Перегони — показувати номер (`racedecal=1`). */
@@ -911,7 +913,8 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
     const paintable = bands && f.global === null && PAINTED.test(f.name.trim());
     for (const im of fsh.images) {
       if (!imageShown(tpg, i, im.name, style, look)) continue;
-      const px = new Uint8ClampedArray(im.rgba);
+      // Фарбування бачить 8-бітні картинки з палітрою як u32 (fsh.ts `tintRgba`): фон наліпки gt3 — прозорий.
+      const px = new Uint8ClampedArray(paintable && im.tintRgba ? im.tintRgba : im.rgba);
       if (paintable) paintPixels(px, bands);
       // Номери (0x444880): номерний знак і гоночний номер — текстом по центру картинки.
       const sec = paint ? tpg.ini.get(`file${i + 1}.${im.name.trim().toLowerCase()}`) : undefined;
@@ -1023,7 +1026,99 @@ export function inStyle(a: CrpArticle, style: TpgStyle | null): boolean {
   return a.base.type === (style?.types.get(a.base.geometry) ?? 0);
 }
 
+/** Геометрія морфового даху (`Cabrio`) і нерухомого (`CabrioUp` / `CabrioDown`). */
+const ROOF_MORPH = 0x25;
+const ROOF_STATIC = 0x29;
+
+/** Морфовий дах кабріолета в меню (render/carDoors.ts, зона 0). */
+export interface CarRoof {
+  node: THREE.Object3D;
+  frames: number;
+  /** Стан 0…1 (0 — піднятий, 1 — складений). */
+  set(state: number): void;
+}
+
+/**
+ * Дах із кадрами морфінгу: кадр x = кадрів·стан (0x4d1990), A = округлення(x − 0,5) до парного, частка x − A, кадр B = A + 1;
+ * немає B — кадр A (0x4380d0, 0x43e120). Стан 1 → останній кадр (складений). Нормалі — з кадру 0, як у водія.
+ */
+function morphRoof(
+  crp: Crp,
+  a: CrpArticle,
+  lod: number,
+  matrix: THREE.Matrix4 | null,
+  node: THREE.Object3D,
+  frames: number,
+  merge: (meshes: CrpMesh[], matrix: THREE.Matrix4 | null) => THREE.BufferGeometry,
+): CarRoof | null {
+  const meshes = node.children.filter((o): o is THREE.Mesh => (o as THREE.Mesh).isMesh);
+  const byFrame: Float32Array[][] = [];
+  for (let f = 0; f < frames; f++) {
+    const list = articleMeshes(crp, a, lod, f);
+    const byMat = new Map<number, CrpMesh[]>();
+    for (const m of list) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
+    const mats = [...byMat.values()];
+    if (mats.length !== meshes.length) return null;
+    byFrame.push(mats.map((l) => merge(l, matrix).getAttribute('position').array as Float32Array));
+  }
+  for (let k = 0; k < meshes.length; k++) if (byFrame.some((fr) => fr[k].length !== byFrame[0][k].length)) return null;
+  const even = (v: number) => {
+    const r = Math.round(v);
+    return Math.abs(v - Math.trunc(v)) === 0.5 && r % 2 ? r - 1 : r;
+  };
+  return {
+    node,
+    frames,
+    set(state) {
+      const x = frames * Math.min(1, Math.max(0, state));
+      const A = Math.min(frames - 1, Math.max(0, even(x - 0.5)));
+      const B = A + 1 < frames ? A + 1 : A;
+      const t = B === A ? 0 : Math.min(1, Math.max(0, x - A));
+      meshes.forEach((mesh, k) => {
+        const pa = byFrame[A][k];
+        const pb = byFrame[B][k];
+        const attr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const out = attr.array as Float32Array;
+        for (let i = 0; i < out.length; i++) out[i] = pa[i] + (pb[i] - pa[i]) * t;
+        attr.needsUpdate = true;
+        mesh.geometry.computeBoundingSphere();
+      });
+    },
+  };
+}
+
+/**
+ * Половини габариту машини для тіні гаража `FESH` (car+0x3a8 / +0x3b0, 0x445090): min/max вершин меша рівня 5 (з матрицею
+ * `tr` статті) — від нуля, тож коробка охоплює початок моделі; тінь — симетрична відносно початку. null — рівня 5 немає.
+ */
+export function shadowHalf(crp: Crp, style: TpgStyle | null): { w: number; l: number } | null {
+  const lo = [0, 0, 0];
+  const hi = [0, 0, 0];
+  let any = false;
+  const v = new THREE.Vector3();
+  for (const a of crp.articles) {
+    if (!inStyle(a, style) || !a.parts.some((p) => p.tag === 'pr' && meshLod(p) === 5)) continue;
+    const tr = articleTransform(crp, a, 5);
+    const m = tr ? new THREE.Matrix4().fromArray(tr) : null;
+    for (const mesh of articleMeshes(crp, a, 5))
+      for (let i = 0; i < mesh.positions.length; i += 3) {
+        v.set(mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]);
+        if (m) v.applyMatrix4(m);
+        for (let k = 0; k < 3; k++) {
+          lo[k] = Math.min(lo[k], v.getComponent(k));
+          hi[k] = Math.max(hi[k], v.getComponent(k));
+        }
+        any = true;
+      }
+  }
+  return any ? { w: (hi[0] - lo[0]) / 2, l: (hi[2] - lo[2]) / 2 } : null;
+}
+
 export interface CarScene {
+  /** Половини габариту для тіні гаража (`shadowHalf`; задає fe/car3d.ts). */
+  shadowHalf?: { w: number; l: number } | null;
+  /** Морфовий дах кабріолета (лише в меню; гараж — render/carDoors.ts). */
+  roof?: CarRoof | null;
   group: THREE.Group;
   /**
    * Світло машини (render/carLight.ts): машину освітлюють ці кольори, а не світла сцени. На трасі — щокадру
@@ -1482,6 +1577,16 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   // Наліпки гоночного номера (`Decal*`, геометрія 10) — тип 1, коли номер є (0x437b00, 0x4d1160: тип = номер ≥ 0).
   const decal = (look.paint?.raceNumber ?? -1) >= 0 ? 1 : 0;
   if ((style?.types.get(10) ?? 0) !== decal) style = { ...(style ?? { name: '' }), types: new Map(style?.types ?? []).set(10, decal) };
+  // Дах кабріолетів (0x43ae50, re/notes/nfs5/look.md §6ю): морфовий `Cabrio` — геометрія 0x25, нерухомі `CabrioUp` /
+  // `CabrioDown` — 0x29. У меню — лише морфовий (стиль[0x29] = 0); у заїзді морфовий вимкнено, а стиль[0x29] =
+  // 2·стиль[0x25] − (дах складено ? 0 : 1).
+  const cabrio = style?.types.get(ROOF_MORPH) ?? 0;
+  if (cabrio > 0) {
+    const types = new Map(style!.types);
+    if (look.frontend) types.set(ROOF_STATIC, 0);
+    else types.set(ROOF_MORPH, 0).set(ROOF_STATIC, 2 * cabrio - (look.roofDown ? 0 : 1));
+    style = { ...style!, types };
+  }
   // Водій: варіант тіла (9), рук і ніг (43), кистей (56) — за індексом водія, поверх стилю (0x43ae50).
   const rigOn = !look.room;
   if (rigOn) {
@@ -1585,6 +1690,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     return out;
   };
   const driverArticles: CrpArticle[] = [];
+  /** Морфовий дах (канал 1 `Base+0x4D`, кадрів `Base+0x4C` > 1) — лише в меню. */
+  let roof: CarRoof | null = null;
   for (const a of crp.articles) {
     if (!inStyle(a, style)) continue;
     // Водій — окремо, з кадрами морфінгу (`LODDriver*` оригінал не малює).
@@ -1594,6 +1701,10 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     }
     const lods = a.parts.filter((p) => p.tag === 'pr').map(meshLod);
     if (!lods.length) continue;
+    // Меш рівня L — лише статті з записом рівня L у таблиці `Base` (0x43c1b0, re/notes/nfs5/look.md §6ю); основна модель
+    // (гараж — завжди меш 0 = рівень 1) — рівень 1. Статті лише дальніх рівнів (`Ant` 3–4, `SpoilerDown` Boxster 5–6 —
+    // квадрат над багажником, `SideMirrorLeft` при `SideMirror`, протектори рівнів 4–5) — у `#lodN` (addCarLod).
+    if (!lods.includes(1) && Math.min(...lods) > 0) continue;
     const lod = lods.includes(1) ? 1 : Math.min(...lods);
     const meshes = articleMeshes(crp, a, lod);
     if (!meshes.length) continue;
@@ -1622,6 +1733,8 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     }
     group.add(node);
     shown.push(a.name);
+    const frames = basePart && basePart.length > 0x4d ? dv.getUint8(basePart.offset + 0x4c) : 0;
+    if (look.frontend && !movable && frames > 1 && dv.getUint8(basePart!.offset + 0x4d) === 1) roof = morphRoof(crp, a, lod, matrix, node, frames, mergeGeometry);
   }
   const rig = rigOn ? buildCarDriver(crp, driverArticles, mergeGeometry, (mi) => materialFor(mi)) : null;
   if (rig) {
@@ -1633,7 +1746,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   let driverLod = () => true;
   let pageRefresh: (() => void) | null = null;
   if (look.merge ?? !/[?&]carMerge=0/.test(globalThis.location?.search ?? '')) {
-    const keep = new Set([...joints.map((j) => j.node), ...driver]);
+    const keep = new Set([...joints.map((j) => j.node), ...driver, ...(roof ? [roof.node] : [])]);
     const merged = new THREE.Group();
     merged.name = '#merged';
     const atlas = carAtlas(pageSet);
@@ -1695,5 +1808,6 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   }
   const wheel = joints.find((j) => j.joint === 5);
   const steerTurn = rig && wheel ? rig.wheelTurn(new THREE.Vector3().setFromMatrixPosition(wheel.base), new THREE.Vector3(0, 0, 1).transformDirection(wheel.base)) : null;
-  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig, steerTurn };
+  roof?.set(0);
+  return { group, light, triangles, shown, joints, driver, damage: carDamage(group, scratch), driverRig: rig, steerTurn, roof };
 }
