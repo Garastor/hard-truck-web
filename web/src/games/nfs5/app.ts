@@ -5,6 +5,7 @@
  *   `difficulty`, `laps`, `damage`) — одразу в їзду (налагодження);
  */
 import { cachedSource } from '@shared/gameStore';
+import type { FileSource } from '@shared/source';
 import type { GameContext } from '@shared/gameContext';
 import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
@@ -14,9 +15,28 @@ import { applyDevMute } from './audio/devMute';
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill', 'era'] as const;
 
+/**
+ * Dev: файл, якого немає в наборі імпорту (`NFS5_FILES`), на ПК читається з dev-сервера, а на телефоні його немає —
+ * меню без роликів, порожня хроніка, білий екран заїзду. Такі шляхи — у консоль і `window.nfs5Unlisted`.
+ */
+function watchUnlisted(src: FileSource): FileSource {
+  if (!import.meta.env.DEV) return src;
+  const seen = new Set<string>();
+  (window as unknown as { nfs5Unlisted: Set<string> }).nfs5Unlisted = seen;
+  return {
+    read(path) {
+      if (!NFS5_FILES.canonical(path) && !seen.has(path)) {
+        seen.add(path);
+        console.warn(`[nfs5] файл поза набором імпорту (на телефоні його не буде): ${path}`);
+      }
+      return src.read(path);
+    },
+  };
+}
+
 export async function runNfs5(ctx: GameContext): Promise<void> {
   applyDevMute();
-  const source = cachedSource(nfs5DevSource, NFS5_FILES);
+  const source = watchUnlisted(cachedSource(nfs5DevSource, NFS5_FILES));
   const params = new URLSearchParams(location.search);
   const mode = params.get('mode') ?? (params.has('track') || params.has('car') ? 'view' : 'fe');
   if (mode === 'view') return (await import('./ui/viewer')).runViewer(ctx, source);

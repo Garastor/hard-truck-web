@@ -273,8 +273,34 @@ export const NFS5_FILES: FileSet<'nfs5'> = {
   required: NFS5_REQUIRED,
   extras: NFS5_EXTRAS,
   prefix: 'nfs5/',
-  canonical: (path) => matchRequired(NFS5_REQUIRED, path) ?? matchRequired(NFS5_EXTRAS, path),
+  canonical: (path) => matchRequired(NFS5_REQUIRED, path) ?? matchRequired(NFS5_EXTRAS, path) ?? anyGameFile(path),
 };
+
+/** Теки `GameData/` — шлях читання гри починається з однієї з них. */
+const GAMEDATA_DIRS = new Set(['CARMODEL', 'DASHHUD', 'MUSIC', 'RENDER', 'SIMULATION', 'SOUNDS', 'SPEECH', 'TRACK']);
+
+/**
+ * Решта файлів `GameData/` і `FEData/` — теж на пристрій (ключ `any/<шлях у нижньому регістрі>`). Списки вище — лише
+ * те, без чого гра не стартує; меню, ролики, хроніка й заїзд читають і інші файли (`Track/animdefs.txt`,
+ * `DashHud/radar.fsh`, `FEData/Movies/*.mad`…), а на телефоні є лише імпортоване: без цього — меню без роликів,
+ * порожня хроніка, білий екран заїзду. Шлях з архіву чи теки (`…/GameData/Track/x`, `…/FEData/Art/y`) і шлях
+ * читання гри (`Track/x`, `FEData/Art/y`) дають той самий ключ; інші теки гри (`media`, `SaveData`, `Drivers`, exe) — null.
+ */
+export function anyGameFile(path: string): string | null {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (!parts.length) return null;
+  const up = parts.map((p) => p.toUpperCase());
+  const fe = up.lastIndexOf('FEDATA');
+  const gd = up.lastIndexOf('GAMEDATA');
+  let rel: string[];
+  if (fe >= 0 && fe > gd) rel = ['FEData', ...parts.slice(fe + 1)];
+  else if (gd >= 0) rel = parts.slice(gd + 1);
+  else if (GAMEDATA_DIRS.has(up[0])) rel = parts;
+  else return null;
+  // Службові файли SourceSafe розробників (`vssver.scc`) — гра їх не читає.
+  if (rel.length < 2 || up[up.length - 1] === 'VSSVER.SCC') return null;
+  return `any/${rel.join('/').toLowerCase()}`;
+}
 
 /** Dev-сервер ПК: `GameData/` гри за `/game5/` (vite.config.ts). */
 export const nfs5DevSource: FileSource = httpSource('/game5/');
