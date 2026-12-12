@@ -276,9 +276,6 @@ export const OWN = {
   careerTracksHint: 'заїзди події',
   careerSkill: ['легко', 'середньо', 'важко', 'дуже важко'],
   // Хроніка (fe/chronicle.ts)
-  chronPrevMovie: '‹ попередній',
-  chronNextMovie: 'наступний ›',
-  chronMovie: (n: number, of: number) => `ролик ${n} із ${of}`,
   chronNoVideo: 'відео ще не під’єднано',
   chronVideoLoading: 'завантаження ролика…',
   chronVideoFailed: 'ролик не відтворено',
