@@ -112,17 +112,22 @@ export class Race {
       // Точка шляху на відстані back + 8·ряд позаду старту; на початку маршруту (з точки в точку) — продовження назад.
       let left = back + row * 8;
       let k = start;
+      // Відрізок, яким відступаємо назад: від попередньої точки до k (на повороті — уздовж дороги позаду k, а не
+      // продовження відрізка вперед); на початку маршруту — продовження першого відрізка назад.
+      let from = k;
       for (let guard = 0; left > 0 && guard < p.pts.length; guard++) {
         const prev = p.ahead(k, -1);
         if (prev === k) break;
         const a = p.pts[prev], b = p.pts[k];
         const seg = Math.hypot(b.x - a.x, b.z - a.z);
+        from = prev;
         if (seg >= left) break;
         left -= seg;
         k = prev;
+        from = k;
       }
-      const a = p.pts[k], b = p.pts[p.ahead(k, 1)];
-      let dx = b.x - a.x, dz = b.z - a.z;
+      const a = p.pts[k], b = from !== k ? a : p.pts[p.ahead(k, 1)];
+      let dx = from !== k ? a.x - p.pts[from].x : b.x - a.x, dz = from !== k ? a.z - p.pts[from].z : b.z - a.z;
       const l = Math.hypot(dx, dz) || 1;
       dx /= l;
       dz /= l;
