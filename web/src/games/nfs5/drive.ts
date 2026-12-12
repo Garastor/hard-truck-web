@@ -200,7 +200,21 @@ const camFov = (aspect: number) => (2 * Math.atan(Math.tan((37.5 * Math.PI) / 18
  * (власна адаптація на прохання користувача; ззаду — трохи, «практично ідеальний»).
  */
 const PHONE_MIN_FOV: Record<CameraMode, number> = { cockpit: 60, hood: 50, chase: 43, far: 43, tv: 0 };
-const isPhoneView = (aspect: number) => aspect > 1.9 || matchMedia('(pointer: coarse)').matches;
+/** Сенсорний екран (телефон, планшет). MediaQueryList створюється раз: `matchMedia` щокадру — пастка (play-on-phone.md). */
+let coarseQuery: MediaQueryList | null = null;
+const coarsePointer = () => (coarseQuery ??= matchMedia('(pointer: coarse)')).matches;
+const isPhoneView = (aspect: number) => aspect > 1.9 || coarsePointer();
+
+/**
+ * Продуктивність на телефоні (Docs/nfs5/look.md «Продуктивність на телефоні»), як «Баланс» HT2: не частіше за
+ * PHONE_FPS кадрів (екрани 120 Гц інакше малюють утричі частіше), щільність пікселів PHONE_DPR, MSAA — ні
+ * (`index.ts antialias`). ПК — як було: частота екрана, щільність і згладжування оболонки. `&fps=` / `&dpr=` —
+ * інші значення (налагодження).
+ */
+const PHONE_FPS = 40;
+const PHONE_DPR = 1.25;
+/** Дзеркало заднього виду: світ у текстуру не частіше, кадри між оновленнями — та сама картинка (як HT2). */
+const MIRROR_FPS = 20;
 const viewFov = (aspect: number, mode: CameraMode) =>
   isPhoneView(aspect) && aspect > 4 / 3 ? Math.max(camFov(aspect), PHONE_MIN_FOV[mode]) : camFov(aspect);
 
@@ -1244,6 +1258,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     dbg.remove();
     style.remove();
     window.removeEventListener('resize', resize);
+    mirrorRt.dispose();
+    renderer.setPixelRatio(shellDpr);
     opts.onExit();
   };
   // Меню паузи оригіналу (ui/pauseMenu.ts): Esc/P і кнопка ⏸ на телефоні. Пауза зупиняє фізику, таймер, звук
@@ -1779,7 +1795,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       // Близько — режим 2 (0; 1,15; −3,3), далеко — режим 3 (0; 1,35 + 0,25; −4,5), обидва мінус пів довжини машини.
       // Режим 3 — варіант 1: схил траси піднімає камеру на Δ/3 у межах [0,25; 1] (тут — нижня межа, ГІПОТЕЗА),
       // горизонтальне згладжування clamp(s/900; 0,02; 0,1). Записи 225753 (режим 2) і 230117 (режим 3) — до 4 см.
-      const phoneCam = matchMedia('(pointer: coarse)').matches;
+      const phoneCam = coarsePointer();
       const z = (far ? -4.5 : -3.3) - geo.size[2] / 2 - (phoneCam ? PHONE_CAM_BACK : 0);
       camWant.set(0, (far ? 1.35 + 0.25 : 1.15) + (phoneCam ? PHONE_CAM_UP : 0), z).applyQuaternion(q);
       const ticks = dt * 64;
@@ -1849,31 +1865,69 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Дзеркало заднього виду (HRearview, ui/hud.ts `mirrorRect`): другий прохід у прямокутник табло, камера над
   // машиною дивиться назад; власна машина на цей прохід схована.
+  // Світ малюється в текстуру MIRROR_FPS разів на секунду (повний прохід неба й світу — 0,9–1,6 мс процесора й половина
+  // викликів малювання кадру), у кадрі — лише квадрат з цією текстурою.
   const mirrorCam = new THREE.PerspectiveCamera(40, 240 / 84, 1, camera.far);
-  const drawMirror = () => {
+  const mirrorRt = new THREE.WebGLRenderTarget(1, 1, { samples: renderer.getContext().getContextAttributes()?.antialias ? 4 : 0 });
+  const mirrorQuad = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.MeshBasicMaterial({ map: mirrorRt.texture, depthTest: false, depthWrite: false, toneMapped: false }),
+  );
+  const mirrorScene = new THREE.Scene();
+  mirrorScene.add(mirrorQuad);
+  const mirrorOrtho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  let mirrorAt = -Infinity;
+  const drawMirror = (force = false) => {
     const mr = lookHud?.mirrorRect();
     // До старту (проліт і відлік) дзеркала, як і табла, немає.
-    if (!mr || replay || paused || (race && !race.started) || holdStart()) return;
+    if (!mr || replay || paused || (race && !race.started) || holdStart()) {
+      mirrorAt = -Infinity;
+      return;
+    }
     const H = renderer.domElement.clientHeight;
-    const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
-    mirrorCam.aspect = mr.w / mr.h;
-    mirrorCam.far = camera.far;
-    mirrorCam.updateProjectionMatrix();
-    mirrorCam.position.set(car.pos[0] - fx * 0.3, car.pos[1] + 1.2, car.pos[2] - fz * 0.3);
-    mirrorCam.lookAt(car.pos[0] - fx * 30, car.pos[1] + 0.4, car.pos[2] - fz * 30);
-    const shown = carRoot.visible;
-    carRoot.visible = false;
+    const ratio = renderer.getPixelRatio();
+    const w = Math.max(1, Math.round(mr.w * ratio)), h = Math.max(1, Math.round(mr.h * ratio));
+    const now = performance.now();
+    let fresh = force || now - mirrorAt >= 1000 / MIRROR_FPS - 2;
+    if (mirrorRt.width !== w || mirrorRt.height !== h) {
+      mirrorRt.setSize(w, h);
+      fresh = true;
+    }
+    if (fresh) {
+      mirrorAt = now;
+      const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+      mirrorCam.aspect = mr.w / mr.h;
+      mirrorCam.far = camera.far;
+      mirrorCam.updateProjectionMatrix();
+      mirrorCam.position.set(car.pos[0] - fx * 0.3, car.pos[1] + 1.2, car.pos[2] - fz * 0.3);
+      mirrorCam.lookAt(car.pos[0] - fx * 30, car.pos[1] + 0.4, car.pos[2] - fz * 30);
+      const shown = carRoot.visible;
+      carRoot.visible = false;
+      renderer.setRenderTarget(mirrorRt);
+      if (atmosphere) atmosphere.render(renderer, scene, mirrorCam);
+      else renderer.render(scene, mirrorCam);
+      renderer.setRenderTarget(null);
+      carRoot.visible = shown;
+    }
+    const auto = renderer.autoClear;
+    renderer.autoClear = false;
     renderer.setScissorTest(true);
     renderer.setScissor(mr.x, H - mr.y - mr.h, mr.w, mr.h);
     renderer.setViewport(mr.x, H - mr.y - mr.h, mr.w, mr.h);
-    if (atmosphere) atmosphere.render(renderer, scene, mirrorCam);
-    else renderer.render(scene, mirrorCam);
+    renderer.render(mirrorScene, mirrorOrtho);
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, renderer.domElement.clientWidth, H);
-    carRoot.visible = shown;
+    renderer.autoClear = auto;
   };
 
   const NO_DAMAGE = new Array<number>(10).fill(0);
+  // innerHTML щокадру — розбір і перекомпонування DOM 40–120 разів на секунду; пишемо лише зміну.
+  const shownHtml = new WeakMap<HTMLElement, string>();
+  const setHtml = (el: HTMLElement, html: string) => {
+    if (shownHtml.get(el) === html) return;
+    shownHtml.set(el, html);
+    el.innerHTML = html;
+  };
   const updateHud = () => {
     // До старту (тік 448) табла немає — лише проліт і відлік (`0x425950`).
     const beforeGo = (race ? !race.started : holdStart()) && !replay;
@@ -1917,8 +1971,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
     const kmh = Math.round(Math.abs(car.forwardSpeed) * 3.6);
     const gear = car.gear < 0 ? 'R' : car.gear === 0 ? 'N' : String(car.gear);
-    hud.innerHTML = `<div class="spd">${kmh}</div><div>км/год · ${gear}${car.automatic ? '' : ' (ручна)'}</div>` +
-      `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}${car.damage ? ` · пошкодження ${Math.round(car.damage.total)}%` : ''}</div>`;
+    setHtml(hud, `<div class="spd">${kmh}</div><div>км/год · ${gear}${car.automatic ? '' : ' (ручна)'}</div>` +
+      `<div class="small">${Math.round(car.displayRpm)} об/хв · камера ${CAMERA_NAMES[camMode]}${car.damage ? ` · пошкодження ${Math.round(car.damage.total)}%` : ''}</div>`);
     if (race) updateRaceHud(race);
     if (lookHud) raceHud.hidden = true;
     if (missionRun) {
@@ -1931,12 +1985,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (lookHud) raceHud.style.top = 'calc(100px + env(safe-area-inset-top))';
       const end = r.course.gates[r.course.gates.length - 1];
       const toEnd = end ? Math.hypot((end.ax + end.bx) / 2 - car.pos[0], (end.az + end.bz) / 2 - car.pos[2]) : 0;
-      raceHud.innerHTML = (r.course.gates.length > 1
+      setHtml(raceHud, (r.course.gates.length > 1
         ? `<div>ворота ${Math.min(r.next, r.course.gates.length - 1)}/${r.course.gates.length - 1}</div>`
         : `<div>до мети ${Math.round(toEnd)} м</div>`) +
         (r.delivery && car.damage ? `<div>пошкодження ${Math.round(Math.max(...car.damage.zones))}/${25}</div>` : '') +
         (r.penalties ? `<div>конусів ${r.penalties}</div>` : '') +
-        (r.spinsRequired ? `<div>розвороти ${r.spins}/${r.spinsRequired}</div>` : '') + `<div>${fmt(r.total)}${left}</div>`;
+        (r.spinsRequired ? `<div>розвороти ${r.spins}/${r.spinsRequired}</div>` : '') + `<div>${fmt(r.total)}${left}</div>`);
     }
     if (!dbg.hidden) {
       dbg.textContent =
@@ -1955,9 +2009,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const st = r.standings();
     const me = r.racers.find((x) => x.player)!;
     const place = st.indexOf(me) + 1;
-    raceHud.innerHTML = `<div class="big">${place}/${st.length}</div>` +
+    setHtml(raceHud, `<div class="big">${place}/${st.length}</div>` +
       (r.path.loop ? `<div>коло ${r.lapOf(me)}/${r.laps}</div>` : '') +
-      `<div>${fmt(me.finish ?? r.raceTime)}</div>` + (me.best !== null ? `<div>найкраще ${fmt(me.best)}</div>` : '');
+      `<div>${fmt(me.finish ?? r.raceTime)}</div>` + (me.best !== null ? `<div>найкраще ${fmt(me.best)}</div>` : ''));
     // Коментатор: відлік, коло, нове місце (утримане 3 с), фініш.
     if (commentator) {
       const cd = r.started ? 0 : Math.ceil(COUNTDOWN - r.time);
@@ -2006,6 +2060,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
   };
 
+  // Телефон — щільність PHONE_DPR (оболонка дає 1,5 «Балансу», меню FEData лишається з нею — повертаємо на виході).
+  const shellDpr = renderer.getPixelRatio();
+  const phone = coarsePointer();
+  const wantDpr = Number(params.get('dpr')) || (phone ? PHONE_DPR : 0);
+  if (wantDpr > 0) renderer.setPixelRatio(Math.min(window.devicePixelRatio, wantDpr));
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight);
     camera.aspect = innerWidth / innerHeight;
@@ -2109,7 +2168,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const updateFx = (c: Car, fx: CarFx, root: THREE.Object3D, wheels: THREE.Object3D[], dt: number, heightPx: number, night: boolean, wet: boolean, skids: CarSkids | null) => {
     const raise = fx.popup.update(night, dt);
     fx.wing.update(Math.hypot(c.vel[0], c.vel[2]), simTime * 1000);
-    root.updateMatrixWorld();
+    // Лише корінь і батьки: відблиски оновлюють свою матрицю самі (carGlares), колеса — getWorldPosition (ланцюжок
+    // батьків); усе дерево моделі (сотні вузлів) рендерер однаково перерахує. Було updateMatrixWorld() — 0,54 мс на
+    // 8 машин щокадру.
+    root.updateWorldMatrix(true, false);
     if (fx.glares) {
       const lamps = lampIntensities({
         headlights: raise > 0, brake: c.controls.brake > 0.1, reverse: c.gear === -1,
@@ -2255,7 +2317,26 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   let acc = 0;
   let last = performance.now();
+  // Частота кадрів: на телефоні PHONE_FPS. Розклад (nextFrame += інтервал), а не «від попереднього»: 40 к/с на екрані
+  // 60 Гц — кадри через 2 і 1 оновлення по черзі (у середньому 40), а не 30; допуск 2 мс — тремтіння таймера (HT2).
+  const fpsCap = Number(params.get('fps')) || (phone ? PHONE_FPS : 0);
+  let nextFrame = 0;
+  // Пауза (не мережева): світ стоїть — кадр той самий, полотно зберігає зображення; малюємо раз після входу в паузу
+  // і після зміни розміру полотна (воно тоді очищається).
+  let pausedShown = '';
   renderer.setAnimationLoop((now: number) => {
+    if (fpsCap > 0) {
+      if (now < nextFrame - 2) return;
+      nextFrame = Math.max(nextFrame + 1000 / fpsCap, now);
+    }
+    if (paused && !opts.net) {
+      const key = `${renderer.domElement.width}x${renderer.domElement.height}`;
+      if (pausedShown === key) {
+        last = now;
+        return;
+      }
+      pausedShown = key;
+    } else pausedShown = '';
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     // Мережевий заїзд пауза не зупиняє: інакше своя машина перестала б іти в мережу (як HT2).
@@ -2372,7 +2453,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
      * `render` — лише CPU (без очікування GPU); `gpu` — рендер із readPixels (з очікуванням).
      */
     profile(n = 60) {
-      const parts: Record<string, number[]> = { tick: [], visuals: [], camera: [], hud: [], fx: [], shadows: [], track: [], render: [], gpu: [] };
+      const parts: Record<string, number[]> = { tick: [], visuals: [], camera: [], hud: [], fx: [], shadows: [], track: [], render: [], mirror: [], gpu: [] };
       const time = (k: string, f: () => void) => {
         const t0 = performance.now();
         f();
@@ -2395,6 +2476,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         time('shadows', updateShadows);
         time('track', () => trackScene.update?.(camera, 1 / 60, viewDistanceAt(viewKey, cameraSlice(), viewLevel)));
         time('render', () => (atmosphere ? (atmosphere.update(camera, 1 / 60), atmosphere.render(renderer, scene, camera)) : renderer.render(scene, camera)));
+        // Повний прохід дзеркала (у грі — MIRROR_FPS разів на секунду, між ними — лише квадрат).
+        time('mirror', () => drawMirror(true));
         time('gpu', () => {
           renderer.render(scene, camera);
           gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -2407,6 +2490,23 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         out[k] = [+v[v.length >> 1].toFixed(3), +v[Math.floor(v.length * 0.95)].toFixed(3)];
       }
       return { ...out, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, pixelRatio: renderer.getPixelRatio() };
+    },
+    /** Пауза (меню паузи): на паузі світ не перемальовується (налагодження: замір кадрів). */
+    get paused(): boolean {
+      return paused;
+    },
+    set paused(p: boolean) {
+      setPaused(p);
+    },
+    /** Камера: 'chase' | 'far' | 'hood' | 'cockpit' | 'tv' (для замірів і знімків). */
+    get cameraMode(): string {
+      return camMode;
+    },
+    set cameraMode(m: string) {
+      if ((CAMERAS as string[]).includes(m) || m === 'tv') {
+        camMode = m as CameraMode;
+        camInit = false;
+      }
     },
     /** Тіні машин (render/carShadow.ts): увімкнено чи ні. */
     get shadows() {
