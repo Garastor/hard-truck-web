@@ -1956,6 +1956,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Звук двигуна (audio/engineSound.ts): банк машини з `Sounds/<sound>.viv`; AudioContext — з першого жесту.
   let engineSound: EngineSound | null = null;
+  const engineLook = new THREE.Vector3();
+  const engineFwd = new THREE.Vector3();
   let siren: Siren | null = null;
   const sirenRaw = traffic?.cops.size && !params.has('mute') ? source.read(SIREN_FILE).catch(() => null) : null;
   let audio: AudioContext | null = null;
@@ -1980,7 +1982,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const out = audio.createGain();
       out.gain.value = volumes().sound;
       out.connect(audio.destination);
-      // Перші 4 шари таблиці; 4–7 — ті самі криві для іншого набору звуків (ГІПОТЕЗА: якість/перспектива).
+      // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду.
       // Коментатор (audio/commentator.ts) — лише в гонці.
       if (race && speechRaw) {
         const sp = await speechRaw;
@@ -1995,10 +1997,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         audio,
         out,
         parseBnk(viv.get(bnk.name)!),
-        parseCrd(viv.get(ect.name)!).slice(0, 4),
-        parseCrd(viv.get(elt.name)!).slice(0, 4),
-        800,
-        car.p.redline + 50,
+        parseCrd(viv.get(ect.name)!),
+        parseCrd(viv.get(elt.name)!),
+        car.p.redline,
+        () => car.automatic,
       );
       // Удари (audio/collisionSound.ts) — банк SND_coll.
       const coll = await source.read('Sounds/SND_coll.bnk').catch(() => null);
@@ -2203,7 +2205,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateVisuals(paused ? 1 : acc / STEP);
     updateCamera(dt);
     updateHud();
-    engineSound?.update(car.displayRpm, car.controls.throttle, dt);
+    if (engineSound) {
+      // Слухач — камера: у кабіні режим 0, інакше відстань і cos θ (вперед машини · напрям камера → машина).
+      engineLook.copy(carRoot.position).sub(camera.position);
+      const dist = engineLook.length();
+      engineFwd.set(0, 0, 1).applyQuaternion(carRoot.quaternion);
+      engineSound.update(car.displayRpm, car.controls.throttle, car.limiterCut,
+        { cockpit: camMode === 'cockpit' && !flyover, distance: dist, cos: dist > 1e-3 ? engineFwd.dot(engineLook) / dist : 1 }, dt);
+    }
     if (siren && traffic)
       siren.update(traffic.cars.filter((c) => c.chase >= 0).map((c) => Math.hypot(c.x - car.pos[0], c.y - car.pos[1], c.z - car.pos[2])).sort((a, b) => a - b));
     updateAllFx(paused ? 0 : dt);
