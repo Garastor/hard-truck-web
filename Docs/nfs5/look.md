@@ -360,6 +360,12 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
 - Двері gt1 — навколо `dooraxis` з `.tpg` (2779cc4), друга — з дзеркальним x. Фари-«віка» 914/928/944 у меню —
   суглоб 0x11 навколо x на `headlightextent` (3fc0d70). Тінь `FESH` — за габаритом меша рівня 5 від початку моделі
   (98a256c, `shadowHalf`).
+- Кришка відсіку даху (`movespoilerextent`, суглоб 0x10, 996/Boxster) — трапеція за позицією морфа даху
+  (`hatchTurns`, eb21ad4). Відблиски фар-«вік» рухаються зі статтею (`CarGlares.joints`, 11e026e).
+- Заїзд (API для «Їзди», `drive.ts` ще не викликає): `PopupLamps` (фари-«віка» за 1 с, множник сили ламп 0/1),
+  `SpeedWing` (морф каналу 2 `CarScene.wing`: 80/50 км/год, 2 с), `fx.glares.joints = carScene.joints`,
+  відблиски лише свого стилю (`keep = inStyle`, інакше `GlareHeadLight` + `GlareHeadLightTurbo` 996 в одній точці —
+  подвійна яскравість, кадр 57).
 - Не відтворено: точка прицілу курсора
   (порт — лівий верхній кут, *гіпотеза*); у салоні оригінал ховає шари меню (0x4d2000) — у порту меню лишається
   (`fe/index.ts`, сесія «Меню»).
