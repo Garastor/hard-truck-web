@@ -453,6 +453,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   // Статті для відсікання оклюдерами (render/trackOcclusion.ts): номер статті сітки й центр габариту (x, z порту).
   const artOf = new Map<CrpMesh, number>();
   const centers: number[] = [];
+  // Статті середнього плану (`Base` & 0x6000: гори, пагорби, лінії дерев) — інший набір стін (trackOcclusion.ts).
+  const midArt: number[] = [];
+  const baseView = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
   let triangles = 0;
   // Шаблони за типом: вершини шаблону — у просторі бібліотеки навколо його `tr` (FinishLine — 0…6 м навколо (3, 0, 3),
   // конус уже масштабований), тож локальна геометрія — вершина мінус горизонтальне перенесення `tr` (ГІПОТЕЗА: висоту
@@ -507,7 +510,11 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       byMaterial.set(m.material, list);
       triangles += m.positions.length / 9;
     }
-    if (meshes.length) centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
+    if (meshes.length) {
+      centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
+      const base = a.parts.find((p) => p.tag === 'Base');
+      midArt.push(base && base.length >= 2 && baseView.getUint16(base.offset, true) & 0x6000 ? 1 : 0);
+    }
     if (/^RD/.test(a.name) && meshes.length) {
       const b = new THREE.Box3();
       for (const m of meshes) for (let i = 0; i < m.positions.length; i += 3) b.expandByPoint(new THREE.Vector3(m.positions[i], m.positions[i + 1], -m.positions[i + 2]));
@@ -602,7 +609,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     if (m.isMesh && !Array.isArray(m.material) && m.material.transparent) blendMeshes.push(m);
   });
   const sorter = articleSort(blendMeshes);
-  const visibility = occluders.length ? articleVisibility(new Float32Array(centers), occluders) : null;
+  const visibility = occluders.length ? articleVisibility(new Float32Array(centers), occluders, Uint8Array.from(midArt), trackOccluders(crp, true)) : null;
   const update = (camera: THREE.Camera, dt: number, viewDistance?: number) => {
     for (const tex of scrolling) tex.offset.addScaledVector(UV_SCROLL, dt);
     if (viewDistance === undefined) return;

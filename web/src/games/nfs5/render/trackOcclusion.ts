@@ -25,8 +25,14 @@ export interface ArticleVisibility {
   enabled: boolean;
 }
 
-/** `centers` — x, z центрів статей (світ порту) по номерах; `occ` — стіни (trackOccluders). */
-export function articleVisibility(centers: Float32Array, occ: Float32Array): ArticleVisibility {
+/**
+ * `centers` — x, z центрів статей (світ порту) по номерах; `occ` — стіни (trackOccluders). `mid` — статті середнього
+ * плану (гори, пагорби, лінії дерев: `Base` & 0x6000), їх перевіряють лише стіни `occMid` (з A.y ≠ 0): оригінал
+ * перевіряє екземпляри з прапорцями 0x400020 лише такими стінами (0x488b50). ГІПОТЕЗА: прапорці екземпляра 0x400000 /
+ * 0x20 походять з бітів `Base` 0x4000 / 0x2000 (у даних ці біти мають саме статті `MID…`); без цього гори-задники Alps
+ * зникали за стінами ущелин.
+ */
+export function articleVisibility(centers: Float32Array, occ: Float32Array, mid?: Uint8Array, occMid?: Float32Array): ArticleVisibility {
   const n = centers.length / 2;
   const rows = Math.max(1, Math.ceil((n + 1) / ROW));
   const data = new Uint8Array(ROW * rows).fill(255);
@@ -68,7 +74,8 @@ export function articleVisibility(centers: Float32Array, occ: Float32Array): Art
       lastZ = z;
       hiddenCount = 0;
       for (let i = 0; i < n; i++) {
-        const hide = on && occluded(occ, x, z, centers[i * 2], centers[i * 2 + 1]);
+        const walls = mid?.[i] ? occMid : occ;
+        const hide = on && !!walls && walls.length > 0 && occluded(walls, x, z, centers[i * 2], centers[i * 2 + 1]);
         data[i + 1] = hide ? 0 : 255;
         if (hide) hiddenCount++;
       }
