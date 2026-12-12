@@ -55,6 +55,11 @@ export interface HudInput {
   /** Швидкість, м/с. */
   speed: number;
   rpm: number;
+  /**
+   * Оберти «від коліс» на поточній передачі (|швидкість| · оберти/м/с передачі) — смужка обертів телефона після
+   * перемикання вгору швидко падає до них, не чекаючи ковзання зчеплення фізики.
+   */
+  rpmWheel?: number;
   /** −1 — задня, 0 — нейтраль, 1… — передачі. */
   gear: number;
   place?: number;
@@ -127,6 +132,8 @@ const REV_RED = 0.9;
 const UNIT_K = 0.55;
 /** Проміжок між двома блоками смужки (швидкість з обертами — і решта), одиниці табла. */
 const BLOCK_GAP = 8;
+/** Швидкість спаду смужки обертів після перемикання вгору, 1/с (≈ 0,1 с до цілі; власне, прохання користувача). */
+const REV_DROP_RATE = 25;
 
 /** Колір шматка схеми за рівнем floor(зона/10) 0…10 (0x422470): зелений → жовтий → червоний, ARGB. */
 const DAMAGE_COLORS = [
@@ -540,11 +547,25 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
    */
   const style = STRIP_STYLE;
   const valueFont = big;
-  type Cell = { label?: string; value?: string; unit?: string; rev?: number };
+  /** `fit` — шаблон найширшого значення («888», «88:88.88»): ширина клітинки від нього, цифри — праворуч у ній. */
+  type Cell = { label?: string; value?: string; fit?: string; unit?: string; rev?: number };
+  // Найширша цифра шрифту: шаблон міряється нею, тож ширина не залежить від того, які цифри зараз (не «сіпається»).
+  const digitW = Math.max(...'0123456789'.split('').map((d) => valueFont.measure(d)));
+  const fitW = (t: string) => t.split('').reduce((a, ch) => a + (ch >= '0' && ch <= '9' ? digitW : valueFont.measure(ch)), 0);
+  const valueW = (c: Cell) => Math.max(fitW(c.fit ?? c.value ?? ''), fitW(c.value ?? ''));
+  /** Значення з цифрами однакової ширини (кожна — по центру своєї клітинки digitW), як на табло з моноширинним шрифтом. */
+  const drawTabular = (t: string, color: string) => {
+    let x = 0;
+    for (const ch of t) {
+      const w = valueFont.measure(ch);
+      const slot = ch >= '0' && ch <= '9' ? digitW : w;
+      valueFont.draw(ctx, ch, Math.round(x + (slot - w) / 2), 0, color);
+      x += slot;
+    }
+  };
   const cellW = (c: Cell, k: number) => {
     if (c.rev !== undefined) return REV_W;
-    const vf = valueFont;
-    return (c.label ? big.measure(c.label) + 5 : 0) + vf.measure(c.value ?? '') * k + (c.unit ? 3 + big.measure(c.unit) * UNIT_K * (k / style.k) * 1.6 : 0);
+    return (c.label ? big.measure(c.label) + 5 : 0) + valueW(c) * k + (c.unit ? 3 + big.measure(c.unit) * UNIT_K * (k / style.k) * 1.6 : 0);
   };
   const blockW = (cells: Cell[], k: number) => cells.reduce((a, c) => a + cellW(c, k), 0) + STRIP_GAP * (cells.length + 1);
   const drawBlock = (x: number, cells: Cell[], k: number) => {
@@ -585,12 +606,14 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
           tx += big.measure(c.label) + 5;
         }
         const vy = Math.round(r.y + (r.h - vh) / 2);
+        // Значення — праворуч у своїй фіксованій ширині (одиниці й риски не рухаються).
+        const vw = valueW(c) * k;
         ctx.save();
-        ctx.translate(tx, vy);
+        ctx.translate(Math.round(tx + vw - fitW(c.value ?? '') * k), vy);
         ctx.scale(k, k);
-        vf.draw(ctx, c.value ?? '', 0, 0, style.value);
+        drawTabular(c.value ?? '', style.value);
         ctx.restore();
-        tx += vf.measure(c.value ?? '') * k;
+        tx += vw;
         if (c.unit) {
           // Одиниці — дрібніше, нижнім краєм урівень із числом.
           const uk = UNIT_K * (k / style.k) * 1.6;
@@ -625,6 +648,27 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     return `${String(m).padStart(2, '0')}:${sec < 10 ? '0' : ''}${sec.toFixed(2)}`;
   };
 
+  /** Смужка обертів: показані оберти, остання передача, спад після перемикання вгору, час кадру. */
+  let barRpm = 0;
+  let barGear = 0;
+  let barDrop = false;
+  let barAt = 0;
+  const revShown = (s: HudInput, t: number) => {
+    const dt = Math.min(0.1, Math.max(0, t - barAt));
+    barAt = t;
+    if (s.gear > barGear && barGear >= 1 && s.rpmWheel !== undefined) barDrop = true;
+    if (s.gear !== barGear && s.gear < barGear) barDrop = false;
+    barGear = s.gear;
+    if (barDrop && s.rpmWheel !== undefined) {
+      const want = Math.max(800, s.rpmWheel);
+      barRpm += (want - barRpm) * (1 - Math.exp(-dt * REV_DROP_RATE));
+      barRpm = Math.min(barRpm, s.rpm);
+      // Фізика наздогнала колеса — далі смужка знову за обертами двигуна.
+      if (s.rpm - want < 150) barDrop = false;
+    } else barRpm = s.rpm;
+    return barRpm;
+  };
+
   let frame = 0;
   let mirrorOn = false;
   let clock = 0;
@@ -654,14 +698,16 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
         const x0 = s.damage ? at.damage.x + at.damage.w + 4 : 4;
         const x1 = zones.top && zones.top.left + zones.top.right > W ? Math.min(vw - 4, (zones.top.left - 6) / L.s) : vw - 4;
         const left: Cell[] = [
-          { value: String(Math.round(kmh)), unit: units === 'kmh' ? 'км/год' : 'миль/год' },
-          { rev: opts.redline ? Math.max(0, s.rpm) / opts.redline : Math.max(0, s.rpm) / 8000 },
+          { value: String(Math.round(kmh)), fit: '888', unit: units === 'kmh' ? 'км/год' : 'миль/год' },
+          { rev: Math.max(0, revShown(s, clock)) / (opts.redline || 8000) },
         ];
-        const cells: Cell[] = [{ label: 'передача', value: gear }];
-        if (s.lap !== undefined && s.laps) cells.push({ label: 'коло', value: `${Math.min(s.lap, s.laps)}/${s.laps}` });
-        if (s.place !== undefined) cells.push({ label: 'місце', value: `${s.place}/${s.cars ?? '?'}` });
-        if (s.time !== undefined) cells.push({ label: 'час', value: fmtTime(s.time) });
-        if (s.best !== undefined) cells.push({ label: 'рекорд', value: fmtTime(s.best) });
+        // Шаблони — за найбільшими значеннями (передача R/N/1–6, до 99 кіл і машин, час до 99 хв).
+        const nn = (n: number | undefined) => (n !== undefined && n >= 10 ? '88' : '8');
+        const cells: Cell[] = [{ label: 'передача', value: gear, fit: ['R', 'N', '8'].reduce((m, t) => (fitW(t) > fitW(m) ? t : m)) }];
+        if (s.lap !== undefined && s.laps) cells.push({ label: 'коло', value: `${Math.min(s.lap, s.laps)}/${s.laps}`, fit: `${nn(s.laps)}/${nn(s.laps)}` });
+        if (s.place !== undefined) cells.push({ label: 'місце', value: `${s.place}/${s.cars ?? '?'}`, fit: `${nn(s.cars)}/${nn(s.cars)}` });
+        if (s.time !== undefined) cells.push({ label: 'час', value: fmtTime(s.time), fit: '88:88.88' });
+        if (s.best !== undefined) cells.push({ label: 'рекорд', value: fmtTime(s.best), fit: '88:88.88' });
         drawStrip(x0, x1, left, cells);
         drawMap(at.map, s, clock, L.phone);
         if (s.damage) drawDamage(at.damage, s.damage);

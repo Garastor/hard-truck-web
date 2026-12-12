@@ -54,10 +54,10 @@ const COMMANDS: Record<string, DriveCommand> = {
 const CSS = `
 .nfs5-touch { position: fixed; inset: 0; pointer-events: none; z-index: 20; user-select: none; -webkit-user-select: none;
   touch-action: none; }
-.nfs5-touch button { position: absolute; pointer-events: auto; border: 0;
-  background: rgba(250,180,0,.24); color: rgba(40,26,0,.9); border-radius: 6px; font: 600 15px system-ui, sans-serif;
+.nfs5-touch button { position: absolute; pointer-events: auto; border: 2px solid rgba(250,180,0,.3);
+  background: rgba(0,0,0,.28); color: rgb(250,180,0); border-radius: 6px; font: 600 15px system-ui, sans-serif;
   display: flex; align-items: center; justify-content: center; touch-action: none; -webkit-tap-highlight-color: transparent; }
-.nfs5-touch button.on { background: rgba(255,205,60,.6); }
+.nfs5-touch button.on { background: rgba(250,180,0,.3); }
 .nfs5-touch .steer { bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom)); width: calc(92px * var(--s, 1)); height: calc(92px * var(--s, 1)); }
 .nfs5-touch .left { left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch .right { left: calc(118px * var(--s, 1) + env(safe-area-inset-left)); }

@@ -1851,6 +1851,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       lookHud.update({
         speed: Math.abs(car.forwardSpeed),
         rpm: car.displayRpm,
+        rpmWheel: car.gear >= 1 ? Math.abs(car.forwardSpeed) * (car.p.rpmPerMs[car.gear + 1] ?? 0) : undefined,
         gear: car.gear,
         place: me && st ? st.indexOf(me) + 1 : undefined,
         cars: st?.length,
