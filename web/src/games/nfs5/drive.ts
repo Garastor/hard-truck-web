@@ -61,7 +61,7 @@ import { COP_POOL, Traffic } from './race/traffic';
 import { parseCop } from './formats/cop';
 import { Damage } from './physics/damage';
 import { hudText } from './race/hudText';
-import { Commentator, SPEECH_FILE } from './audio/commentator';
+import { Commentator, SPEECH_FILE, raceGap } from './audio/commentator';
 import { SIREN_FILE, Siren } from './audio/siren';
 import { MissionRun, courseRoute, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
@@ -1950,7 +1950,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
   let shownResults = false;
   let wrongWay = 0;
-  const said = { count: 99, lap: 1, place: 0, told: 0, since: 0, finished: false };
+  const said = { count: 99, lap: 0, best: null as number | null, finished: false };
   const updateRaceHud = (r: Race) => {
     const st = r.standings();
     const me = r.racers.find((x) => x.player)!;
@@ -1958,20 +1958,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     raceHud.innerHTML = `<div class="big">${place}/${st.length}</div>` +
       (r.path.loop ? `<div>коло ${r.lapOf(me)}/${r.laps}</div>` : '') +
       `<div>${fmt(me.finish ?? r.raceTime)}</div>` + (me.best !== null ? `<div>найкраще ${fmt(me.best)}</div>` : '');
-    // Коментатор: відлік, коло, нове місце (утримане 3 с), фініш.
+    // Коментатор (як оригінал): відлік; на перетині лінії кола (кільце, не фініш) — коло, місце/відрив, найкраще
+    // коло, останнє коло; посеред кола — мовчить; після фінішу — підсумок місця.
     if (commentator) {
       const cd = r.started ? 0 : Math.ceil(COUNTDOWN - r.time);
       if (cd !== said.count && cd <= 3 && !testDrive) commentator.countdown(cd);
       said.count = cd;
-      const lap = r.path.loop ? r.lapOf(me) : 1;
-      if (lap > said.lap && r.started && me.finish === null) commentator.lap(lap, r.laps);
-      said.lap = Math.max(said.lap, lap);
-      if (place !== said.place) {
-        said.place = place;
-        said.since = r.raceTime;
-      } else if (r.started && me.finish === null && place !== said.told && r.raceTime - said.since > 3) {
-        commentator.place(place, st.length);
-        said.told = place;
+      if (r.path.loop && r.started && me.finish === null && me.lapsDone > said.lap) {
+        said.lap = me.lapsDone;
+        const best = me.best !== null && (said.best === null || me.best < said.best);
+        said.best = me.best;
+        commentator.lapLine({ done: me.lapsDone, laps: r.laps, cars: st.length, place, gap: raceGap(me, r.racers.filter((x) => x !== me)), speed: me.car.speed, bestLap: best });
       }
       if (me.finish !== null && !said.finished) {
         said.finished = true;
