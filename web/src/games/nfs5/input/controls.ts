@@ -55,7 +55,7 @@ const CSS = `
 .nfs5-touch { position: fixed; inset: 0; pointer-events: none; z-index: 20; user-select: none; -webkit-user-select: none;
   touch-action: none; }
 .nfs5-touch button { position: absolute; pointer-events: auto; border: 2px solid rgba(250,180,0,.7);
-  background: rgba(0,0,0,.28); color: rgb(250,180,0); border-radius: 14px; font: 600 15px system-ui, sans-serif;
+  background: rgba(0,0,0,.28); color: rgb(250,180,0); border-radius: 6px; font: 600 15px system-ui, sans-serif;
   display: flex; align-items: center; justify-content: center; touch-action: none; -webkit-tap-highlight-color: transparent; }
 .nfs5-touch button.on { background: rgba(250,180,0,.3); }
 .nfs5-touch .steer { bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom)); width: calc(92px * var(--s, 1)); height: calc(92px * var(--s, 1)); }
@@ -71,7 +71,7 @@ const CSS = `
 .nfs5-touch.mirror .right { left: auto; right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); }
 .nfs5-touch.mirror .gas { right: auto; left: calc(110px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
-.nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; border-radius: 8px; }
+.nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; border-radius: 4px; }
 `;
 
 const ICON = {
