@@ -101,6 +101,10 @@ export class MenuRoom {
     if (this.building) return this.building;
     const id = this.wanted;
     this.building = (async () => {
+      // Спершу віддати керування: для `ID_NONE` далі немає жодного await, і `this.building = null` нижче спрацювало б
+      // раніше за це присвоєння — у `building` назавжди лишився б виконаний промис, і кімнати більше не збиралися б
+      // (гараж ставав чорним після першого ж екрана без кімнати).
+      await Promise.resolve();
       let failed = false;
       const room = id === 'ID_NONE' ? null : await buildRoom(this.source, id).catch((e: unknown) => {
         failed = true;
