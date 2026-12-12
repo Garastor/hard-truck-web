@@ -71,7 +71,7 @@ const CSS = `
 .nfs5-touch.mirror .right { left: auto; right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); }
 .nfs5-touch.mirror .gas { right: auto; left: calc(110px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
-.nfs5-touch .top { width: 58px; height: 50px; font-size: 18px; border-radius: 5px; }
+.nfs5-touch .top { width: 40px; height: 40px; padding: 0; font-size: 18px; border-radius: 4px; }
 `;
 
 const ICON = {
@@ -80,12 +80,14 @@ const ICON = {
   gas: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 17l8-11 8 11z"/></svg>',
   brake: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 7l8 11 8-11z"/></svg>',
   // Верхні кнопки — SVG кольору тексту (емодзі ⏸/🎥 на телефонах кольорові й не перефарбовуються в жовтий).
-  pause: '<svg viewBox="0 0 24 24" width="35" height="35" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
-  camera: '<svg viewBox="0 0 24 24" width="38" height="38" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
-  reset: '<svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
+  // viewBox обрізано по самому значку (без порожніх полів 24×24), розмір — у 1,75 раза більший за попередній; що
+  // не влазить у кнопку 40×40 (усередині 36×36) з полем ≈ 2 пікс — максимально можливий (фари ×1,6: 32 пікс завширшки).
+  pause: '<svg viewBox="6 5 12 14" width="17.5" height="20.4" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
+  camera: '<svg viewBox="3 7 18 10" width="28.9" height="16" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
+  reset: '<svg viewBox="2.8 2.8 17.4 17.4" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
   // Фари — власний значок (знак фар на щитку): у ресурсах оригіналу (DashHud/hud.psh, FEData/Art/hud.fsh,
   // weeicons.fsh, replay.fsh) значка фар немає — оригінал вмикав їх лише клавішею.
-  lights: '<svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
+  lights: '<svg viewBox="2 4 20 16" width="32" height="25.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
 };
 
 export interface DriveAxes {
@@ -238,12 +240,13 @@ export class DriveInput {
       root.append(b);
       this.cmdButtons.set(c, b);
     };
-    // Квадрат 2×2 у правому верхньому куті: кнопки 58×50, значки в 1,75 раза більші (прохання користувача: «надто
-    // малі»). Рядом із чотирьох таких кнопок (≈ 250 пікс) табло на 740×360 налазило б на смугу газу й швидкість.
+    // Один ряд справа наліво: кнопки 40×40 з кроком 44 (розмір кнопок користувачеві підходить; більшими — лише значки).
+    // 40×40, а не 34 у висоту: так їх і бачили — загальний стиль оболонки дає кнопкам min-height 40 і поля 12 пікс
+    // з боків (через них значки стискалися); тут поля 0.
     cmd(ICON.pause, 'Пауза', 'pause', 8, 6);
-    cmd(ICON.camera, 'Камера', 'camera', 72, 6);
-    cmd(ICON.reset, 'На дорогу', 'reset', 8, 62);
-    cmd(ICON.lights, 'Фари', 'lights', 72, 62);
+    cmd(ICON.camera, 'Камера', 'camera', 52, 6);
+    cmd(ICON.reset, 'На дорогу', 'reset', 96, 6);
+    cmd(ICON.lights, 'Фари', 'lights', 140, 6);
     parent.append(root);
     this.touch = root;
   }
