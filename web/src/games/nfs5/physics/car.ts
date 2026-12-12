@@ -632,8 +632,9 @@ export class Car {
       const qw = vf * cs + pl * sn;
       const L = lim[i];
       let r = req[i];
-      // Гальмо не розганяє назад: запит проти руху не більший за швидкість точки (×16).
-      if (r * qw < 0 && Math.abs(r) > 16 * Math.abs(qw)) r = -Math.sign(qw) * 16 * Math.abs(qw);
+      // Гальмо не розганяє назад: запит проти руху не більший за швидкість точки (×16) — лише при газі ≤ 0,25 чи на
+      // N/R (`0x4a20d0`); інакше тяга на передачі, що ледь котиться назад схилом, з'їдалась би до нуля.
+      if ((throttle <= 0.25 || this.gear <= 0) && r * qw < 0 && Math.abs(r) > 16 * Math.abs(qw)) r = -Math.sign(qw) * 16 * Math.abs(qw);
       r *= mu;
       const driven = isFront ? p.frontDrive > 0 : p.frontDrive < 1;
       let locked = c.handbrake && !isFront && v > 0.5;
@@ -696,8 +697,15 @@ export class Car {
       w.spin += om * dt;
       locked = false;
     }
-    const aLat = sumLat;
-    const aLong = sumLong / mu - aDrag;
+    // Схил (`0x49f0c0`, після сум шин): уздовж — g/2 на «вперед»·y кузова, поки педаль гальма < 64/252; убік — 2g на
+    // «вправо»·y, лише коли машина ковзає вбік (|vx| > 1 м/с) чи сильно нахилена (up_y < 0,833). Без цього машина
+    // порту на схилі не котилася (нейтраль на 5,7° — ≈0), а гальмування двигуном на задній тягло вгору (запис 135033).
+    const [qx, qy, qz, qw] = this.q;
+    const bodyFy = 2 * (qy * qz - qw * qx), bodyUy = 1 - 2 * (qx * qx + qz * qz), bodyLy = 2 * (qx * qy + qw * qz);
+    const slopeLong = brake < 64 / 252 ? -4.9 * bodyFy : 0;
+    const slopeLat = Math.abs(vl) > 1 || bodyUy < 0.833 ? -19.6 * bodyLy : 0;
+    const aLat = sumLat + slopeLat;
+    const aLong = sumLong / mu - aDrag + slopeLong;
     // Момент рискання `[(Fx_перед − Fx_зад) − (Fz_лів − Fz_прав)]`: бічна вісь оригіналу — «вправо», у порту — «вліво»,
     // тож поздовжній доданок береться з протилежним знаком (телеметрія: сильніше гальмо зовнішнього колеса під
     // ручником докручує поворот).

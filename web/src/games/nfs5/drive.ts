@@ -279,6 +279,8 @@ function readFeOptions(): InputOptions & {
   hudDamage?: boolean;
   /** Дальність огляду, рівні 0…3 (множники 0,5 / 0,67 / 0,83 / 1,0); немає — 3. */
   viewDistance?: number;
+  /** Дах кабріолета (`Car.Roof` меню, гараж): 1 — складено. */
+  roof?: number;
 } {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
@@ -597,6 +599,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       ? { colors: menuPaint.colors, package: menuPaint.package, license: plateText(currentPlayerName()), raceNumber: menuPaint.raceNumber }
       : paint ? { section: paint, license: plateText(currentPlayerName()), raceNumber: racing ? 1 : null } : null,
     race: racing,
+    // Дах кабріолета гравця — як складено в гаражі (`Car.Roof`, `.CABRIODOWN` оригіналу; суперники — піднятий):
+    // `&roof=1|0` в адресі, інакше налаштування меню `nfs5.fe.v1.roof`.
+    roofDown: params.has('roof') ? params.get('roof') === '1' : readFeOptions().roof === 1,
     scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
     lod: carLod,
     // Без профілю (портрет 8) оригінал садить водія в шоломі в будь-якому режимі; у порту шолом — лише в Factory Driver
