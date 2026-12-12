@@ -48,11 +48,6 @@ const COMMANDS: Record<string, DriveCommand> = {
   KeyL: 'lights',
 };
 
-/** Швидкість керма з клавіш/кнопок, 1/с: до упору й назад до центру (ГІПОТЕЗА; уточнити за оригіналом). */
-const STEER_RATE = 3.2;
-const STEER_RETURN = 5;
-/** На швидкості кермо з клавіш повертається повільніше (частка на 50 м/с). */
-const STEER_FAST = 0.45;
 
 const CSS = `
 .nfs5-touch { position: fixed; inset: 0; pointer-events: none; z-index: 20; user-select: none; -webkit-user-select: none;
@@ -95,23 +90,17 @@ export interface DriveAxes {
  * Осі з натиснутих дій за dt (с) при швидкості v (м/с) — та сама обробка для клавіатури, кнопок і повтору клавіш
  * із запису оригіналу (physics/original.ts).
  */
-export function stepAxes(ax: DriveAxes, held: ReadonlySet<Action>, dt: number, v: number, sensitivity = 1, tilt: number | null = null): void {
+export function stepAxes(ax: DriveAxes, held: ReadonlySet<Action>, _dt: number, _v: number, sensitivity = 1, tilt: number | null = null): void {
   const dir = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
-  const slow = (1 - (1 - STEER_FAST) * Math.min(1, Math.abs(v) / 50)) * sensitivity;
+  // Клавіші, як в оригіналі (запис 2026-12-12 114308): стрілка — одразу повне кермо (`steer_in` = ±126), газ і
+  // гальмо — одразу повні (252). Плавність дає машина: кермо наздоганяє ≤12 од./тік фізики (0x49dd20, car.ts).
+  // Чутливість меню порту зменшує кермо з клавіш (більше 100 % — не більше упору).
   if (dir === 0 && tilt !== null) {
     // Нахил телефона: кермо прямо з кута (клавіші мають перевагу).
     ax.steer = tilt;
-  } else if (dir !== 0) {
-    // Протилежний бік — спершу швидко до нуля.
-    const rate = (Math.sign(ax.steer) === -dir ? STEER_RETURN : STEER_RATE * slow) * dt;
-    ax.steer = Math.max(-1, Math.min(1, ax.steer + dir * rate));
-  } else {
-    const r = STEER_RETURN * dt;
-    ax.steer = Math.abs(ax.steer) <= r ? 0 : ax.steer - Math.sign(ax.steer) * r;
-  }
-  const ramp = (cur: number, on: boolean, up: number, down: number) => Math.max(0, Math.min(1, cur + (on ? up : -down) * dt));
-  ax.throttle = ramp(ax.throttle, held.has('gas'), 4, 8);
-  ax.brake = ramp(ax.brake, held.has('brake'), 5, 10);
+  } else ax.steer = dir * Math.min(1, sensitivity);
+  ax.throttle = held.has('gas') ? 1 : 0;
+  ax.brake = held.has('brake') ? 1 : 0;
   ax.handbrake = held.has('handbrake');
 }
 
