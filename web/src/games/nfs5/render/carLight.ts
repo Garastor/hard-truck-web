@@ -111,8 +111,10 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
             // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); змішування за
             // альфою, mix(колір, s, a) (ГІПОТЕЗА: стани EAGL не розібрано; додавання давало вдвічі яскравіші плями, ніж на
             // кадрі оригіналу з сірою 356 — дах 163 на тлі ≈ 90 саме як змішування). v — як у Direct3D (рядки згори).
+            // Лише на фарбі: альфа текстури кузова < 255 — смуги фарби (77…230); 255 — незафарбоване (хром, гума, брезент
+            // `top1`, лампи) — без карти (ГІПОТЕЗА за кадрами 356 у гаражі: брезент матовий чорний, сіре скло на ньому зникло).
             sphere
-              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
+              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a * ( diffuseColor.a < 0.99 ? 1.0 : 0.0 ) ); }'
               : ''
           }
         }
