@@ -1535,7 +1535,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const stuckable = race.started && r.finish === null && (!r.player || autopilot);
         const t = stuckable && Math.abs(r.car.forwardSpeed) < 1 ? (stuck.get(r) ?? 0) + STEP : 0;
         stuck.set(r, t);
-        if (r.car.airTime > 2.5 || r.car.pos[1] < -500 || t > 5) {
+        if (r.car.airTime > 2.5 || r.car.pos[1] < -500 || t > 5 || r.car.needsReset) {
           resetOnPath(r.car);
           stuck.set(r, 0);
         }
@@ -1554,7 +1554,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       }
       car.step(ground, walls);
       simTime += STEP;
-      if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
+      // Перекинулась і не встала сама (`0x40f740`) — на дорогу.
+      if (car.airTime > 2.5 || car.pos[1] < -500 || car.needsReset) resetCar();
       if (missionRun) stepMission();
       return;
     }
@@ -1574,7 +1575,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     c.handbrake = override?.handbrake ?? input.handbrake;
     car.step(ground, walls);
     simTime += STEP;
-    if (car.airTime > 2.5 || car.pos[1] < -500) resetCar();
+    if (car.airTime > 2.5 || car.pos[1] < -500 || car.needsReset) resetCar();
     if (missionRun) stepMission();
   };
   /** Крок випробування: ворота, конуси, розвороти, ліміт часу; результат — на кінці чи провалі. */

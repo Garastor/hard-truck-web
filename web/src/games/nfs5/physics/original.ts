@@ -192,6 +192,13 @@ export class OriginalReplay {
     body.shiftTicks = r.shift_cnt ?? 0;
     car.rpm = r.rpm;
     (car as unknown as { orient(): void }).orient();
+    // Сильно нахилена чи перекинута (вгору·y ≤ 0,7) — повна орієнтація й кутова швидкість (`av_*` — об/с, світ;
+    // ГІПОТЕЗА щодо системи). Дзеркало z: вектори (x, y, −z), псевдовектор ω — (−x, −y, z); «ліво» = −«вправо».
+    const tau = 2 * Math.PI;
+    car.setBody([-r.rt_x, -r.rt_y, r.rt_z], [r.up_x, r.up_y, -r.up_z], [r.fwd_x, r.fwd_y, -r.fwd_z],
+      [-(r.av_x ?? 0) * tau, -r.yaw_rate * tau, (r.av_z ?? 0) * tau]);
+    // Оригінал знову на колесах (поставлений на дорогу) — двигун працює, лічильник перекидання скинуто.
+    if (r.up_y > 0.7) car.revive();
     car.prevPos.splice(0, 3, ...car.pos);
     car.prevQ = car.q;
   }
