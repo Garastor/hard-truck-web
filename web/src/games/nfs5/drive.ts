@@ -49,6 +49,7 @@ import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
 import { RESULT_KEY, type RaceResult } from './fe/career';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
+import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
@@ -225,6 +226,8 @@ interface Flyover {
   keys: Float32Array;
   count: number;
 }
+/** Окремі вузли моделі в заїзді: фари-«віка» (`HeadLight`, суглоб 0x11) — їх піднімає PopupLamps. */
+const POPUP_JOINTS: ReadonlySet<number> = new Set([HEADLIGHT_JOINT]);
 const FLY_KEY = 0x34;
 const FLY_RATE = 28;
 function readFlyovers(crp: Crp): Flyover[] {
@@ -602,6 +605,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // Дах кабріолета гравця — як складено в гаражі (`Car.Roof`, `.CABRIODOWN` оригіналу; суперники — піднятий):
     // `&roof=1|0` в адресі, інакше налаштування меню `nfs5.fe.v1.roof`.
     roofDown: params.has('roof') ? params.get('roof') === '1' : readFeOptions().roof === 1,
+    // Фари-«віка» (стаття `HeadLight`, суглоб 0x11) — окремим вузлом, щоб їх піднімав PopupLamps.
+    extraJoints: POPUP_JOINTS,
     scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
     lod: carLod,
     // Без профілю (портрет 8) оригінал садить водія в шоломі в будь-якому режимі; у порту шолом — лише в Factory Driver
@@ -679,17 +684,23 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const glassPts = windshieldPoints(carCrp);
   const rainDrops = glassPts ? buildRainDrops(glassPts, commonFsh?.images.find((i) => i.name.trim() === 'SPLT') ?? null) : null;
   if (rainDrops) carScene.group.add(rainDrops.object);
-  interface CarFx { glares: CarGlares | null; particles: CarParticles | null }
+  interface CarFx { glares: CarGlares | null; particles: CarParticles | null; popup: PopupLamps; wing: SpeedWing }
   // Відблиски — лише статей вибраного стилю кузова (як у меню, fe/car3d.ts): інакше «турбо»-лампи `GlareReverseTurbo`
   // іншого стилю давали білі точки в ліхтарях.
-  const makeFx = (crpModel: typeof carCrp, group: THREE.Object3D, detail: number, style: typeof carStyle): CarFx => {
+  // Відблиски рухаються зі статтями-суглобами (фари-«віка» 914/928/944 — суглоб 0x11), фари-«віка» піднімаються за
+  // 1 с, коли вмикається світло (`PopupLamps`, §6ю); швидкісне антикрило (морф каналу 2) — вище 80 км/год угору,
+  // нижче 50 — униз за 2 с (`SpeedWing`, 0x438440). Однаково для гравця й суперників.
+  const makeFx = (crpModel: typeof carCrp, look: CarScene, header: Map<string, string> | undefined, detail: number, style: typeof carStyle, raised: boolean): CarFx => {
     const glares = commonFsh ? buildCarGlares(crpModel, commonFsh, false, (a) => inStyle(a, style)) : null;
-    if (glares) group.add(glares.object);
+    if (glares) {
+      glares.joints = look.joints;
+      look.group.add(glares.object);
+    }
     const particles = partSystems && partFsh ? buildCarParticles(partSystems, partFsh, detail) : null;
     if (particles) scene.add(particles.object);
-    return { glares, particles };
+    return { glares, particles, popup: new PopupLamps(look, headlightExtent(header), raised), wing: new SpeedWing(look) };
   };
-  const playerFx = makeFx(carCrp, carScene.group, 1, carStyle);
+  const playerFx = makeFx(carCrp, carScene, tpg.ini.get('header'), 1, carStyle, lightsOn);
 
   // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
   if (damageOn) {
@@ -768,6 +779,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         driver: randomDriver(),
         driverMode,
         lod: carLod,
+        extraJoints: POPUP_JOINTS,
       });
       showNeedles(sc, false);
       const g = carGeometry(sc.group);
@@ -782,7 +794,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       oc.human = false;
       // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
       // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5, opp.style), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc, opp.tpg.ini.get('header'), 0.5, opp.style, nightTrack), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
@@ -2033,15 +2045,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const skidDir = new THREE.Vector3();
   const skidHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
   const updateFx = (c: Car, fx: CarFx, root: THREE.Object3D, wheels: THREE.Object3D[], dt: number, heightPx: number, night: boolean, wet: boolean, skids: CarSkids | null) => {
+    const raise = fx.popup.update(night, dt);
+    fx.wing.update(Math.hypot(c.vel[0], c.vel[2]), simTime * 1000);
     root.updateMatrixWorld();
-    fx.glares?.update(
-      camera,
-      lampIntensities({
-        headlights: night, brake: c.controls.brake > 0.1, reverse: c.gear === -1,
+    if (fx.glares) {
+      const lamps = lampIntensities({
+        headlights: raise > 0, brake: c.controls.brake > 0.1, reverse: c.gear === -1,
         left: false, right: false, hazard: false, time: simTime,
-      }),
-      simTime,
-    );
+      });
+      lamps[0] = lamps[1] = raise;
+      fx.glares.update(camera, lamps, simTime);
+    }
     if (!fx.particles && !skids) return;
     fxFwd.set(0, 0, 1).applyQuaternion(root.quaternion);
     fxVel.set(c.vel[0], c.vel[1], c.vel[2]);
