@@ -868,53 +868,63 @@ export class Car {
   }
 
   /**
-   * Межі траси `.edg`: кузов — три кола вздовж машини радіусом пів ширини. Коло за відрізком виштовхуємо, швидкість у
-   * бік стіни гасимо з відскоком 0,2 і тертям (ГІПОТЕЗА: удари оригіналу не розібрано).
+   * Межі траси `.edg` (`0x495020` → `0x494000` → `0x493f10`). Кути коробки кузова — 4 на всю довжину й 4 на половину
+   * (у оригіналі — низ і верх кузова); промінь від центру до кута, що перетнув ребро, означає удар. Тоді:
+   * - зсув назовні до лінії ребра ×1,01·1,05 (лише в площині XZ);
+   * - нормальна швидкість −v·n = c > 0 обертається з відскоком 0,1 (`v += n·c·1,1`), тертя вздовж стіни немає;
+   * - рискання **задається** (не додається), якщо c < 15 м/с або швидкість уперед < 20 м/с:
+   *   ±0,25·min(|n·вперед|, |n·вправо|) об/с, ззаду ×0,5, знак — від стіни (кут, що вдарився, відходить);
+   * - швидкість ×0,998; сила для пошкоджень 3·c (якщо c < |v|/8 — 3·|v|/12).
+   * ГІПОТЕЗА: перевірку «точка після зсуву на дорозі» (`0x474060`) не відтворено — зсув завжди.
    */
   private collideWalls(walls: Walls): void {
-    const p = this.p;
-    const [w, , len] = p.geo.size;
-    const half = len / 2 - w / 2;
-    const rad = w / 2;
+    const [w, , len] = this.p.geo.size;
+    const W = w / 2, L = len / 2;
     const s = walls.seg;
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    // Момент інерції рискання на одиницю маси: (L² + W²)/12.
-    const inertia = (len * len + w * w) / 12;
+    const rx = -fz, rz = fx; // «вправо» машини (у порту z дзеркальна)
+    const cx = this.pos[0], cz = this.pos[2];
+    const vf0 = this.vel[0] * fx + this.vel[2] * fz;
     this.impact = 0;
-    for (const off of [half, 0, -half]) {
-      const cx = this.pos[0] + fx * off;
-      const cz = this.pos[2] + fz * off;
-      for (const i of walls.near(cx, cz)) {
+    for (const [lf, lr] of [[L, W], [L, -W], [-L, W], [-L, -W], [L / 2, W], [L / 2, -W], [-L / 2, W], [-L / 2, -W]]) {
+      const kx = cx + fx * lf + rx * lr, kz = cz + fz * lf + rz * lr;
+      const dx = kx - cx, dz = kz - cz;
+      for (const i of walls.near(kx, kz)) {
         const o = i * WALL_STRIDE;
-        const ax = s[o], az = s[o + 1], bx = s[o + 2], bz = s[o + 3];
-        const ex = bx - ax, ez = bz - az;
-        const len2 = ex * ex + ez * ez;
-        if (len2 < 1e-6) continue;
-        const t = Math.max(0, Math.min(1, ((cx - ax) * ex + (cz - az) * ez) / len2));
-        if (Math.abs(s[o + 4] + (s[o + 5] - s[o + 4]) * t - this.pos[1]) > WALL_HEIGHT) continue;
-        let nx = cx - (ax + ex * t), nz = cz - (az + ez * t);
-        const dd = Math.hypot(nx, nz);
-        if (dd >= rad || dd < 1e-6) continue;
-        nx /= dd;
-        nz /= dd;
-        this.pos[0] += nx * (rad - dd);
-        this.pos[2] += nz * (rad - dd);
-        const rx = fx * off, rz = fz * off;
-        const pvx = this.vel[0] + this.yawRate * rz;
-        const pvz = this.vel[2] - this.yawRate * rx;
-        const vn = pvx * nx + pvz * nz;
-        if (vn >= 0) continue;
-        const j = -1.2 * vn * 0.6;
-        const tx = -nz, tz = nx;
-        const vt = pvx * tx + pvz * tz;
-        const jt = Math.max(-0.3 * j, Math.min(0.3 * j, -vt * 0.3));
-        const ix = nx * j + tx * jt, iz = nz * j + tz * jt;
-        this.vel[0] += ix;
-        this.vel[2] += iz;
-        this.yawRate += ((rz * ix - rx * iz) / inertia) * 0.5;
-        this.impact = Math.max(this.impact, j);
-        // Пошкодження від стіни: сила 3·|v·n| (0x498380).
-        this.damage?.hit(nx, nz, this.yaw, -3 * vn);
+        const ax = s[o], az = s[o + 1], ex = s[o + 2] - ax, ez = s[o + 3] - az;
+        const den = dx * ez - dz * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        // Перетин відрізків центр→кут і A→B.
+        const t = ((ax - cx) * ez - (az - cz) * ex) / den;
+        const u = ((ax - cx) * dz - (az - cz) * dx) / den;
+        if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+        if (Math.abs(s[o + 4] + (s[o + 5] - s[o + 4]) * u - this.pos[1]) > WALL_HEIGHT) continue;
+        // Нормаль ребра в бік центру машини.
+        const el = Math.hypot(ex, ez);
+        let nx = -ez / el, nz = ex / el;
+        if (nx * (cx - ax) + nz * (cz - az) < 0) (nx = -nx), (nz = -nz);
+        const c = -(this.vel[0] * nx + this.vel[2] * nz);
+        if (c <= 0) continue;
+        // Кут до лінії ребра: глибина = (A − K)·n.
+        const depth = (ax - kx) * nx + (az - kz) * nz;
+        const v = approxLen(this.vel[0], this.vel[2]);
+        const force = c >= 0.125 * v ? 3 * c : (3 * v) / 12;
+        this.vel[0] += nx * c * 1.1;
+        this.vel[2] += nz * c * 1.1;
+        this.pos[0] += nx * depth * 1.01 * 1.05;
+        this.pos[2] += nz * depth * 1.01 * 1.05;
+        if (c < 15 || vf0 < 20) {
+          const a = nx * fx + nz * fz, b = nx * rx + nz * rz;
+          let m = Math.min(Math.abs(a), Math.abs(b)) * 0.25;
+          if (a >= 0) m = (b > 0 ? -m : m) * 0.5;
+          else if (b < 0) m = -m;
+          // Оригінал: додатне рискання — праворуч, у порту yawRate (рад/с) зі зворотним знаком. Запис 114308: удар на
+          // 78 с (передній лівий кут, m = 0,075 об/с) — +0,52 рад/с, як тут.
+          this.yawRate = -2 * Math.PI * m;
+        }
+        for (let k = 0; k < 3; k++) this.vel[k] *= 0.998;
+        this.impact = Math.max(this.impact, c);
+        this.damage?.hit(nx, nz, this.yaw, force);
       }
     }
   }
