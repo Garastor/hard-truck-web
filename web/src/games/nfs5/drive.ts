@@ -181,6 +181,12 @@ type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
  * Кут огляду всіх видів гравця: 37,5° — половина ГОРИЗОНТАЛЬНОГО кута (`0x627ed8`), тобто 75° по горизонталі на будь-
  * якому екрані (кадри «Вигляду» на Alps збіглися з оригіналом). three.js задає вертикальний кут — рахуємо з пропорції.
  */
+/**
+ * Телефон (дотик): камера переслідування далі назад і трохи вище — на широкому екрані горизонтальний кут 75° дає
+ * малий вертикальний, і низ машини обрізався (власна адаптація на прохання користувача), м.
+ */
+const PHONE_CAM_BACK = 1.3;
+const PHONE_CAM_UP = 0.3;
 const camFov = (aspect: number) => (2 * Math.atan(Math.tan((37.5 * Math.PI) / 180) / Math.max(aspect, 0.1)) * 180) / Math.PI;
 
 /**
@@ -1738,8 +1744,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       // Близько — режим 2 (0; 1,15; −3,3), далеко — режим 3 (0; 1,35 + 0,25; −4,5), обидва мінус пів довжини машини.
       // Режим 3 — варіант 1: схил траси піднімає камеру на Δ/3 у межах [0,25; 1] (тут — нижня межа, ГІПОТЕЗА),
       // горизонтальне згладжування clamp(s/900; 0,02; 0,1). Записи 225753 (режим 2) і 230117 (режим 3) — до 4 см.
-      const z = (far ? -4.5 : -3.3) - geo.size[2] / 2;
-      camWant.set(0, far ? 1.35 + 0.25 : 1.15, z).applyQuaternion(q);
+      const phoneCam = matchMedia('(pointer: coarse)').matches;
+      const z = (far ? -4.5 : -3.3) - geo.size[2] / 2 - (phoneCam ? PHONE_CAM_BACK : 0);
+      camWant.set(0, (far ? 1.35 + 0.25 : 1.15) + (phoneCam ? PHONE_CAM_UP : 0), z).applyQuaternion(q);
       const ticks = dt * 64;
       if (!camInit) {
         camOff.copy(camWant);
