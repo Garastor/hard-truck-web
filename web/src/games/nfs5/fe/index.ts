@@ -1358,8 +1358,8 @@ export async function runFrontEnd(
   const needPlayer = (then: () => void) => {
     if (profile()) return then();
     afterPlayer = then;
-    say(OWN.playerNeed);
     void show('players');
+    say(OWN.playerNeed);
   };
   const openCareer = () => {
     if (!cs) {
@@ -1527,10 +1527,12 @@ export async function runFrontEnd(
           if (!cs.garage.some((o) => o.carId === c.id)) cs.garage.push({ carId: c.id, color: 0, paid: 0 });
           if (cs.current < 0) cs.current = 0;
           saveCareer(cs);
-          say(`${c.name}: ${OWN.factPrizeTaken}`);
         }
-        if (fs?.prizes.length) return void show('fprize', false);
-        return factoryHub();
+        // Повідомлення — після переходу (show прибирає повідомлення попереднього екрана).
+        if (fs?.prizes.length) void show('fprize', false);
+        else factoryHub();
+        if (fs && c) say(`${c.name}: ${OWN.factPrizeTaken}`);
+        return;
       }
       if (cb === 'FACTORYDRIVERDONECONFIRM') {
         stack.length = 0;
@@ -1776,6 +1778,8 @@ export async function runFrontEnd(
     return null;
   };
   async function show(name: ScreenName, push = true): Promise<void> {
+    // Повідомлення належить екрану, де з'явилось (результат завдання — екрану Factory Driver): з переходом зникає.
+    if (name !== current) toast = null;
     if (push) stackedScreen.set(name, navOffset > 0);
     navOffset = 0;
     if (push) playSfx(SFX.screen);
