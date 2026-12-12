@@ -9,7 +9,7 @@ const has = existsSync(DIR + '901.crp');
 
 describe('NFS5: колеса машини за стилем', () => {
   it.skipIf(!has)('стилі з варіантами коліс (WheelFront1…): 4 вузли WheelFront/WheelRear окремо від кузова', () => {
-    for (const [car, styles] of [['901', [0, 1, 6]], ['964', [0, 6]], ['gt2', [0]]] as const) {
+    for (const [car, styles] of [['901', [0, 1, 6]], ['964', [0, 6]], ['gt2', [0]], ['996', [0, 1, 2, 3, 4]], ['gt3', [0]]] as const) {
       const crp = parseCrp(new Uint8Array(readFileSync(`${DIR}${car}.crp`)));
       const tpg = parseTpg(new Uint8Array(readFileSync(`${DIR}${car}.tpg`)));
       for (const s of styles) {
