@@ -775,7 +775,8 @@ export class ScreenPainter {
     const ticks = layNum(it, `${k}totalticks`, 0);
     // Тіки — *гіпотеза*: 60 за секунду; кадри по колу.
     const n = b - a + 1;
-    if (n > 1 && ticks > 0) st.animate?.();
+    // Кадр спрайта триває ticks/n тактів (60 за с): довший за 1/20 с — досить повільної частоти меню.
+    if (n > 1 && ticks > 0) (ticks / n / 60 >= 0.05 ? st.animateSlow : st.animate)?.();
     const frame = n > 1 && ticks > 0 ? a + (Math.floor((st.time * 60) / Math.max(1, ticks / n)) % n) : a;
     const s = sh.get(frame) ?? sh.get(a);
     if (!s) return;
