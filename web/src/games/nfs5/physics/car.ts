@@ -490,6 +490,9 @@ export class Car {
 
     // Кермо: наздоганяє введення ≤12 од./тік; кут коліс — від швидкості.
     let want = -c.steer * 127;
+    // Ухил дороги (`0x49dd20`): до керма додається round(g_бік·8), ±64 — бічна складова тяжіння в площині дороги
+    // (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82).
+    want += Math.max(-64, Math.min(64, Math.round(-G * ly * 8)));
     const dmg = this.damage;
     this.ticks++;
     if (dmg) {
@@ -550,11 +553,12 @@ export class Car {
     const aero = this.damage ? Math.max(0, 1 - this.damage.aero * 0.005) : 1;
     this.gravityK = 1.16 + (vf > 5 && this.bodyUpDot(u) > 0.939 ? 8 * aero * p.downforceRear * vf : 0);
     if (vf > 5) {
-      // ГІПОТЕЗА: притискна сила ×base (інакше f51·0,001·v мізерна).
-      lim[0] += (aero * p.downforceFront * vf * base) / 2;
-      lim[1] += (aero * p.downforceFront * vf * base) / 2;
-      lim[2] += (aero * p.downforceRear * vf * base) / 2;
-      lim[3] += (aero * p.downforceRear * vf * base) / 2;
+      // Притискна сила `f51·0,001·v` (як в оригіналі — мала: у записі 114308 сума меж коліс ≈18,5 від місця до
+      // 180 км/год; з колишнім ×base порт мав +12 % зчеплення на 120–180 км/год). Поділ на колеса осі — ГІПОТЕЗА.
+      lim[0] += (aero * p.downforceFront * vf) / 2;
+      lim[1] += (aero * p.downforceFront * vf) / 2;
+      lim[2] += (aero * p.downforceRear * vf) / 2;
+      lim[3] += (aero * p.downforceRear * vf) / 2;
     }
     if (this.damage) {
       const k = Math.max(0, 1 - this.damage.tires * 0.005);
