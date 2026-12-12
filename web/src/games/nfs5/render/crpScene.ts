@@ -672,6 +672,37 @@ export function carPages(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: Tp
   return pageCanvases(crp, tpg, shared, style, look).textures;
 }
 
+/**
+ * Варіант «слота» (`textureK`, напр. 13 — диски коліс), якого в машини немає: без `CarLook.options` порт бере 0, а в
+ * 944 є лише диски 1…5 (`whf1…5`, `whg1…5`) — диски не малювались зовсім, на місці коліс лишались шини й арки.
+ * Немає жодної картинки вибраного варіанта — береться найменший наявний. ГІПОТЕЗА: як оригінал вибирає типові диски,
+ * не з'ясовано (варіант — встановлена деталь тюнінгу).
+ */
+function slotFallback(tpg: Tpg, files: (Fsh | undefined)[], look: CarLook): CarLook {
+  const have = new Map<number, Set<number>>();
+  files.forEach((fsh, i) => {
+    for (const im of fsh?.images ?? []) {
+      const sec = tpg.ini.get(`file${i + 1}.${im.name.trim().toLowerCase()}`);
+      const count = Number(sec?.get('count') ?? 0);
+      for (let j = 1; j <= count; j++) {
+        const slot = sec!.get(`texture${j}`);
+        if (slot === undefined) continue;
+        const set = have.get(Number(slot)) ?? new Set<number>();
+        set.add(Number(sec!.get(`type${j}`) ?? 0));
+        have.set(Number(slot), set);
+      }
+    }
+  });
+  let options: Map<number, number> | null = null;
+  for (const [slot, types] of have) {
+    const cur = look.options?.get(slot) ?? 0;
+    if (types.has(cur)) continue;
+    options ??= new Map(look.options ?? []);
+    options.set(slot, Math.min(...types));
+  }
+  return options ? { ...look, options } : look;
+}
+
 interface PageCanvases {
   canvases: HTMLCanvasElement[];
   textures: (THREE.CanvasTexture | null)[];
@@ -708,9 +739,13 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
   const PAINTED = /^(exterior|interior|extint)\.fsh$/i;
   // Номери — текстом поверх своїх картинок (0x444880), перед копіюванням дзеркальних сторінок.
   const decals: { page: number; x: number; y: number; w: number; h: number; draw: (px: Uint8ClampedArray, w: number) => void }[] = [];
-  tpg.files.forEach((f, i) => {
+  const parsed = tpg.files.map((f, i) => {
     const raw = crp.fsh.get(i);
-    const fsh = f.global !== null ? shared.get(f.name.toLowerCase()) : raw ? parseFsh(raw) : undefined;
+    return f.global !== null ? shared.get(f.name.toLowerCase()) : raw ? parseFsh(raw) : undefined;
+  });
+  look = slotFallback(tpg, parsed, look);
+  tpg.files.forEach((f, i) => {
+    const fsh = parsed[i];
     const page = canvases[f.page];
     if (!fsh || !page) return;
     const g = page.getContext('2d')!;
