@@ -130,6 +130,8 @@ const REV_YELLOW = 0.75;
 const REV_RED = 0.9;
 /** Одиниці швидкості — праворуч від числа, меншим шрифтом (частка від шрифту значень). */
 const UNIT_K = 0.55;
+/** Цифри швидкості на смужці телефона — більші за решту значень. */
+const SPEED_BIG = 1.22;
 /** Проміжок між двома блоками смужки (швидкість з обертами — і решта), одиниці табла. */
 const BLOCK_GAP = 8;
 /** Швидкість спаду смужки обертів після перемикання вгору, 1/с (≈ 0,1 с до цілі; власне, прохання користувача). */
@@ -577,7 +579,8 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   const style = STRIP_STYLE;
   const valueFont = big;
   /** `fit` — шаблон найширшого значення («888», «88:88.88»): ширина клітинки від нього, цифри — праворуч у ній. */
-  type Cell = { label?: string; value?: string; fit?: string; unit?: string; rev?: number };
+  /** `big` — множник розміру цифр значення (швидкість на телефоні — більша, відгук користувача). */
+  type Cell = { label?: string; value?: string; fit?: string; unit?: string; rev?: number; big?: number };
   // Найширша цифра шрифту: шаблон міряється нею, тож ширина не залежить від того, які цифри зараз (не «сіпається»).
   const digitW = Math.max(...'0123456789'.split('').map((d) => valueFont.measure(d)));
   const fitW = (t: string) => t.split('').reduce((a, ch) => a + (ch >= '0' && ch <= '9' ? digitW : valueFont.measure(ch)), 0);
@@ -594,7 +597,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   };
   const cellW = (c: Cell, k: number) => {
     if (c.rev !== undefined) return REV_W;
-    return (c.label ? big.measure(c.label) + 5 : 0) + valueW(c) * k + (c.unit ? 3 + big.measure(c.unit) * UNIT_K * (k / style.k) * 1.6 : 0);
+    return (c.label ? big.measure(c.label) + 5 : 0) + valueW(c) * k * (c.big ?? 1) + (c.unit ? 3 + big.measure(c.unit) * UNIT_K * (k / style.k) * 1.6 : 0);
   };
   const blockW = (cells: Cell[], k: number) => cells.reduce((a, c) => a + cellW(c, k), 0) + STRIP_GAP * (cells.length + 1);
   const drawBlock = (x: number, cells: Cell[], k: number) => {
@@ -603,7 +606,6 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     panel(r);
     hline(r.x, r.x + r.w, r.y + r.h - 1, style.line);
     const vf = valueFont;
-    const vh = vf.height * k;
     let cx = r.x + STRIP_GAP;
     cells.forEach((c, i) => {
       if (c.rev !== undefined) {
@@ -634,12 +636,14 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
           big.draw(ctx, c.label, tx, Math.round(r.y + (r.h - big.height) / 2), style.label);
           tx += big.measure(c.label) + 5;
         }
+        const kv = k * (c.big ?? 1);
+        const vh = vf.height * kv;
         const vy = Math.round(r.y + (r.h - vh) / 2);
         // Значення — праворуч у своїй фіксованій ширині (одиниці й риски не рухаються).
-        const vw = valueW(c) * k;
+        const vw = valueW(c) * kv;
         ctx.save();
-        ctx.translate(Math.round(tx + vw - fitW(c.value ?? '') * k), vy);
-        ctx.scale(k, k);
+        ctx.translate(Math.round(tx + vw - fitW(c.value ?? '') * kv), vy);
+        ctx.scale(kv, kv);
         drawTabular(c.value ?? '', style.value);
         ctx.restore();
         tx += vw;
@@ -726,9 +730,10 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
         const vw = W / L.s;
         const x0 = s.damage ? at.damage.x + at.damage.w + 4 : 4;
         const x1 = zones.top && zones.top.left + zones.top.right > W ? Math.min(vw - 4, (zones.top.left - 6) / L.s) : vw - 4;
+        // Оберти, потім швидкість — ближче до центру екрана, цифри на 22 % більші (відгук користувача).
         const left: Cell[] = [
-          { value: String(Math.round(kmh)), fit: '888', unit: units === 'kmh' ? 'км/год' : 'миль/год' },
           { rev: Math.max(0, revShown(s, clock)) / (opts.redline || 8000) },
+          { value: String(Math.round(kmh)), fit: '888', unit: units === 'kmh' ? 'км/год' : 'миль/год', big: SPEED_BIG },
         ];
         // Шаблони — за найбільшими значеннями (передача R/N/1–6, до 99 кіл і машин, час до 99 хв).
         const nn = (n: number | undefined) => (n !== undefined && n >= 10 ? '88' : '8');
