@@ -26,16 +26,16 @@ import { useScreenColors } from './render/screenColors';
 import { parseCrp, type Crp } from './formats/crp';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseFlareDat } from './formats/flareDat';
-import { parseTpg } from './formats/tpg';
+import { parseTpg, type Tpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
 import { loadPaintKit } from './render/carPaint';
 import { articleTypeCode, buildCar, buildTrack, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
-import type { CarDriver, DriverView } from './render/carDriver';
+import { randomDriver, type CarDriver, type DriverMode, type DriverView } from './render/carDriver';
 import type { ClrSection } from './formats/clr';
 import { createHud, type Hud } from './ui/hud';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
-import { currentPlayerName } from './fe/profiles';
+import { currentPlayerName, currentProfile } from './fe/profiles';
 import { initMusic, pauseMusic, playMusic, resumeMusic, stopMusic, volumes } from './fe/music';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
@@ -159,10 +159,46 @@ export interface DriveOptions {
 
 type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
 /**
- * Кут огляду всіх видів гравця: півкут 37,5° (`0x627ed8`), сталий. ГІПОТЕЗА: кут горизонтальний для 4 : 3 — у
- * three.js (вертикальний) це 2·atan(tan 37,5°·¾) ≈ 59,8°; ширший екран бачить більше по горизонталі.
+ * Кут огляду всіх видів гравця: 37,5° — половина ГОРИЗОНТАЛЬНОГО кута (`0x627ed8`), тобто 75° по горизонталі на будь-
+ * якому екрані (кадри «Вигляду» на Alps збіглися з оригіналом). three.js задає вертикальний кут — рахуємо з пропорції.
  */
-const CAM_FOV = (2 * Math.atan(Math.tan((37.5 * Math.PI) / 180) * 0.75) * 180) / Math.PI;
+const camFov = (aspect: number) => (2 * Math.atan(Math.tan((37.5 * Math.PI) / 180) / Math.max(aspect, 0.1)) * 180) / Math.PI;
+
+/**
+ * Центр машини оригіналу (`car+0x330`) над центром коліс порту, м. Оригінал ставить центр на половині габариту моделі
+ * h (`car+0x3ac`), найнижчі точки меж кузова `BndP` (блоки `Bn` у .crp: 8 байт заголовка, далі записи по 16 —
+ * x, y, z, 1) лягають на дорогу; порт — центр коліс на висоті радіуса. Для 996: 0,722 − 0,16 − 0,31 ≈ 0,25 (записи
+ * 225753: центр на 0,55–0,59 над точками).
+ */
+function originLift(crp: Crp, group: THREE.Object3D, wheelRadius: number): number {
+  // Габарит — кузов без коліс, протектора й тіней (колеса в порту виходять нижче нуля моделі).
+  const box = new THREE.Box3();
+  for (const ch of group.children) if (!/^(Wheel|Tread)/.test(ch.name)) box.union(new THREE.Box3().setFromObject(ch));
+  if (box.isEmpty()) return 0;
+  const h = (box.max.y - box.min.y) / 2;
+  const dv = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
+  let front = Infinity, rear = Infinity;
+  for (const m of crp.misc) {
+    if (m.tag !== 'Bn') continue;
+    for (let o = 8; o + 16 <= m.length; o += 16) {
+      const y = dv.getFloat32(m.offset + o + 4, true), z = dv.getFloat32(m.offset + o + 8, true);
+      if (!Number.isFinite(y) || Math.abs(y) > 5) continue;
+      if (z >= 0) front = Math.min(front, y);
+      else rear = Math.min(rear, y);
+    }
+  }
+  if (!Number.isFinite(front) || !Number.isFinite(rear)) return 0;
+  return Math.max(0, Math.min(0.6, h - (front + rear) / 2 - wheelRadius));
+}
+
+/** Вектор `a,b,c` з `[header]` .tpg машини (стиль кузова перекриває: `<ключ>style<n>`, `0x441a10`). */
+function tpgVec(tpg: Tpg, key: string, style: number): [number, number, number] | null {
+  const hdr = tpg.ini.get('header');
+  const raw = hdr?.get(`${key}style${style}`) ?? hdr?.get(key);
+  if (!raw) return null;
+  const v = String(raw).split(',').map(Number);
+  return v.length === 3 && v.every(Number.isFinite) ? [v[0], v[1], v[2]] : null;
+}
 /** Машин трафіку в тест-драйві (0x4fc0b0). */
 export const TEST_DRIVE_TRAFFIC = 5;
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
@@ -483,13 +519,22 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Перегони (є суперники чи заїзд випробування з суперниками) — машини з гоночними номерами: гравець 1, суперники
   // 2…8 по черзі старту (ГІПОТЕЗА: як оригінал роздає номери, не знайдено). Знак гравця — ім'я профілю, як в оригіналі.
   const racing = !testDrive && (oppWanted > 0 || missionRace) && path.pts.length > 1;
+  // Водій (render/carDriver.ts): варіант за портретом профілю меню (8 — не вибрано); у Factory Driver (місія) — шолом.
+  const driverMode: DriverMode = mission ? 'factory' : 'normal';
   const carScene = buildCar(carCrp, tpg, carStyle, shared, {
     paint: paint ? { section: paint, license: currentPlayerName() || null, raceNumber: racing ? 1 : null } : null,
     race: racing,
     scratches: await loadScratches(opts.car, paint),
     lod: carLod,
+    driver: currentProfile()?.picture ?? 8,
+    driverMode,
   });
   const { geo, wheelNodes, views } = carGeometry(carScene.group);
+  // Камери оригіналу відкладено від його центру машини (вище за центр коліс порту на lift), око кабіни — з .tpg
+  // (`drivercampos`/`drivercamrot`, типово (−0,36; 0,4; −0,25) і 0°; x оригіналу — праворуч, у порту + — ліворуч).
+  const lift = originLift(carCrp, carScene.group, geo.wheelRadius);
+  const camEyePos = tpgVec(tpg, 'drivercampos', opts.style) ?? [-0.36, 0.4, -0.25];
+  const camEyeRot = tpgVec(tpg, 'drivercamrot', opts.style) ?? [0, 0, 0];
   const sim = parseSim(simRaw);
   // Деталі (physics/parts.ts): гравцю — `parts`, суперникам — `opponentParts[i]`; ім'я AI вимикає їх для 959/928/GT2/GT3.
   const playerPartIds = opts.parts ?? parseIdList(params.get('parts'));
@@ -630,6 +675,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         paint: color ? { section: color, raceNumber: i + 2 } : null,
         race: true,
         scratches: await loadScratches(opp.name, color),
+        driver: randomDriver(),
+        driverMode,
         lod: carLod,
       });
       showNeedles(sc, false);
@@ -873,6 +920,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   /** Відстаючий зсув камера − машина у світі (`0x627e88`) і тіки після зміни виду (усталення 50 тіків). */
   const camOff = new THREE.Vector3();
   const camWant = new THREE.Vector3();
+  const camOrigin = new THREE.Vector3();
   const camEye = new THREE.Vector3();
   let camSettle = 0;
   let camInit = false;
@@ -1340,23 +1388,25 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const minLen = 4.94;
       const len = camOff.length();
       if (camSettle >= 50 && len > 1e-3 && len < minLen) camOff.multiplyScalar(minLen / len);
-      camPos.copy(carRoot.position).add(camOff);
+      camOrigin.set(0, lift, 0).applyQuaternion(q).add(carRoot.position);
+      camPos.copy(camOrigin).add(camOff);
       // Земля під камерою — не нижче +1 м (`0x464330`, лише для кадру; стан відставання не змінюється).
       const g = ground.height(camPos.x, camPos.z, camPos.y + 2, { y: 0, nx: 0, ny: 1, nz: 0, material: 0 });
       if (g && camPos.y < g.y + 1) camPos.y = g.y + 1;
       camera.position.copy(camPos);
       camera.up.set(0, 1, 0);
       // Погляд (`0x464bf0`): уперед = (машина − камера)·0,25, y += 0,325 (режими 2–4); «верх» світовий.
-      camEye.copy(carRoot.position).sub(camPos).multiplyScalar(0.25);
+      camEye.copy(camOrigin).sub(camPos).multiplyScalar(0.25);
       camEye.y += 0.325;
       camera.lookAt(camEye.add(camPos));
-      camera.fov = CAM_FOV;
+      camera.fov = camFov(camera.aspect);
     } else {
-      // Точки з моделі (carGeometry) у систему центру мас; матриця — повна копія кузова (з креном і тангажем).
-      // Бампер/капот (режим 0) — жорстко; кабіна (режим 1, `0x461a30`) — око відстає: зсув += (R·око − зсув)·
-      // {0,2; 0,2; 0,5} за тік (x, y, z світу).
-      const local = (camMode === 'hood' ? views.hood : views.eye).clone().add(carScene.group.position);
-      camWant.copy(local.applyQuaternion(q));
+      // Від центру оригіналу; матриця — повна копія кузова (з креном і тангажем). Капот (режим 0, `0x461d50`) —
+      // (0; 0,4; 0,9), жорстко; кабіна (режим 1, `0x461a30`) — око з .tpg, відстає: зсув += (R·око − зсув)·
+      // {0,2; 0,2; 0,5} за тік (x, y, z світу). Записи 225753: обидві точки збігаються до 1 см.
+      if (camMode === 'hood') camWant.set(0, lift + 0.4, 0.9);
+      else camWant.set(-camEyePos[0], lift + camEyePos[1], camEyePos[2]);
+      camWant.applyQuaternion(q);
       if (camMode === 'cockpit' && camInit) {
         const t = dt * 64;
         camOff.x += (camWant.x - camOff.x) * (1 - 0.8 ** t);
@@ -1366,7 +1416,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camInit = camMode === 'cockpit';
       camera.position.copy(camOff).add(carRoot.position);
       camera.quaternion.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI));
-      camera.fov = CAM_FOV;
+      // drivercamrot.x — нахил униз, ° (996: 2,35°; запис 2,2°). Решту компонент (усі 0) не застосовуємо.
+      if (camMode === 'cockpit' && camEyeRot[0]) camera.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (-camEyeRot[0] * Math.PI) / 180));
+      camera.fov = camFov(camera.aspect);
     }
     // Водій «Вигляду» (render/carDriver.ts): з кабіни — кисті, з капота — нікого, ззовні — тіло з нахилами.
     if (carScene.driverRig) driveRider(carScene.driverRig, car, playerRider, dt, camMode === 'cockpit' ? 'cockpit' : camMode === 'hood' ? 'none' : 'outside');
@@ -1375,10 +1427,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // Стрілки приладів (суглоби 11, 12) видно лише з салону: інакше — 2 зайві виклики малювання.
     showNeedles(carScene, camMode === 'cockpit');
     camera.near = camMode === 'cockpit' ? 0.02 : 0.2;
-    // Кермо й стрілки салону (суглоби 5, 11, 12). Кермо — від положення керма гри (±127 од.): повний поворот —
-    // ±135° (ГІПОТЕЗА; додатний — ліворуч, як і steerUnits).
+    // Кермо й стрілки салону (суглоби 5, 11, 12). Кермо — від положення керма гри (±127 од.): кут повного повороту
+    // з кадрів кистей водія («Вигляд», CarScene.steerTurn), додатний — ліворуч, як і steerUnits.
     setCockpit(carScene, {
-      steer: (car.steerUnits / 127) * 2.36,
+      steerInput: car.steerUnits / 127,
       needles: gauges ? cockpitNeedles(gauges, car.displayRpm, Math.abs(car.forwardSpeed)) : undefined,
     });
     camera.updateProjectionMatrix();
