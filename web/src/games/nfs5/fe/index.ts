@@ -56,7 +56,7 @@ import {
 } from './profiles';
 import { loadKnockout, newKnockout, saveKnockout, settleKnockout, type KnockoutField, type KnockoutState } from './knockout';
 import { parsePer, pickPersonalities } from '../formats/per';
-import { colorList, intRgb, normSlots, pickColor, rgbInt, type ColorSlots, type Rgb } from './paint';
+import { colorList, intRgb, normSlots, pickColor, plateText, rgbInt, type ColorSlots, type Rgb } from './paint';
 import { ColorEditor } from './colorEditor';
 import { imageCanvas } from './assets';
 import type { DrivePaint } from '../driveUrl';
@@ -577,7 +577,7 @@ export async function runFrontEnd(
     const bodyV = custom ?? own?.body;
     const body = bodyV !== undefined && bodyV !== null ? intRgb(bodyV) : rgbOf(base?.body);
     if (!body) return null;
-    const license = profile()?.name ?? null;
+    const license = plateText(profile()?.name);
     // Без машини гаража (швидкі перегони, салон, тест-драйв): S1/S2 і салон — запис палітри 0, без смуг і номера
     // (0x4ee3b0: пакет 0, номер −1) — смуги й номер вибираються лише у фарбуванні кар'єри.
     if (!o) {
@@ -1306,7 +1306,10 @@ export async function runFrontEnd(
     car3dB.destroy();
     menuRoom.destroy();
     const oppCars = eventOpponentCars(e);
+    // Ера події для екрана завантаження (0x4a4a70: класична → 1, золота → 2, сучасна → 3; бонусні клуби — так само).
+    const eraIdx = Math.max(ERAS.indexOf(e.era as (typeof ERAS)[number]), CLUBS.indexOf(e.era as (typeof CLUBS)[number]));
     start({
+      era: 1 + (eraIdx >= 0 ? eraIdx : cs.era),
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse, ...drivePaint(carPaint(c, o.color, o)),
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       // Складність — події, не гравця: в оригіналі кар'єра не має вибору складності (лише Tournament(DIFFICULTY) події).
