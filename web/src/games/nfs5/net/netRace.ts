@@ -3,13 +3,15 @@
  * `Racer.remote`: без водія й фізики, стан щокроку — з `RemoteTrack` (запізнення 0,1 с, Ерміт, slerp, передбачення до
  * 0,3 с). Своя машина — щокроку в мережу (`packFleet`). Відлік чекає, поки трасу завантажать усі (`loaded` → `go`).
  * Фініш — `finish` усім; результати — таблиця їзди, кнопка «до лобі» — назад у лобі тієї самої сесії.
+ * Боти (`NetBot`) — суперники після машин гравців: у господаря їх веде водій гонки, як у швидких перегонах, і їхній
+ * стан іде в його пакеті з номерами `BOT_ID + k`; у гостей вони — такі самі машини з мережі.
  */
 import * as THREE from 'three';
 import { STEP, type Car } from '../physics/car';
 import type { Racer } from '../race/race';
 import { formatTime } from '../fe/records';
 import type { DriveNet, DriveNetCars } from './hooks';
-import type { NetMessage, NetPlayer } from './peer';
+import { BOT_ID, type NetBot, type NetMessage, type NetPlayer } from './peer';
 import type { NetSession } from './session';
 import { emptyState, FLAG_BRAKE, FLAG_REVERSE, packFleet, readFleet, RemoteTrack, type CarState } from './state';
 
@@ -49,7 +51,9 @@ export class NetRace implements DriveNet {
   private clock = performance.now() / 1000;
   private readonly sample: CarState = emptyState();
   private readonly own: CarState = emptyState();
-  private readonly ownList = [{ id: 0, s: this.own }];
+  private readonly ownList: { id: number; s: CarState }[] = [{ id: 0, s: this.own }];
+  /** Господар: боти, яких веде він сам (стан — у пакеті, фініш — усім). */
+  private readonly hostBots: { id: number; racer: Racer; car: Car; s: CarState; finishSent: boolean }[] = [];
   private readonly q = new THREE.Quaternion();
   private readonly fwd = new THREE.Vector3();
   private readonly ui: HTMLElement[] = [];
@@ -64,9 +68,11 @@ export class NetRace implements DriveNet {
     players: NetPlayer[],
     /** Кінець заїзду: «до лобі», вихід з паузи. */
     private readonly onDone: () => void,
+    /** Боти — суперники після машин гравців (той самий порядок у всіх). */
+    private readonly bots: NetBot[] = [],
   ) {
     this.others = players.filter((p) => p.id !== session.myId);
-    this.names = this.others.map((p) => p.name);
+    this.names = [...this.others.map((p) => p.name), ...bots.map((_, k) => `Бот ${k + 1}`)];
     this.ownList[0].id = session.myId;
   }
 
@@ -80,6 +86,24 @@ export class NetRace implements DriveNet {
       racer.ghost = !this.session.setup.collision;
       racer.name = p.name;
       this.remotes.set(p.id, { id: p.id, racer, car: o.car, root: o.root, track: new RemoteTrack(), gone: false });
+    });
+    const ghost = !this.session.setup.collision;
+    this.bots.forEach((_, k) => {
+      const i = this.others.length + k;
+      const racer = d.race.racers[i];
+      const o = d.opponents[i];
+      if (!racer || !o) return;
+      const id = BOT_ID + k;
+      racer.ghost = ghost;
+      racer.name = this.names[i];
+      if (this.session.host) {
+        const s = emptyState();
+        this.hostBots.push({ id, racer, car: o.car, s, finishSent: false });
+        this.ownList.push({ id, s });
+      } else {
+        racer.remote = true;
+        this.remotes.set(id, { id, racer, car: o.car, root: o.root, track: new RemoteTrack(), gone: false });
+      }
     });
     const me = d.race.racers.find((r) => r.player);
     if (me) me.name = this.session.me.name;
@@ -111,7 +135,7 @@ export class NetRace implements DriveNet {
     else if (m.t === 'finish') {
       const r = this.remotes.get(m.id);
       if (r && Number.isFinite(m.time)) r.racer.finish = m.time;
-      if (r) this.say(`${r.racer.name}: фініш`);
+      if (r && m.id < BOT_ID) this.say(`${r.racer.name}: фініш`);
     } else if (m.t === 'lobby') {
       const r = this.remotes.get(m.id);
       if (r && r.racer.finish === null) this.drop(m.id, 'зійшов');
@@ -137,6 +161,13 @@ export class NetRace implements DriveNet {
     this.clock += STEP;
     if (Math.abs(this.clock - wall) > CLOCK_SNAP) this.clock = wall;
     for (const r of this.remotes.values()) if (!r.gone) this.apply(r);
+    for (const b of this.hostBots) {
+      fill(b.s, b.car, wall);
+      if (b.racer.finish !== null && !b.finishSent) {
+        b.finishSent = true;
+        this.session.send({ t: 'finish', time: b.racer.finish, id: b.id });
+      }
+    }
     this.send(d.car, wall);
     const me = d.race.racers.find((x) => x.player);
     if (me && me.finish !== null && !this.finishSent) {
@@ -216,18 +247,9 @@ export class NetRace implements DriveNet {
     }
   }
 
+  /** Свій стан (у господаря — разом з ботами) — у мережу. */
   private send(c: Car, wall: number): void {
-    const s = this.own;
-    s.time = wall;
-    s.pos.set(c.pos[0], c.pos[1], c.pos[2]);
-    s.quat.set(c.q[0], c.q[1], c.q[2], c.q[3]);
-    s.vel.set(c.vel[0], c.vel[1], c.vel[2]);
-    s.steer = c.steerAngle;
-    s.rpm = c.rpm;
-    let slip = 0;
-    for (const w of c.wheels) if (w.contact) slip = Math.max(slip, w.slip);
-    s.slip = slip;
-    s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0);
+    fill(this.own, c, wall);
     this.session.sendFast(packFleet(this.ownList));
   }
 
@@ -261,6 +283,20 @@ export class NetRace implements DriveNet {
     document.body.append(b);
     this.ui.push(b);
   }
+}
+
+/** Стан машини для пакета. */
+function fill(s: CarState, c: Car, wall: number): void {
+  s.time = wall;
+  s.pos.set(c.pos[0], c.pos[1], c.pos[2]);
+  s.quat.set(c.q[0], c.q[1], c.q[2], c.q[3]);
+  s.vel.set(c.vel[0], c.vel[1], c.vel[2]);
+  s.steer = c.steerAngle;
+  s.rpm = c.rpm;
+  let slip = 0;
+  for (const w of c.wheels) if (w.contact) slip = Math.max(slip, w.slip);
+  s.slip = slip;
+  s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0);
 }
 
 /** Звільнити геометрію, матеріали й текстури сцени заїзду (рендерер спільний для меню й заїздів). */

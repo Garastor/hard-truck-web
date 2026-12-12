@@ -19,7 +19,7 @@ import { currentPlayerName } from '../fe/profiles';
 import type { FeNet, FeNetApi, FeNetFactory } from './hooks';
 import { connectPanel } from './codes';
 import { NetSession } from './session';
-import type { CloseReason, NetCar, NetMessage, NetPlayer, NetSetup } from './peer';
+import { MAX_CARS, type CloseReason, type NetBot, type NetCar, type NetMessage, type NetPlayer, type NetSetup } from './peer';
 import { NetRace } from './netRace';
 import { NET_OWN, NET_UK } from './strings';
 
@@ -34,20 +34,42 @@ const SYNC_EVERY = 400;
 const LAPS = [1, 2, 3, 4, 5, 6, 7, 8];
 /** Екрани лобі: поки відкрито один з них — сесія жива; вийшли нижче (local, protocol, головне) — сесію закрито. */
 const LOBBY = ['mpcreate', 'mpjoin', 'mpsettings', 'mplocation'];
+/** Усі екрани мережевої гри: прив'язки лобі діють лише на них (одиночні екрани мають ті самі `Track1.Laps`…). */
+const NET_SCREENS = [...LOBBY, 'mplocal', 'protocol'];
+/** Ботів найбільше: усі місця решітки, крім господаря. */
+const BOTS_MAX = MAX_CARS - 1;
 
 interface Pref {
   laps: number;
   collision: boolean;
+  bots: number;
 }
 
 function loadPref(): Pref {
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY) ?? 'null') as Partial<Pref> | null;
-    return { laps: LAPS.includes(p?.laps ?? 0) ? p!.laps! : 2, collision: p?.collision !== false };
+    const bots = Math.round(Number(p?.bots ?? 0));
+    return { laps: LAPS.includes(p?.laps ?? 0) ? p!.laps! : 2, collision: p?.collision !== false, bots: bots >= 0 && bots <= BOTS_MAX ? bots : 0 };
   } catch {
-    return { laps: 2, collision: true };
+    return { laps: 2, collision: true, bots: 0 };
   }
 }
+
+/**
+ * Боти на екрані траси (locationMP.lay): «машина суперників» і «суперники» — копії полів QuickRace.lay (секції 5, 6:
+ * ті самі місця на «сходах» праворуч, рядки 15004/15005, підказки 1165/1166), бо мережевий макет оригіналу їх не має.
+ */
+const combo = (index: number, name: string, pos: string, accessor: string, width: number, stem: number, help: number, stringID: number): LayItem => ({
+  index, id: 'NFS5.ComboBoxSlider', name,
+  props: new Map([['state', 'normal'], ['pos', pos], ['stemleftheight', String(stem)], ['offset', '0'], ['accessor', accessor],
+    ['width', String(width)], ['height', '18'], ['selectionboxwidth', String(width)], ['selectionboxmaxheight', '160'],
+    ['transon', 'RIGHT'], ['transoff', 'SAME'], ['nolabel', '0'], ['dropshadow', '1'], ['glintybox', '1'],
+    ['helptext', String(help)], ['stringID', String(stringID)]]),
+});
+const BOT_CAR = combo(991, 'ID_OWN_NETBOTCAR', '428,95', 'OpponentCar.Car(SHORT)', 162, 13, 1165, 15004);
+const BOT_COUNT = combo(992, 'ID_OWN_NETBOTS', '479,119', 'Game.NumOpponents', 152, 27, 1166, 15005);
+/** Складність ботів на settingsMP.lay — поле singleplayer.lay (`Game.Difficutly`, рядок 15707) на вільній сходинці 479,119. */
+const BOT_SKILL = combo(993, 'ID_OWN_NETBOTSKILL', '479,119', 'Game.Difficutly', 152, 27, 1155, 15707);
 
 function netName(): string {
   try {
@@ -109,6 +131,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   });
   const setupOf = (o: Omit<DriveOptions, 'onExit'>): NetSetup => ({
     track: o.track, reverse: o.reverse, laps: pref.laps, damage: o.damage ?? 0, collision: pref.collision,
+    bots: pref.bots, botCar: o.opponentCarId ?? null, difficulty: o.difficulty ?? 1,
   });
 
   /** Вибір меню → сесія: своя машина; господар — ще й заїзд. */
@@ -213,7 +236,11 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     if (session.players.size < 2) return say(NET_OWN.needGuest);
     if (!session.allReady) return say(NET_OWN.notReadyAll);
     sync();
-    void begin(session.start());
+    // Боти — на вільних місцях решітки; машина — вибрана чи як у господаря, кольори — по черзі.
+    const n = Math.max(0, Math.min(session.setup.bots, MAX_CARS - session.players.size));
+    const carId = session.setup.botCar ?? session.me.car?.carId ?? 0;
+    const bots: NetBot[] = Array.from({ length: n }, (_, k) => ({ carId, color: k }));
+    void begin(session.start(bots));
   };
 
   /** Заїзд мережевої гри: меню геть, їзда на цій сторінці; суперники — інші гравці в порядку номерів. */
@@ -243,7 +270,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     const others = order.filter((p) => p.id !== s.myId);
     const mine = order.findIndex((p) => p.id === s.myId);
     const fallback = (p: NetPlayer): NetCar => p.car ?? myCar;
-    const r = new NetRace(s, order, () => void finishRace());
+    const bots = m.bots ?? [];
+    const r = new NetRace(s, order, () => void finishRace(), bots);
     race = r;
     const resultBackup = localStorage.getItem(RESULT_KEY);
     r.onClose = () => {
@@ -259,13 +287,15 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
       track: setup.track, reverse: setup.reverse, laps: setup.laps, damage: setup.damage,
       car: myCar.crp, style: myCar.style, color: myCar.color, ...(myCar.paint ? { paint: myCar.paint } : {}), carId: myCar.carId,
       transmission: myCar.transmission, abs: myCar.abs, traction: myCar.traction,
-      opponents: others.length,
-      opponentCars: others.map((p) => fallback(p).carId),
-      opponentColors: others.map((p) => fallback(p).color),
-      // Без фарби (машина без палітри) — випадкова, як у суперників одиночної гри.
+      // Суперники: машини інших гравців (за номерами), далі боти; решітка — гравці за номерами, боти — позаду.
+      opponents: others.length + bots.length,
+      opponentCars: [...others.map((p) => fallback(p).carId), ...bots.map((b) => b.carId)],
+      opponentColors: [...others.map((p) => fallback(p).color), ...bots.map((b) => b.color)],
+      // Без фарби — з палітри запису за кольором і місцем (зерно однакове в усіх), як у суперників одиночної гри.
       opponentPaints: others.map((p) => fallback(p).paint) as DrivePaint[],
       grid: mine + 1,
-      traffic: 0, cops: false, difficulty: 1,
+      // Складність — для водія ботів (веде їх лише господар).
+      traffic: 0, cops: false, difficulty: setup.difficulty ?? 1,
       net: r,
       onExit: () => void finishRace(),
     };
@@ -314,7 +344,12 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   const onOff = ['вимк.', 'увімк.'];
   /** Списки лобі; undefined — не наш (меню). */
   const netChoice = (screen: string, acc: string): Choice | null | undefined => {
+    if (!NET_SCREENS.includes(screen)) return undefined;
     switch (acc) {
+      case 'Game.NumOpponents': {
+        const n = session?.host === false ? session.setup.bots : pref.bots;
+        return { labels: Array.from({ length: BOTS_MAX + 1 }, (_, i) => (i ? String(i) : NET_OWN.noBots)), index: Math.min(BOTS_MAX, n) };
+      }
       case 'Track1.Laps':
         return { labels: LAPS.map(String), index: Math.max(0, LAPS.indexOf(session?.host === false ? session.setup.laps : pref.laps)) };
       case 'Comms.Positional':
@@ -338,6 +373,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     }
     if (acc === 'Track1.Laps') pref.laps = LAPS[i] ?? pref.laps;
     else if (acc === 'Comms.Collision') pref.collision = i === 1;
+    else if (acc === 'Game.NumOpponents') pref.bots = Math.max(0, Math.min(BOTS_MAX, i));
     savePref();
     lastSync = 0;
     return true;
@@ -450,6 +486,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     return {
       layout(screen: string, layout: Layout) {
         if (screen === 'mpcreate' && !layout.items.includes(INVITE)) layout.items.unshift(INVITE);
+        if (screen === 'mplocation' && !layout.items.includes(BOT_COUNT)) layout.items.unshift(BOT_CAR, BOT_COUNT);
+        if (screen === 'mpsettings' && !layout.items.includes(BOT_SKILL)) layout.items.unshift(BOT_SKILL);
       },
       wrap(screen: string, bind: Bindings): Bindings {
         // Вийшли з лобі нижче (local, protocol, головне меню) — сесію закрито.
@@ -480,7 +518,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
               case 'Comms.Data(TRACKLAPS)':
                 return st ? String(st.laps) : '';
               case 'Comms.Data(POSITIONALUPDATES)':
-                return NET_OWN.race;
+                // Режим і боти господаря (у joingame окремого поля для ботів немає).
+                return st?.bots ? `${NET_OWN.race}, ${NET_OWN.bots}: ${st.bots}` : NET_OWN.race;
               default:
                 return bind.watch?.(acc) ?? '';
             }
@@ -505,6 +544,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
           visible: (it) => {
             // «гараж...» (налаштування машини кар'єри) у мережевій грі — ні: машину вибирає список «машина».
             if (it.name === 'ID_MERGEDLISTCARSETUP') return false;
+            // Складність ботів — вибір господаря: гостю не показувати.
+            if (it === BOT_SKILL) return session?.host !== false;
             return bind.visible ? bind.visible(it) : true;
           },
           custom: (g, it, x, y, hits, st: DrawState) => {

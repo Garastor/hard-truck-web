@@ -42,7 +42,7 @@ export type NetMessage =
   /** Чат лобі (CHATINPUTBOX → CHATDISPLAYBOX): гравець id написав text; від господаря без id — службовий рядок. */
   | { t: 'chat'; id: number; text: string }
   /** Господар почав заїзд: вибір і гравці з машинами в порядку решітки (усі вантажать трасу). */
-  | { t: 'start'; setup: NetSetup; players: NetPlayer[] }
+  | { t: 'start'; setup: NetSetup; players: NetPlayer[]; bots?: NetBot[] }
   /** Гравець id завантажив трасу — готовий до відліку. */
   | { t: 'loaded'; id: number }
   /** Господар: усі завантажились — відлік почався. */
@@ -64,9 +64,27 @@ export interface NetSetup {
   damage: number;
   /** `Comms.Collision`: машини гравців зіштовхуються (true) чи проходять одна крізь одну. */
   collision: boolean;
+  /** Суперники-боти (`Game.NumOpponents` на locationMP): скільки господар хоче; у заїзді — не більше вільних місць. */
+  bots: number;
+  /** Машина ботів — запис `nfs5.car` (`OpponentCar.Car`), null — як у господаря. */
+  botCar: number | null;
+  /** Складність ботів — вибір господаря для швидких перегонів (0…2). */
+  difficulty: number;
 }
 
-export const DEFAULT_SETUP: NetSetup = { track: 'alps', reverse: false, laps: 2, damage: 0, collision: true };
+export const DEFAULT_SETUP: NetSetup = { track: 'alps', reverse: false, laps: 2, damage: 0, collision: true, bots: 0, botCar: null, difficulty: 1 };
+
+/** Бот мережевого заїзду: їде автопілотом у господаря, гостям — стан у пакеті машин з номером `BOT_ID + k`. */
+export interface NetBot {
+  carId: number;
+  /** Номер кольору (`opponentColors`): з ним фарба суперника однакова в усіх (зерно — номер і місце). */
+  color: number;
+}
+
+/** Номер першого бота в пакетах машин (гравці — 0…7). */
+export const BOT_ID = 16;
+/** Машин у заїзді найбільше: гравець + 7 суперників (`drive.ts`, `oppCount`). */
+export const MAX_CARS = 8;
 
 /** Машина гравця: запис `nfs5.car`, модель і стиль (для DriveOptions), фарба, допомога водію. */
 export interface NetCar {

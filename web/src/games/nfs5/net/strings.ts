@@ -67,6 +67,9 @@ export const NET_UK: Record<number, string> = {
 export const NET_OWN = {
   invite: 'запросити...',
   race: 'перегони',
+  /** Боти господаря (поле «суперники» locationMP і рядок режиму в joingame). */
+  bots: 'боти',
+  noBots: 'немає',
   host: 'господар',
   ready: 'готовий',
   notReady: 'не готовий',
