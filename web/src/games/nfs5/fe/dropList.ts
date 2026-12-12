@@ -39,6 +39,9 @@ export interface DropOpts {
   touch: boolean;
   /** Телефон з бічними кнопками (власна адаптація): ще вищі рядки, текст у `BIG_K` раз більший, ширший список. */
   big?: boolean;
+  /** Межі по x (типово сцена 0…640); список від бічної кнопки — уся ширина екрана в координатах макета. */
+  xmin?: number;
+  xmax?: number;
   pick(i: number): void;
 }
 
@@ -57,9 +60,9 @@ const ARROW_H = 13;
 /** Нижня смуга меню (bottombar.lay: прямокутник 0,456) — список не заходить на неї. */
 const FLOOR = 452;
 /** Великий список (`big`): збільшення тексту, висота рядка, найменша ширина. */
-const BIG_K = 1.4;
-const BIG_ROW = 32;
-const BIG_W = 220;
+const BIG_K = 1.6;
+const BIG_ROW = 38;
+const BIG_W = 250;
 
 export class DropList {
   readonly item: LayItem;
@@ -91,7 +94,9 @@ export class DropList {
     }
     this.total = y;
     const w = Math.max(o.w, o.width || o.w, o.big ? BIG_W : 0);
-    this.x = Math.max(0, Math.min(640 - w, o.dir < 0 ? o.x + o.w - w : o.x));
+    const xmin = o.xmin ?? 0;
+    const xmax = o.xmax ?? 640;
+    this.x = Math.max(xmin, Math.min(xmax - w, o.dir < 0 ? o.x + o.w - w : o.x));
     this.w = w;
     let top = o.y + o.h;
     // Телефон: довший список (до нижньої смуги), щоб гортати менше.

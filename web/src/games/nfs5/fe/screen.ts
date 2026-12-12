@@ -203,6 +203,9 @@ const BAR_RAIL: LayItem = { index: -1, id: 'NFS5.RAIL', name: 'ID_RAIL', props: 
 /** Колір табличок (оригінальне місце кнопки на телефоні): темно-сірий, під пальцем — світліший. */
 const PLATE = 0xf02e2e2e;
 const PLATE_HOT = 0xf0505050;
+/** Неактивна табличка й бічна кнопка (як `disabledcolor` кнопок оригіналу — напівпрозорі). */
+const PLATE_OFF = 0x902e2e2e;
+const RAIL_OFF = 0x60bc0000;
 /** Бічні кнопки: висота в одиницях макета (×масштаб сцени — css-пікселі; 44 ≈ 34 css на 812×375), проміжок. */
 const RAIL_H = 64;
 const RAIL_MIN_H = 30;
@@ -216,7 +219,14 @@ const RAIL_FONT_K = 1.45;
 export class ScreenPainter {
   private gouraud = new Map<LayItem, HTMLCanvasElement>();
   /** Кнопки й списки, намальовані табличками в останньому кадрі (`plates`): їх бічні кнопки — `drawRails`. */
-  private railed: { it: LayItem; hit: Hit; combo: boolean }[] = [];
+  private railed: { it: LayItem; hit: Hit; combo: boolean; off?: boolean }[] = [];
+  /** Де намальовано бічну кнопку елемента (список розкривається від неї). */
+  private railRects = new Map<LayItem, { x: number; y: number; w: number; h: number; left: boolean }>();
+
+  /** Бічна кнопка елемента в останньому кадрі (координати макета) чи null. */
+  railRect(it: LayItem): { x: number; y: number; w: number; h: number; left: boolean } | null {
+    return this.railRects.get(it) ?? null;
+  }
 
   constructor(
     private prep: Prepared,
@@ -503,14 +513,15 @@ export class ScreenPainter {
     const hot = st.hover === it && on;
     const sel = on && !!this.bind.selected?.(it);
     // Телефон: видима кнопка з підписом — табличка, натискати — бічною кнопкою.
-    const plate = !!st.plates && on && !!t && (layNum(it, 'maincolor', 0xffbc0000) >>> 24) > 0;
+    // Неактивна (мережева гра, вільна їзда) — бліда табличка й бліда бічна кнопка, без натискання.
+    const plate = !!st.plates && !!t && (layNum(it, 'maincolor', 0xffbc0000) >>> 24) > 0;
     if (plate) {
-      bar(g, it, x, y, w, h, hot ? PLATE_HOT : PLATE);
+      bar(g, it, x, y, w, h, !on ? PLATE_OFF : hot ? PLATE_HOT : PLATE);
       const ty = y + Math.round((h - f.height) / 2);
-      f.draw(g, t, x + 6, ty, sel ? '#ffbb00' : '#ffffff');
+      f.draw(g, t, x + 6, ty, !on ? 'rgba(255,255,255,0.4)' : sel ? '#ffbb00' : '#ffffff');
       const hit: Hit = { x, y, w, h, item: it, help: this.help(it), run: () => this.bind.press(it) };
-      hits.push(hit);
-      this.railed.push({ it, hit, combo: false });
+      if (on) hits.push(hit);
+      this.railed.push({ it, hit, combo: false, off: !on });
       return;
     }
     const argb = !on ? layNum(it, 'disabledcolor', 0x30ff0000) : hot || sel ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000);
@@ -594,13 +605,14 @@ export class ScreenPainter {
   }
 
   /**
-   * Бічні кнопки телефона (власна адаптація): для кожної таблички — червона кнопка у вільній смузі, навпроти неї, з
-   * тонкою лінією до таблички. Сторона — за положенням таблички; якщо всі з одного боку (кнопки по центру) —
+   * Бічні кнопки телефона (власна адаптація): для кожної таблички — червона кнопка у вільній смузі (ліній-зв'язків
+   * немає: користувачеві не сподобались). Сторона — за положенням таблички; якщо всі з одного боку (кнопки по центру) —
    * порівну за порядком згори. Кнопка списку відкриває той самий список; права зона «▸» — наступний варіант по колу.
    * `g` — у координатах макета (x < 0 і x > 640 — поза сценою). Повертає зони натискання.
    */
   drawRails(g: CanvasRenderingContext2D, st: DrawState, area: RailArea): Hit[] {
     const hits: Hit[] = [];
+    this.railRects.clear();
     const items = [...this.railed].sort((a, b) => a.hit.y - b.hit.y || a.hit.x - b.hit.x);
     if (!items.length) return hits;
     const cx = (r: { hit: Hit }) => r.hit.x + r.hit.w / 2;
@@ -625,19 +637,11 @@ export class ScreenPainter {
       list.forEach((r, i) => {
         const y = Math.round(ys[i]);
         const it = r.it;
-        // Лінія-зв'язок: від внутрішнього краю кнопки до краю таблички.
-        const ax = onLeft ? x1 : x0;
-        const bx = onLeft ? r.hit.x : r.hit.x + r.hit.w;
-        g.strokeStyle = 'rgba(255,255,255,0.35)';
-        g.lineWidth = 1;
-        g.beginPath();
-        g.moveTo(ax, y + h / 2);
-        g.lineTo(bx, r.hit.y + r.hit.h / 2);
-        g.stroke();
+        this.railRects.set(it, { x: x0, y, w, h, left: onLeft });
         const hot = st.hover === it || st.open === it;
         const sel = !!this.bind.selected?.(it);
-        bar(g, BAR_RAIL, x0, y, w, h, (hot || sel ? 0xffffbb00 : 0xffbc0000) >>> 0);
-        if (hot) glint(g, x0, y, w, 1, st.time, it.index);
+        bar(g, BAR_RAIL, x0, y, w, h, (r.off ? RAIL_OFF : hot || sel ? 0xffffbb00 : 0xffbc0000) >>> 0);
+        if (hot && !r.off) glint(g, x0, y, w, 1, st.time, it.index);
         const cyc = r.combo ? RAIL_CYCLE_W : 0;
         // Підпис: назва поля (у кнопки — її текст), збільшений шрифт; не влазить — два рядки, далі трикрапка.
         const label = this.str(it);
@@ -657,7 +661,7 @@ export class ScreenPainter {
         g.scale(k, k);
         shown.forEach((t, k) => {
           f.draw(g, t, 1, 1 + k * f.height, 'rgba(0,0,0,0.6)');
-          f.draw(g, t, 0, k * f.height, '#ffffff');
+          f.draw(g, t, 0, k * f.height, r.off ? 'rgba(255,255,255,0.45)' : '#ffffff');
         });
         g.restore();
         if (cyc) {
@@ -671,7 +675,7 @@ export class ScreenPainter {
           g.restore();
           hits.push({ x: sx, y, w: cyc, h, item: it, help: '', run: () => r.hit.run(1) });
         }
-        hits.push({ x: x0, y, w: w - cyc, h, item: it, help: '', run: () => r.hit.run(0) });
+        if (!r.off) hits.push({ x: x0, y, w: w - cyc, h, item: it, help: '', run: () => r.hit.run(0) });
       });
     };
     column(left, area.l0, area.l1, true);

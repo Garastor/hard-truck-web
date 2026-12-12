@@ -15,6 +15,8 @@ export interface Painter {
   draw(g: CanvasRenderingContext2D, st: DrawState): Hit[];
   /** Бічні кнопки телефона в смугах обабіч сцени (координати макета). */
   drawRails?(g: CanvasRenderingContext2D, st: DrawState, area: RailArea): Hit[];
+  /** Бічна кнопка елемента (від неї розкривається список). */
+  railRect?(it: LayItem): { x: number; y: number; w: number; h: number; left: boolean } | null;
 }
 
 interface ListState {
@@ -73,6 +75,10 @@ export class FeView {
   railsWanted: () => boolean = () => matchMedia('(pointer: coarse)').matches || innerHeight < 500;
   /** Чи були бічні кнопки в останньому кадрі (список тоді більший). */
   plates = false;
+  /** Смуги останнього кадру з бічними кнопками. */
+  private railsAt: RailArea | null = null;
+  /** Список розкрито від бічної кнопки: малюється поверх усього екрана, не в кадрі сцени. */
+  private dropOuter = false;
   /** Смуги для бічних кнопок у цьому кадрі (null — немає). */
   private railArea(): RailArea | null {
     if (!this.railsWanted()) return null;
@@ -147,6 +153,11 @@ export class FeView {
   /** Розкрити випадний список під кнопкою (ComboBox, ColorBox). */
   openDrop(o: DropOpts): void {
     this.list = null;
+    // Телефон: список випадає з бічної кнопки, більший; межі — уся ширина екрана.
+    const rr = this.plates && this.railsAt ? this.painter?.railRect?.(o.item) : null;
+    this.dropOuter = !!rr;
+    if (rr && this.railsAt)
+      o = { ...o, x: rr.x, y: rr.y, w: rr.w, h: rr.h, width: 0, dir: rr.left ? 1 : -1, big: true, xmin: this.railsAt.l0, xmax: this.railsAt.r1 };
     this.drop = new DropList(o);
   }
 
@@ -254,10 +265,13 @@ export class FeView {
     const m = this.tipMouse;
     const mouse = m ? { x: m.x, y: m.y, still: (performance.now() - m.t) / 1000 } : null;
     const rails = this.painter?.drawRails && !this.list && !this.modal ? this.railArea() : null;
-    if (!this.list && !this.modal) this.plates = !!rails;
+    if (!this.list && !this.modal) {
+      this.plates = !!rails;
+      this.railsAt = rails;
+    }
     const st: DrawState = { time, hover: this.hover, down: this.down?.hit.item ?? null, open: this.drop?.item ?? null, mouse, plates: !!rails };
     if (this.painter) this.hits = this.painter.draw(fg, st);
-    if (this.drop) this.drop.draw(fg);
+    if (this.drop && !this.dropOuter) this.drop.draw(fg);
     if (this.list) this.drawList(fg);
     if (this.modal) this.modal.draw(fg);
     const g = this.g;
@@ -277,6 +291,12 @@ export class FeView {
       g.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
       g.imageSmoothingEnabled = true;
       this.hits = [...this.painter.drawRails(g, st, rails), ...this.hits];
+      g.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    if (this.drop && this.dropOuter) {
+      g.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
+      g.imageSmoothingEnabled = true;
+      this.drop.draw(g);
       g.setTransform(1, 0, 0, 1, 0, 0);
     }
     this.placeInput();
