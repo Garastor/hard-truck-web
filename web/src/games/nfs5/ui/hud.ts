@@ -103,6 +103,30 @@ const ICON_SCALE = 20;
 /** Збільшення значків мінікарти понад оригінал (відступ на прохання користувача): ПК і телефон. */
 const ICON_GROW = 1.3;
 const ICON_GROW_PHONE = 1.8;
+/**
+ * Телефон (власна адаптація на прохання користувача, в оригіналі немає): замість стрілочних шкал, передачі, часу й
+ * місця — цифрова смужка вгорі (праворуч від схеми пошкоджень, до верхніх кнопок). Висота й збільшення шрифту — в
+ * одиницях табла (×масштаб 640×480).
+ */
+const STRIP_H = 34;
+const STRIP_GAP = 14;
+/**
+ * Стиль смужки (усе жовте, як табло оригіналу; стилі за ерою пробували — користувач відмовився): шрифт значень
+ * UniversC12b зі збільшенням `k`, колір значень DISPLAYCOLORS 0, підписи — сірі, риски — бурштинові напівпрозорі.
+ */
+const STRIP_STYLE = { k: 1.25, value: 'rgb(250,180,0)', label: LABEL, line: 'rgba(250,180,0,0.3)', bar: 'rgb(250,180,0)' };
+/**
+ * Оберти на телефоні — лише смужка (без числа): ширина й висота, жовта зона від REV_YELLOW, червона від REV_RED
+ * частки відсічки (*гіпотеза*, оригінальний тахометр має червону зону від f21 — тут сама відсічка = 1).
+ */
+const REV_W = 110;
+const REV_H = 10;
+const REV_YELLOW = 0.75;
+const REV_RED = 0.9;
+/** Одиниці швидкості — праворуч від числа, меншим шрифтом (частка від шрифту значень). */
+const UNIT_K = 0.55;
+/** Проміжок між двома блоками смужки (швидкість з обертами — і решта), одиниці табла. */
+const BLOCK_GAP = 8;
 
 /** Колір шматка схеми за рівнем floor(зона/10) 0…10 (0x422470): зелений → жовтий → червоний, ARGB. */
 const DAMAGE_COLORS = [
@@ -341,8 +365,8 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     }
     icon(p);
     ctx.restore();
-    // «Коло N/M» малює мінікарта (рядок 0x13): підпис сірим, номер — бурштиновим.
-    if (s.lap !== undefined) {
+    // «Коло N/M» малює мінікарта (рядок 0x13): підпис сірим, номер — бурштиновим. Телефон — у верхній смужці.
+    if (s.lap !== undefined && !phone) {
       const lbl = 'коло ';
       big.draw(ctx, lbl, r.x + 4, r.y + 3, LABEL);
       big.draw(ctx, `${s.lap}/${s.laps ?? '?'}`, r.x + 4 + big.measure(lbl), r.y + 3, AMBER);
@@ -510,6 +534,91 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     }
   };
 
+  /**
+   * Цифрова смужка телефона: два блоки — швидкість з обертами (ліворуч) і решта (праворуч, до `x1`); клітинка —
+   * «підпис значення одиниці» (підпис і одиниці можуть бути порожні) чи смужка обертів (`rev`, частка відсічки).
+   */
+  const style = STRIP_STYLE;
+  const valueFont = big;
+  type Cell = { label?: string; value?: string; unit?: string; rev?: number };
+  const cellW = (c: Cell, k: number) => {
+    if (c.rev !== undefined) return REV_W;
+    const vf = valueFont;
+    return (c.label ? big.measure(c.label) + 5 : 0) + vf.measure(c.value ?? '') * k + (c.unit ? 3 + big.measure(c.unit) * UNIT_K * (k / style.k) * 1.6 : 0);
+  };
+  const blockW = (cells: Cell[], k: number) => cells.reduce((a, c) => a + cellW(c, k), 0) + STRIP_GAP * (cells.length + 1);
+  const drawBlock = (x: number, cells: Cell[], k: number) => {
+    const w = blockW(cells, k);
+    const r = { x, y: 0, w, h: STRIP_H };
+    panel(r);
+    hline(r.x, r.x + r.w, r.y + r.h - 1, style.line);
+    const vf = valueFont;
+    const vh = vf.height * k;
+    let cx = r.x + STRIP_GAP;
+    cells.forEach((c, i) => {
+      if (c.rev !== undefined) {
+        // Смужка обертів: доріжка з тьмяними зонами (звичайна / жовта / червона), заповнення яскравим кольором зони.
+        const f = Math.max(0, Math.min(1, c.rev));
+        const by = Math.round(r.y + (r.h - REV_H) / 2);
+        const zones: [number, number, string, string][] = [
+          [0, REV_YELLOW, style.line, style.bar],
+          [REV_YELLOW, REV_RED, 'rgba(255,210,0,0.3)', 'rgb(255,210,0)'],
+          [REV_RED, 1, 'rgba(230,40,20,0.35)', 'rgb(230,40,20)'],
+        ];
+        for (const [a, b, dim, lit] of zones) {
+          const zx = cx + Math.round(REV_W * a);
+          const zw = Math.round(REV_W * b) - Math.round(REV_W * a);
+          ctx.fillStyle = dim;
+          ctx.fillRect(zx, by, zw, REV_H);
+          if (f > a) {
+            ctx.fillStyle = lit;
+            ctx.fillRect(zx, by, Math.round(REV_W * Math.min(f, b)) - Math.round(REV_W * a), REV_H);
+          }
+        }
+        // Поділки кожні 10 % — тонкі темні риски.
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        for (let t = 1; t < 10; t++) ctx.fillRect(cx + Math.round((REV_W * t) / 10), by, 1, REV_H);
+      } else {
+        let tx = cx;
+        if (c.label) {
+          big.draw(ctx, c.label, tx, Math.round(r.y + (r.h - big.height) / 2), style.label);
+          tx += big.measure(c.label) + 5;
+        }
+        const vy = Math.round(r.y + (r.h - vh) / 2);
+        ctx.save();
+        ctx.translate(tx, vy);
+        ctx.scale(k, k);
+        vf.draw(ctx, c.value ?? '', 0, 0, style.value);
+        ctx.restore();
+        tx += vf.measure(c.value ?? '') * k;
+        if (c.unit) {
+          // Одиниці — дрібніше, нижнім краєм урівень із числом.
+          const uk = UNIT_K * (k / style.k) * 1.6;
+          ctx.save();
+          ctx.translate(tx + 3, vy + vh - big.height * uk);
+          ctx.scale(uk, uk);
+          big.draw(ctx, c.unit, 0, 0, style.label);
+          ctx.restore();
+        }
+      }
+      cx += cellW(c, k);
+      if (i < cells.length - 1) {
+        ctx.fillStyle = style.line;
+        ctx.fillRect(Math.round(cx + STRIP_GAP / 2), r.y + 6, 1, r.h - 12);
+      }
+      cx += STRIP_GAP;
+    });
+    return w;
+  };
+  const drawStrip = (x0: number, x1: number, left: Cell[], right: Cell[]) => {
+    if (x1 - x0 < 60) return;
+    // Не влазить — менший шрифт значень (до 0,6 стилю).
+    let k = style.k;
+    while (k > style.k * 0.6 && blockW(left, k) + BLOCK_GAP + blockW(right, k) > x1 - x0) k -= 0.05;
+    drawBlock(x0, left, k);
+    drawBlock(Math.max(x0 + blockW(left, k) + BLOCK_GAP, x1 - blockW(right, k)), right, k);
+  };
+
   const fmtTime = (t: number) => {
     const m = Math.floor(t / 60);
     const sec = t - m * 60;
@@ -538,6 +647,28 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       const gear = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : String(s.gear);
       // Тахометр (0x42f660): поділка = (оберти·k + 750)/10, k = (R − 750)/R; без R — оберти / 10.
       const rpmUnit = rpmK ? (Math.max(0, s.rpm) * rpmK + 750) / 10 : s.rpm / 10;
+      if (L.phone) {
+        // Телефон: цифрова смужка вгорі замість шкал, передачі, часу, місця й рекорду; схема пошкоджень і мінікарта —
+        // як були. Смужка — від схеми до верхніх кнопок (якщо ті праворуч) чи до краю.
+        const vw = W / L.s;
+        const x0 = s.damage ? at.damage.x + at.damage.w + 4 : 4;
+        const x1 = zones.top && zones.top.left + zones.top.right > W ? Math.min(vw - 4, (zones.top.left - 6) / L.s) : vw - 4;
+        const left: Cell[] = [
+          { value: String(Math.round(kmh)), unit: units === 'kmh' ? 'км/год' : 'миль/год' },
+          { rev: opts.redline ? Math.max(0, s.rpm) / opts.redline : Math.max(0, s.rpm) / 8000 },
+        ];
+        const cells: Cell[] = [{ label: 'передача', value: gear }];
+        if (s.lap !== undefined && s.laps) cells.push({ label: 'коло', value: `${Math.min(s.lap, s.laps)}/${s.laps}` });
+        if (s.place !== undefined) cells.push({ label: 'місце', value: `${s.place}/${s.cars ?? '?'}` });
+        if (s.time !== undefined) cells.push({ label: 'час', value: fmtTime(s.time) });
+        if (s.best !== undefined) cells.push({ label: 'рекорд', value: fmtTime(s.best) });
+        drawStrip(x0, x1, left, cells);
+        drawMap(at.map, s, clock, L.phone);
+        if (s.damage) drawDamage(at.damage, s.damage);
+        drawBanner(W / L.s, H / L.s, s.banner, clock);
+        if (mirrorOn) drawMirrorFrame(at.mirror);
+        return;
+      }
       drawDial(dials.tach, at.tach, rpmUnit);
       drawDial(dials.speed, at.speed, kmh);
       box(at.gear, 'передача', gear);

@@ -4,7 +4,8 @@
  *
  * Клавіші: стрілки чи WASD — кермо, газ, гальмо (стоячи — задній хід); пробіл — ручне гальмо; C — камера; R —
  * поставити на дорогу; A/Z — передача вгору/вниз (ручна коробка), M — автомат/ручна; Esc — вихід.
- * Сенсорно: ліворуч унизу — ◀ ▶ (кермо), праворуч — газ (▲) і гальмо (▼), над ними — ручне гальмо; угорі — камера,
+ * Сенсорно: ліворуч унизу — ◀ ▶ (кермо), праворуч — гальмо (▼) і газ (▲) праворуч від нього, як у машині (і з педалями
+ * ліворуч), над гальмом — ручне; верх ручного й газу — одна лінія; угорі — камера,
  * на дорогу, вихід. Опції меню (`nfs5.fe.v1`, `InputOptions`): педалі ліворуч (дзеркально), кермо нахилом телефона,
  * чутливість керма, розмір кнопок.
  */
@@ -53,24 +54,24 @@ const COMMANDS: Record<string, DriveCommand> = {
 const CSS = `
 .nfs5-touch { position: fixed; inset: 0; pointer-events: none; z-index: 20; user-select: none; -webkit-user-select: none;
   touch-action: none; }
-.nfs5-touch button { position: absolute; pointer-events: auto; border: 2px solid rgba(255,255,255,.55);
-  background: rgba(0,0,0,.28); color: #fff; border-radius: 14px; font: 600 15px system-ui, sans-serif;
+.nfs5-touch button { position: absolute; pointer-events: auto; border: 2px solid rgba(250,180,0,.7);
+  background: rgba(0,0,0,.28); color: rgb(250,180,0); border-radius: 14px; font: 600 15px system-ui, sans-serif;
   display: flex; align-items: center; justify-content: center; touch-action: none; -webkit-tap-highlight-color: transparent; }
-.nfs5-touch button.on { background: rgba(255,255,255,.35); }
+.nfs5-touch button.on { background: rgba(250,180,0,.3); }
 .nfs5-touch .steer { bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom)); width: calc(92px * var(--s, 1)); height: calc(92px * var(--s, 1)); }
 .nfs5-touch .left { left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch .right { left: calc(118px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch .gas { right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom));
-  width: calc(92px * var(--s, 1)); height: calc(120px * var(--s, 1)); }
+  width: calc(92px * var(--s, 1)); height: calc(136px * var(--s, 1)); }
 .nfs5-touch .brake { right: calc(118px * var(--s, 1) + env(safe-area-inset-right)); bottom: calc(14px * var(--s, 1) + env(safe-area-inset-bottom));
   width: calc(84px * var(--s, 1)); height: calc(84px * var(--s, 1)); }
 .nfs5-touch .hand { right: calc(118px * var(--s, 1) + env(safe-area-inset-right)); bottom: calc(108px * var(--s, 1) + env(safe-area-inset-bottom));
-  width: calc(84px * var(--s, 1)); height: calc(48px * var(--s, 1)); font-size: 13px; }
+  width: calc(84px * var(--s, 1)); height: calc(42px * var(--s, 1)); font-size: 13px; }
 .nfs5-touch.mirror .left { left: auto; right: calc(118px * var(--s, 1) + env(safe-area-inset-right)); }
 .nfs5-touch.mirror .right { left: auto; right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); }
-.nfs5-touch.mirror .gas { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
-.nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(118px * var(--s, 1) + env(safe-area-inset-left)); }
-.nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; }
+.nfs5-touch.mirror .gas { right: auto; left: calc(110px * var(--s, 1) + env(safe-area-inset-left)); }
+.nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
+.nfs5-touch .top { top: calc(8px + env(safe-area-inset-top)); width: 48px; height: 40px; font-size: 18px; border-radius: 8px; }
 `;
 
 const ICON = {
@@ -78,6 +79,10 @@ const ICON = {
   right: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M7 4l11 8-11 8z"/></svg>',
   gas: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 17l8-11 8 11z"/></svg>',
   brake: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 7l8 11 8-11z"/></svg>',
+  // Верхні кнопки — SVG кольору тексту (емодзі ⏸/🎥 на телефонах кольорові й не перефарбовуються в жовтий).
+  pause: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
+  reset: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
 };
 
 export interface DriveAxes {
@@ -214,7 +219,7 @@ export class DriveInput {
     const cmd = (label: string, title: string, c: DriveCommand, left: number) => {
       const b = document.createElement('button');
       b.className = 'top';
-      b.textContent = label;
+      b.innerHTML = label;
       b.title = title;
       b.style.right = `calc(${left}px + env(safe-area-inset-right))`;
       b.addEventListener('pointerdown', (e) => {
@@ -223,9 +228,9 @@ export class DriveInput {
       });
       root.append(b);
     };
-    cmd('⏸', 'Пауза', 'pause', 10);
-    cmd('🎥', 'Камера', 'camera', 66);
-    cmd('⟲', 'На дорогу', 'reset', 122);
+    cmd(ICON.pause, 'Пауза', 'pause', 10);
+    cmd(ICON.camera, 'Камера', 'camera', 66);
+    cmd(ICON.reset, 'На дорогу', 'reset', 122);
     parent.append(root);
     this.touch = root;
   }
