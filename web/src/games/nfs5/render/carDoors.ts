@@ -27,6 +27,46 @@ export type DoorCursor = 'door' | 'lift' | 'roof' | 'zoomIn' | 'zoomOut';
 /** Суглоб фар, що піднімаються (`HeadLight`, `GlareHeadLight` 914/928/944): поворот навколо x статті на `headlightextent`. */
 export const HEADLIGHT_JOINT = 0x11;
 
+/** `headlightextent` з `[header]` `.tpg` (914 0,19; 944 0,14; 928 −0,18 оберта); 0 — фар, що піднімаються, немає. */
+export function headlightExtent(header: Map<string, string> | undefined): number {
+  const v = Number(header?.get('headlightextent') ?? 0);
+  return Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * Фари, що піднімаються, у заїзді (§6ю): за зміною стану фар суглоб 0x11 іде до `headlightextent` чи до 0 лінійно за
+ * 1000 мс; сила ламп 0/1 — поточний кут / extent (світло з'являється, поки фари піднімаються).
+ */
+export class PopupLamps {
+  /** Поточний кут, оберти. */
+  turns = 0;
+  constructor(
+    private car: CarScene,
+    readonly extent: number,
+    /** Стан на старті: фари підняті (нічна траса — увімкнені з першого кадру). */
+    raised = false,
+  ) {
+    if (raised) this.turns = extent;
+    if (this.active) turnJoint(car, HEADLIGHT_JOINT, 'x', this.turns);
+  }
+
+  /** Є що піднімати: extent ≠ 0 і в моделі є стаття із суглобом 0x11. */
+  get active(): boolean {
+    return this.extent !== 0 && this.car.joints.some((j) => j.joint === HEADLIGHT_JOINT);
+  }
+
+  /** Крок, dt — секунди; повертає множник сили фар (ламп 0 і 1). */
+  update(on: boolean, dt: number): number {
+    if (!this.active) return on ? 1 : 0;
+    const target = on ? this.extent : 0;
+    const step = Math.abs(this.extent) * dt;
+    const before = this.turns;
+    this.turns = Math.abs(target - this.turns) <= step ? target : this.turns + Math.sign(target - this.turns) * step;
+    if (this.turns !== before) turnJoint(this.car, HEADLIGHT_JOINT, 'x', this.turns);
+    return this.turns / this.extent;
+  }
+}
+
 /** Суглоби дверцят (6, 7), капота (8) і багажника (9). */
 export const DOOR_JOINTS: ReadonlySet<number> = new Set([6, 7, 8, 9]);
 

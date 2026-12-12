@@ -12,7 +12,7 @@ import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
-import { DOOR_JOINTS, HEADLIGHT_JOINT, doorAxis, doorExtents, turnJoint } from '../render/carDoors';
+import { DOOR_JOINTS, HEADLIGHT_JOINT, doorAxis, doorExtents, headlightExtent, turnJoint } from '../render/carDoors';
 import { buildCar, fshTexture, inStyle, shadowHalf, type CarScene } from '../render/crpScene';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
@@ -109,13 +109,15 @@ export class Car3d {
     built.doorAxis = doorAxis(tpg.ini.get('header'));
     built.shadowHalf = shadowHalf(crpData, tpg.styles[style] ?? null);
     // Фари, що піднімаються (914, 928, 944): у меню одразу підняті на `headlightextent` обертів (0x43ae50, §6ю).
-    const lamps = Number(tpg.ini.get('header')?.get('headlightextent') ?? 0);
-    if (Number.isFinite(lamps) && lamps !== 0) turnJoint(built, HEADLIGHT_JOINT, 'x', lamps);
+    const lamps = headlightExtent(tpg.ini.get('header'));
+    if (lamps !== 0) turnJoint(built, HEADLIGHT_JOINT, 'x', lamps);
     if (looks.common) {
       // Відблиски — лише статей стилю: у 356 A окремі стопи й поворотники купе й кабріолета (інакше три червоні плями).
       const st = tpg.styles[style] ?? null;
       built.glares = buildCarGlares(crpData, looks.common, true, (a) => inStyle(a, st));
       built.group.add(built.glares.object);
+      // Відблиски фар-«вік» і ручки капота — разом зі статтями.
+      built.glares.joints = built.joints;
     }
     const car = built.group;
     const box = new THREE.Box3().setFromObject(car);
