@@ -12,8 +12,8 @@ import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
-import { DOOR_JOINTS, doorExtents } from '../render/carDoors';
-import { buildCar, fshTexture, inStyle, type CarScene } from '../render/crpScene';
+import { DOOR_JOINTS, HATCH_JOINT, HEADLIGHT_JOINT, doorAxis, doorExtents, headerTurns, headlightExtent, turnJoint } from '../render/carDoors';
+import { buildCar, fshTexture, inStyle, shadowHalf, type CarScene } from '../render/crpScene';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
 export function paintKey(p: CarPaint | null): string {
@@ -32,7 +32,7 @@ export class Car3d {
   /** Спільні файли фарби (`packages.ini`, шрифти номерів) — раз на меню. */
   private kit: Promise<PaintKit> | null = null;
   /** Відблиски машини в меню: `Render/common.fsh` (білборди ламп) і сферична карта «FE  » з `CarModel/carcmn.fsh`. */
-  private looks: Promise<{ common: Fsh | null; sphere: THREE.Texture | null }> | null = null;
+  private looks: Promise<{ common: Fsh | null; sphere: THREE.Texture | null; sphere2: THREE.Texture | null }> | null = null;
   private wanted = '';
   /** Прямокутник поля в CSS-пікселях (null — сховано). */
   rect: { x: number; y: number; w: number; h: number } | null = null;
@@ -69,10 +69,14 @@ export class Car3d {
       this.source.read('Render/common.fsh').then(parseFsh).catch(() => null),
       this.source.read('CarModel/carcmn.fsh').then(parseFsh).catch(() => null),
     ]).then(([common, carcmn]) => {
-      const im = carcmn?.images.find((i) => i.name === 'FE  ') ?? null;
-      const sphere = im ? fshTexture(im) : null;
-      if (sphere) sphere.wrapS = sphere.wrapT = THREE.ClampToEdgeWrapping;
-      return { common, sphere };
+      // Рівні сферичної карти в меню (0x441aa1): 1 — `FE  `, 2 — `FESH` (рівень 0 `FEDU` — порожній).
+      const tex = (name: string) => {
+        const im = carcmn?.images.find((i) => i.name === name) ?? null;
+        const t = im ? fshTexture(im) : null;
+        if (t) t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+        return t;
+      };
+      return { common, sphere: tex('FE  '), sphere2: tex('FESH') };
     });
     const [raw, tpgRaw, shared, kit, looks] = await Promise.all([
       this.source.read(`CarModel/${crp}.crp`),
@@ -90,20 +94,31 @@ export class Car3d {
       race: (paint?.raceNumber ?? -1) >= 0,
       // Водія в меню немає: у гаражі оригіналу салон порожній (знімки 20261212-0213*, двері відчинені).
       driver: null,
-      extraJoints: DOOR_JOINTS,
+      // Картинки меню (`frontend=1` у .tpg): колеса `whf` — темний опуклий ковпак, як на кадрах оригіналу; `whg` — траса.
+      frontend: true,
+      extraJoints: new Set([...DOOR_JOINTS, HEADLIGHT_JOINT, HATCH_JOINT]),
     });
     // Як в оригіналі в меню (re/notes/nfs5/look.md §6н): сферична карта «FE  » на кузові й склі, білборди ламп з
     // блиском хрому коліс і ручки капота (лампа 9), фари 0,8, стопи 0,6.
     if (looks.sphere) {
       built.light.sphereMap.value = looks.sphere;
+      built.light.sphereMap2.value = looks.sphere2 ?? looks.sphere;
       built.light.sphereOn.value = 1;
     }
     built.doorExtents = doorExtents(tpg.ini.get('header'));
+    built.doorAxis = doorAxis(tpg.ini.get('header'));
+    built.shadowHalf = shadowHalf(crpData, tpg.styles[style] ?? null);
+    // Фари, що піднімаються (914, 928, 944): у меню одразу підняті на `headlightextent` обертів (0x43ae50, §6ю).
+    built.hatchExtent = headerTurns(tpg.ini.get('header'), 'movespoilerextent');
+    const lamps = headlightExtent(tpg.ini.get('header'));
+    if (lamps !== 0) turnJoint(built, HEADLIGHT_JOINT, 'x', lamps);
     if (looks.common) {
       // Відблиски — лише статей стилю: у 356 A окремі стопи й поворотники купе й кабріолета (інакше три червоні плями).
       const st = tpg.styles[style] ?? null;
       built.glares = buildCarGlares(crpData, looks.common, true, (a) => inStyle(a, st));
       built.group.add(built.glares.object);
+      // Відблиски фар-«вік» і ручки капота — разом зі статтями.
+      built.glares.joints = built.joints;
     }
     const car = built.group;
     const box = new THREE.Box3().setFromObject(car);

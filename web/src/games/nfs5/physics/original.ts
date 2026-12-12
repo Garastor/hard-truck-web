@@ -137,6 +137,17 @@ export class OriginalReplay {
     return this.rows[this.i];
   }
 
+  /**
+   * Рядок із входами для кроку k → k + 1: стан запису на тіку k + 1 уже враховує входи того ж тіку (кермо `steer`
+   * наздоганяє `steer_in` у тому самому тіку), тож беремо рядок k + 1 — інакше порт відстає на тік (−12 од. керма).
+   */
+  private inputRow(): OrigRow {
+    const want = this.tick0 + 2 * (this.k + 1);
+    let j = this.i;
+    while (j + 1 < this.rows.length && this.rows[j + 1].tick <= want) j++;
+    return this.rows[j];
+  }
+
   /** Поставити машину як у першому рядку: місце, курс, швидкість, передача, коробка. */
   start(car: Car, ground: Ground): void {
     const r = this.rows[0];
@@ -187,7 +198,8 @@ export class OriginalReplay {
 
   /** Входи поточного тіку в `car.controls` (і передачі ручної коробки). */
   apply(car: Car): void {
-    const r = this.row();
+    // Клавіші в записі випереджають steer_in на 1–2 тіки (опитування Python) — для них рядок k.
+    const r = this.mode === 'game' ? this.inputRow() : this.row();
     const c = car.controls;
     if (this.mode === 'game') {
       // Знак керма: у грі «праворуч» — додатне (`steer_in` = +126 зі стрілкою вправо), у порту — controls.steer > 0.

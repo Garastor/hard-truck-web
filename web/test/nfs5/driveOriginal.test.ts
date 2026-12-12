@@ -4,6 +4,7 @@
  * Стенд на справжньому записі (не в git, тож лише за змінними середовища):
  *   NFS5_ORIG_CSV=<запис.csv> [NFS5_ORIG_TRACK=alps] [NFS5_ORIG_MODE=keys|game|both] [NFS5_ORIG_CAR=996coupe34]
  *   [NFS5_ORIG_RESYNC=<с>] [NFS5_ORIG_OUT=<тека>] npx vitest run test/nfs5/driveOriginal.test.ts
+ * NFS5_ORIG_GEO — габарити JSON `CarGeometry` для машини, не схожої на 996 (колеса — з точок p0…p3 запису в осях кузова).
  * NFS5_ORIG_RESYNC — щоNс ставити стан порту за записом (розбіжність лише за інтервал, без накопиченого відходу).
  * Без NFS5_ORIG_TRACK трасу вгадує за висотою дороги під першою точкою. NFS5_ORIG_OUT — ряди `<запис>-<режим>.csv`
  * (оригінал і порт по тіках 1/32 с) і зведення `.json`; зведення друкується завжди.
@@ -24,11 +25,11 @@ import { NFS5_DIR } from '../gameDirs';
 const GAME = join(NFS5_DIR, 'GameData');
 const has = existsSync(GAME);
 const read = (p: string) => new Uint8Array(readFileSync(join(GAME, p)));
-// Габарити 996 (як у стенді driveBench; у грі — з моделі машини).
+// Колеса 996 — як у стенді driveBench; габарит — уся модель 996 з дзеркалами, як у грі (drive.ts carGeometry).
 const GEO: CarGeometry = {
   wheels: [[0.73, 0.32, 1.25], [-0.73, 0.32, 1.25], [0.75, 0.32, -1.1], [-0.75, 0.32, -1.1]],
   wheelRadius: 0.32,
-  size: [1.77, 1.2, 4.4],
+  size: [1.95, 1.3, 4.44],
 };
 const deg = (x: number) => (x * 180) / Math.PI;
 
@@ -82,7 +83,7 @@ describe.skipIf(!has)('NFS5: повтор запису оригіналу', () =
       expect(at3.kmh, mode).toBeGreaterThan(40);
       // Рух по курсу запису: зміщення від старту вздовж fwd.
       const along = ((at3.x - s.pos.x) * fx + (at3.z - s.pos.z) * fz) / Math.hypot(fx, fz);
-      expect(along, mode).toBeGreaterThan(20);
+      expect(along, mode).toBeGreaterThan(15); // старт на підйомі Alps: схил (0x49f0c0) забирає ≈1 м за 3 с
       // Поворот праворуч: нове «вперед» має додатну проєкцію на «праворуч» (rt = up × fwd) і курс зміщено ≥ 6°.
       const rt = [Math.cos(at3.heading), -Math.sin(at3.heading)];
       expect(Math.sin(end.heading) * rt[0] + Math.cos(end.heading) * rt[1], mode).toBeGreaterThan(0.1);
@@ -117,7 +118,8 @@ describe.skipIf(!has)('NFS5: повтор запису оригіналу', () =
     const out = process.env.NFS5_ORIG_OUT;
     for (const mode of modes) {
       const manualProbe = new OriginalReplay(rows, mode).manual;
-      const car = new Car(carSpec(carSim, GEO, manualProbe));
+      const geo: CarGeometry = process.env.NFS5_ORIG_GEO ? JSON.parse(process.env.NFS5_ORIG_GEO) : GEO;
+      const car = new Car(carSpec(carSim, geo, manualProbe));
       const resync = Number(process.env.NFS5_ORIG_RESYNC ?? 0);
       const { points, manual } = runOriginalReplay(car, g, w, rows, mode, Infinity, resync);
       const sum = replaySummary(points);

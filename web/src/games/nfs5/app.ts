@@ -9,11 +9,13 @@ import type { GameContext } from '@shared/gameContext';
 import { NFS5_FILES, nfs5DevSource } from './files';
 import type { DriveOptions } from './drive';
 import { gameUrl, paintParam, parseIdList, parseWear, wearParam } from './driveUrl';
+import { applyDevMute } from './audio/devMute';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill', 'era'] as const;
 
 export async function runNfs5(ctx: GameContext): Promise<void> {
+  applyDevMute();
   const source = cachedSource(nfs5DevSource, NFS5_FILES);
   const params = new URLSearchParams(location.search);
   const mode = params.get('mode') ?? (params.has('track') || params.has('car') ? 'view' : 'fe');

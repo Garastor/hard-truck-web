@@ -100,6 +100,8 @@ export class MenuRoom {
 
   /** Звук події гаража (слот `fesfx.bnk`). */
   onSound: ((slot: number) => void) | null = null;
+  /** `Car.Roof` (дах складено) для гаража — задає fe/index.ts. */
+  roof: { get(): boolean; set(down: boolean): void } | null = null;
 
   /** Гараж: курсор над точкою макета 640×480, null — звичайний. */
   hover(x: number, y: number): DoorCursor | null {
@@ -112,11 +114,21 @@ export class MenuRoom {
     this.ready()?.tap(x, y);
   }
 
+  /** Перетягування камери кімнати (пікселі макета) і відпускання — render/feRoom.ts `drag`/`release`. */
+  drag(dx: number, dy: number): void {
+    this.ready()?.drag(dx, dy);
+  }
+
+  release(): void {
+    this.room?.release();
+  }
+
   /** Кімната, що вже розгорілася (під час згасання й збирання — без інтерактиву). */
   private ready(): FeRoom | null {
     const room = this.room;
     if (!room || this.fading !== 0 || room.fade < 1) return null;
     room.onSound = this.onSound;
+    room.roof = this.roof;
     return room;
   }
 

@@ -80,6 +80,15 @@ const ROOM_JOINTS = new Set([1, 2, ...Array.from({ length: 12 }, (_, i) => 0x14 
 const CABIN_POS: [number, number, number] = [0, -0.8, 0.3];
 /** Ширина віджета 3D-машини в макеті (ГІПОТЕЗА: увесь макет 640). */
 const WIDGET_W = 640;
+const WIDGET_H = 480;
+/** Перетягування камери (ВІДСТУП): обертів на ширину макета, обертів нахилу на висоту макета. */
+const DRAG_TURNS = 0.5;
+const DRAG_PITCH = 0.25;
+/** Межі кута камери від горизонту, обертів (2° — не під підлогу, 75° — як просив користувач). */
+const MIN_ELEV = 2 / 360;
+const MAX_ELEV = 75 / 360;
+/** Швидкість вирівнювання висоти після відпускання, 1/с (за 1 с лишається ≈2 %). */
+const PITCH_RETURN = 4;
 
 /** Світло машини в кімнаті (0x4e84c0): фон 0,3, сонце 0,7, напрям (0, −0,7071, 0,7071) — униз і від камери. */
 export const ROOM_CAR_LIGHT = { ambient: 0.3, sun: 0.7, dir: [0, -0.7071, 0.7071] as [number, number, number] };
@@ -123,8 +132,18 @@ export interface FeRoom {
   hover(x: number, y: number): DoorCursor | null;
   /** Гараж: натискання в точці макета — відчинити/зачинити деталь, у салон чи назовні. */
   tap(x: number, y: number): void;
-  /** Звук події (слот `fesfx.bnk`): дверцята, капот, багажник. */
+  /**
+   * Перетягування (ВІДСТУП від оригіналу, на прохання користувача): зсув у пікселях макета 640×480 — по горизонталі
+   * повертає кімнату з машиною, по вертикалі змінює висоту камери (кут від горизонту 2…75°). Поки тримають,
+   * самообертання стоїть.
+   */
+  drag(dx: number, dy: number): void;
+  /** Відпустили: обертання йде далі з того ж кута, висота плавно (≈1 с) вертається до звичайної. */
+  release(): void;
+  /** Звук події (слот `fesfx.bnk`): дах, дверцята, капот, багажник. */
   onSound: ((slot: number) => void) | null;
+  /** Параметр меню `Car.Roof` (дах кабріолета складено): стан на старті й перемикання кліком по даху. */
+  roof: { get(): boolean; set(down: boolean): void } | null;
   dispose(): void;
 }
 
@@ -153,15 +172,15 @@ const FESH_STRENGTH = 0.65;
  * ГІПОТЕЗИ: змішування — колір × (1 − альфа·FESH_STRENGTH) (альфа-змішування чорного); поза прямокутником — нічого
  * (рамка прозорого пікселя довкола; адресацію не з'ясовано).
  * Шар оригіналу — другий шар матеріалу, тож пляма затіняє кожен піксель один раз, хоч сітки `GarageSpot` (світлова
- * пляма) і `GaragePit` лежать на рейках одна на одній. Накладки порту тому пишуть глибину й малюються лише строго
- * ближче (`LessDepth`): друга накладка в тій самій площині не проходить — інакше тінь подвоювалась (рейка × 0,07
- * замість × 0,52 на кадрі оригіналу, 356 у гаражі, 20261212-112729). Краї м'якшають mip-рівні текстури.
+ * пляма, напівпрозора) і `GaragePit` лежать на рейках одна на одній. Тому й у порту тінь — не накладки, а множник у
+ * шейдері самих матеріалів `CarIntShd`: окремі прозорі накладки подвоювали тінь там, де пляма над ямою, а порядок
+ * сортування прозорих мінявся з кутом обертання — тінь «дихала» (× 0,27 і × 0,52 на різних кутах). Пляма, змішана за альфою
+ * поверх ями, затінена тим самим множником, тож результат — (яма·(1 − a) + пляма·a)·тінь. Краї м'якшають mip-рівні.
  */
 function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: number; l: number } | null): void } {
   const im = common.images.find((i) => i.name.trim() === 'FESH');
-  const overlays: { mesh: THREE.Mesh; pos: Float32Array; uv: Float32Array }[] = [];
   if (!im) return { update() {} };
-  // Текстура з прозорою рамкою в 1 піксель: поза прямокутником машини тіні немає.
+  // Текстура з прозорою рамкою в 1 піксель (адресація — до краю): поза прямокутником машини тіні немає.
   const W = im.width + 2;
   const H = im.height + 2;
   const data = new Uint8Array(W * H * 4);
@@ -171,54 +190,54 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
   tex.needsUpdate = true;
-  const material = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: FESH_STRENGTH,
-    depthWrite: true,
-    depthFunc: THREE.LessDepth,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  // u = x/(2·півширина) + 0,5 → піксель рамкової текстури: (u·w + 1)/W; так само v за z.
+  const scale = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const on = { value: 0 };
   model.updateMatrixWorld(true);
   const toModel = new THREE.Matrix4().copy(model.matrixWorld).invert();
-  const v = new THREE.Vector3();
+  const done = new Map<THREE.Material, THREE.Matrix4>();
   model.traverse((o) => {
     const m = o as THREE.Mesh;
-    const def = (m.material as THREE.Material | undefined)?.userData?.def as { name?: string } | undefined;
-    if (!m.isMesh || def?.name !== 'CarIntShd') return;
-    const src = m.geometry.attributes.position;
+    const mat = m.material as THREE.MeshBasicMaterial | undefined;
+    if (!m.isMesh || Array.isArray(mat) || (mat?.userData?.def as { name?: string } | undefined)?.name !== 'CarIntShd') return;
     // Заступники злитих сіток (mergeNodes: дві вершини габариту, сховані) — не геометрія.
-    if (src.count < 3) return;
+    if (m.geometry.attributes.position.count < 3) return;
+    // Сітка → модель (кімната й машина обертаються разом, тож зв'язок сталий).
     const rel = new THREE.Matrix4().multiplyMatrices(toModel, m.matrixWorld);
-    const pos = new Float32Array(src.count * 3);
-    for (let i = 0; i < src.count; i++) v.fromBufferAttribute(src, i).applyMatrix4(rel).toArray(pos, i * 3);
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const uv = new Float32Array(src.count * 2);
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    if (m.geometry.index) g.setIndex(m.geometry.index);
-    const mesh = new THREE.Mesh(g, material);
-    mesh.name = 'FESH';
-    mesh.renderOrder = 1;
-    mesh.visible = false;
-    model.add(mesh);
-    overlays.push({ mesh, pos, uv });
+    const seen = done.get(mat!);
+    if (seen) {
+      if (!seen.equals(rel)) console.warn('NFS5: спільний матеріал CarIntShd з різним розташуванням — тінь зсунута', m.name);
+      return;
+    }
+    done.set(mat!, rel);
+    const prev = mat!.onBeforeCompile;
+    const prevKey = mat!.customProgramCacheKey;
+    const relU = { value: rel };
+    mat!.onBeforeCompile = (shader, renderer) => {
+      prev.call(mat, shader, renderer);
+      shader.uniforms.feshMap = { value: tex };
+      shader.uniforms.feshOn = on;
+      shader.uniforms.feshScale = scale;
+      shader.uniforms.feshRel = relU;
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'uniform mat4 feshRel;\nvarying vec3 vFeshPos;\nvoid main() {')
+        .replace('#include <project_vertex>', 'vFeshPos = ( feshRel * vec4( transformed, 1.0 ) ).xyz;\n#include <project_vertex>');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform sampler2D feshMap;\nuniform float feshOn;\nuniform vec4 feshScale;\nvarying vec3 vFeshPos;\nvoid main() {')
+        .replace(
+          '#include <opaque_fragment>',
+          `if ( feshOn > 0.5 ) outgoingLight *= 1.0 - ${FESH_STRENGTH.toFixed(2)} * texture2D( feshMap, vec2( vFeshPos.x * feshScale.x + feshScale.z, vFeshPos.z * feshScale.y + feshScale.w ) ).a;\n#include <opaque_fragment>`,
+        );
+    };
+    mat!.customProgramCacheKey = () => `${prevKey.call(mat)}-fesh`;
+    mat!.needsUpdate = true;
   });
   return {
     update(half) {
-      for (const o of overlays) {
-        o.mesh.visible = !!half;
-        if (!half) continue;
-        for (let i = 0; i < o.uv.length / 2; i++) {
-          const u = o.pos[i * 3] / (2 * half.w) + 0.5;
-          const w = o.pos[i * 3 + 2] / (2 * half.l) + 0.5;
-          o.uv[i * 2] = (u * im.width + 1) / W;
-          o.uv[i * 2 + 1] = (w * im.height + 1) / H;
-        }
-        o.mesh.geometry.attributes.uv.needsUpdate = true;
-      }
+      on.value = half ? 1 : 0;
+      if (!half) return;
+      // (x/(2w) + 0,5)·w_im/W + 1/W
+      scale.value.set(im.width / (2 * half.w * W), im.height / (2 * half.l * H), (0.5 * im.width + 1) / W, (0.5 * im.height + 1) / H);
     },
   };
 }
@@ -309,7 +328,10 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     setTrackArt: () => {},
     hover: () => null,
     tap: () => {},
+    drag: () => {},
+    release: () => {},
     onSound: null,
+    roof: null,
     render(renderer) {
       roomAmbient.setRGB(params.ambient[0] / 255, params.ambient[1] / 255, params.ambient[2] / 255).multiplyScalar(room.fade);
       for (const l of lights) setLight(l, roomAmbient, (room.fade * params.sun) / 255, sunDir);
@@ -508,31 +530,52 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     // Гараж: дверцята, капот, багажник і погляд із салону (render/carDoors.ts, look.md §10ж). Обертання не
     // зупиняється ні з відчиненими дверцятами, ні в салоні — як в оригіналі.
     let garage: GarageCar | null = null;
-    const yRot = () => ticks / (TICKS * params.spin);
+    // Перетягування (ВІДСТУП, прохання користувача): поворот і висота камери поверх самообертання.
+    let yawUser = 0;
+    let pitchUser = 0;
+    let holding = false;
+    const baseElev = Math.atan2(-params.pos[1], params.pos[2]) / TURN;
+    const yRot = () => ticks / (TICKS * params.spin) + yawUser;
+    room.drag = (dx, dy) => {
+      holding = true;
+      yawUser -= (dx / WIDGET_W) * DRAG_TURNS;
+      pitchUser = Math.min(MAX_ELEV - baseElev, Math.max(MIN_ELEV - baseElev, pitchUser + (dy / WIDGET_H) * DRAG_PITCH));
+    };
+    room.release = () => {
+      holding = false;
+    };
     room.setCar = (c) => {
       // Інша машина — усе зачинено, камера назовні; та сама (повторний показ) — стан лишається.
       if (c !== car) {
-        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents) : null;
-        if (garage) garage.onEvent = (e) => room.onSound?.(GARAGE_SFX[e]);
+        garage = c && id === 'ID_GARAGE' ? new GarageCar(c, c.doorExtents, c.doorAxis ?? null, room.roof?.get() ?? false) : null;
+        if (garage) {
+          garage.onEvent = (e) => room.onSound?.(GARAGE_SFX[e]);
+          garage.onRoof = (down) => room.roof?.set(down);
+        }
       }
       carHolder.clear();
       car = c;
       const half = c ? seat(c, carHolder) : null;
-      pit?.update(half);
+      // Розмір тіні — габарит меша рівня 5 (0x445090), не видимий габарит (той довший: тінь виходила за звиси).
+      pit?.update(c?.shadowHalf ?? half);
     };
     if (id === 'ID_GARAGE') {
       // Зона — за кутом повороту оригіналу: у порту (дзеркальна z) за тим самим кутом машина стоїть до камери іншим
       // кінцем, тож кут зсунуто на пів оберта (перевірено проєкцією суглобів: за f оригіналу 0 — багажник, 0,75 — суглоб 6).
-      const zone = (x: number) => garageZone(yRot() + 0.5, x, 0, WIDGET_W);
-      room.hover = (x) => (garage ? garage.cursor(zone(x)) : null);
-      room.tap = (x) => garage?.click(zone(x), ticks);
+      // Дах (зона 0, 0x4c0d10) — лише з морфом каналу 1 і y ≤ T + 5·(B − T)/16 віджета (віджет — увесь макет, ГІПОТЕЗА).
+      const zone = (x: number, y: number) => (garage?.hasRoof && y <= (WIDGET_H * 5) / 16 ? 0 : garageZone(yRot() + 0.5, x, 0, WIDGET_W));
+      room.hover = (x, y) => (garage ? garage.cursor(zone(x, y)) : null);
+      room.tap = (x, y) => garage?.click(zone(x, y), ticks);
     }
     room.update = (dt) => {
       ticks += dt * TICKS;
+      // Тримають — самообертання стоїть (зсув з'їдає приріст тактів); відпустили — висота згасає до звичайної.
+      if (holding) yawUser -= dt / params.spin;
+      else pitchUser *= Math.exp(-dt * PITCH_RETURN);
       garage?.update(ticks);
       const t = garage?.zoom ?? 0;
       const pos = [0, 1, 2].map((k) => params.pos[k] + (CABIN_POS[k] - params.pos[k]) * t) as [number, number, number];
-      place(pos, params.xRot, yRot());
+      place(pos, params.xRot + pitchUser * (1 - t), yRot());
       // Вентилятори (0x4e9c40, 0x4e9990): 1 оберт/с і 1/1,5 оберта/с; у гаражі — навколо z, на заводі — навколо x.
       const axis = id === 'ID_FACTORY' ? 'x' : 'z';
       spinJoint(built.joints, 1, axis, ticks / 128);

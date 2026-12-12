@@ -24,14 +24,17 @@ import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartP
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
-import { parseCrp, type Crp } from './formats/crp';
+import { articleMeshes, articleTransform, parseCrp, type Crp, type CrpArticle } from './formats/crp';
+import { parseAnimDefs, type AnimDef } from './formats/animdefs';
+import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
+import { CollisionSound, ITEM_SLOTS } from './audio/collisionSound';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseFlareDat } from './formats/flareDat';
 import { parseTpg, type Tpg } from './formats/tpg';
 import { parseSim } from './formats/sim';
 import { parseEdges, parseScn, parseSlices, parseStart, type TrackSlice, type Vec3 } from './formats/trackData';
 import { loadPaintKit } from './render/carPaint';
-import { articleTypeCode, buildCar, buildTrack, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
+import { articleTypeCode, buildCar, buildTrack, inStyle, isTemplate, sceneObjects, scratchVariant, setCockpit, type CarScene } from './render/crpScene';
 import { randomDriver, type CarDriver, type DriverMode, type DriverView } from './render/carDriver';
 import { buildSkidMarks, type CarSkids } from './render/skidMarks';
 import type { ClrSection } from './formats/clr';
@@ -46,6 +49,7 @@ import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
 import { RESULT_KEY, type RaceResult } from './fe/career';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
+import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
@@ -227,6 +231,8 @@ interface Flyover {
   keys: Float32Array;
   count: number;
 }
+/** Окремі вузли моделі в заїзді: фари-«віка» (`HeadLight`, суглоб 0x11) — їх піднімає PopupLamps. */
+const POPUP_JOINTS: ReadonlySet<number> = new Set([HEADLIGHT_JOINT]);
 const FLY_KEY = 0x34;
 const FLY_RATE = 28;
 function readFlyovers(crp: Crp): Flyover[] {
@@ -281,6 +287,8 @@ function readFeOptions(): InputOptions & {
   hudDamage?: boolean;
   /** Дальність огляду, рівні 0…3 (множники 0,5 / 0,67 / 0,83 / 1,0); немає — 3. */
   viewDistance?: number;
+  /** Дах кабріолета (`Car.Roof` меню, гараж): 1 — складено. */
+  roof?: number;
 } {
   try {
     const v = JSON.parse(localStorage.getItem('nfs5.fe.v1') ?? '{}');
@@ -341,6 +349,10 @@ function hasHeadlightLayers(crp: Crp): boolean {
 
 function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.Object3D[]; views: CarViews } {
   const body = new THREE.Box3();
+  // Габарит для фізики (`car+0x3a8/0x3ac/0x3b0`, `0x445090`: половина меж моделі) — уся модель з дзеркалами й
+  // бамперами, без водія: стіни, удари машин, тінь. Записи 114308 (удари на 26 і 78 с): оригінал відскакує, коли центр
+  // за 1,31/1,58 м від стіни — так і виходить з півшириною ≈1,0 м (996: модель 1,95 м, кузов — 1,73).
+  const full = new THREE.Box3();
   const front: THREE.Vector3[] = [];
   const rear: THREE.Vector3[] = [];
   let radius = 0;
@@ -359,6 +371,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
       radius = Math.max(radius, (box.max.y - box.min.y) / 2);
     }
     if (/^(Body|Roof|HoodOut|TrunkOut|DoorOut|Bottom)$/.test(node.name)) body.union(box);
+    if (!/^(#|DriverBody|LODDriver|Needle)/.test(node.name) && node.name) full.union(box);
     if (node.name === 'Steer') steer.union(box);
     if (node.name === 'HoodOut') hood.union(box);
     if (/^(DriverBody|LODDriver)/.test(node.name)) driver.push(node);
@@ -404,7 +417,8 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
         : new THREE.Vector3((steer.min.x + steer.max.x) / 2, head.max.y - 0.08, head.min.z + 0.2),
     driver,
   };
-  return { geo: { wheels, wheelRadius: radius, size: [size.x, size.y, size.z] }, wheelNodes, views };
+  const fullSize = full.isEmpty() ? size : full.getSize(new THREE.Vector3());
+  return { geo: { wheels, wheelRadius: radius, size: [fullSize.x, fullSize.y, fullSize.z] }, wheelNodes, views };
 }
 
 export async function runDrive(ctx: GameContext, source: FileSource, opts: DriveOptions): Promise<void> {
@@ -470,7 +484,21 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const trackFsh = parseFsh(fshRaw);
   // Масиви текстур траси (менше викликів малювання) — лише з WebGL2; `&layers=0` — старий шлях (порівняння).
   const layers = renderer.capabilities.isWebGL2 && params.get('layers') !== '0';
-  const trackScene = buildTrack(crp, trackFsh, [...(startText && !course ? sceneObjects(parseScn(startText)) : []), ...missionObjects], { layers });
+  // Збивані предмети (`animdefs.txt` collideType=kSmackable, physics/smack.ts): розставлені статті з таким тегом — не в
+  // злиту трасу й не в поверхню землі, а окремими тілами (не більше 125, як `0x4888b0`).
+  const animDefs = parseAnimDefs((await tryText('Track/animdefs.txt')) ?? '');
+  const smackArts: { a: CrpArticle; def: AnimDef; tr: Float32Array }[] = [];
+  if (params.get('smack') !== '0')
+    for (const a of crp.articles) {
+      const code = articleTypeCode(crp, a);
+      const def = code ? animDefs.get(code) : undefined;
+      const tr = articleTransform(crp, a, 0);
+      if (!def || def.collide !== 'smackable' || !tr || isTemplate(crp, a, new THREE.Matrix4().fromArray(tr))) continue;
+      if (smackArts.length < 125) smackArts.push({ a, def, tr });
+    }
+  const smackSet = new Set(smackArts.map((o) => o.a));
+  const staticCrp = smackSet.size ? { ...crp, articles: crp.articles.filter((a) => !smackSet.has(a)) } : crp;
+  const trackScene = buildTrack(staticCrp, trackFsh, [...(startText && !course ? sceneObjects(parseScn(startText)) : []), ...missionObjects], { layers });
   // Небо й туман траси (render/sky.ts); `&sky=0` — без них.
   let atmosphere: TrackAtmosphere | null = null;
   let skyBin: SkyBin | null = null;
@@ -489,7 +517,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       console.warn('Небо траси не завантажено', e);
     }
   }
-  const ground = new Ground(crp);
+  const ground = new Ground(staticCrp);
   // Світло машин на трасі (`.map`, відблиски `.env`; render/carLight.ts) — до того, як машини з'являться в сцені.
   const carLighting = mapRaw
     ? trackCarLight(
@@ -579,6 +607,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       ? { colors: menuPaint.colors, package: menuPaint.package, license: plateText(currentPlayerName()), raceNumber: menuPaint.raceNumber }
       : paint ? { section: paint, license: plateText(currentPlayerName()), raceNumber: racing ? 1 : null } : null,
     race: racing,
+    // Дах кабріолета гравця — як складено в гаражі (`Car.Roof`, `.CABRIODOWN` оригіналу; суперники — піднятий):
+    // `&roof=1|0` в адресі, інакше налаштування меню `nfs5.fe.v1.roof`.
+    roofDown: params.has('roof') ? params.get('roof') === '1' : readFeOptions().roof === 1,
+    // Фари-«віка» (стаття `HeadLight`, суглоб 0x11) — окремим вузлом, щоб їх піднімав PopupLamps.
+    extraJoints: POPUP_JOINTS,
     scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
     lod: carLod,
     // Без профілю (портрет 8) оригінал садить водія в шоломі в будь-якому режимі; у порту шолом — лише в Factory Driver
@@ -656,15 +689,23 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const glassPts = windshieldPoints(carCrp);
   const rainDrops = glassPts ? buildRainDrops(glassPts, commonFsh?.images.find((i) => i.name.trim() === 'SPLT') ?? null) : null;
   if (rainDrops) carScene.group.add(rainDrops.object);
-  interface CarFx { glares: CarGlares | null; particles: CarParticles | null }
-  const makeFx = (crpModel: typeof carCrp, group: THREE.Object3D, detail: number): CarFx => {
-    const glares = commonFsh ? buildCarGlares(crpModel, commonFsh) : null;
-    if (glares) group.add(glares.object);
+  interface CarFx { glares: CarGlares | null; particles: CarParticles | null; popup: PopupLamps; wing: SpeedWing }
+  // Відблиски — лише статей вибраного стилю кузова (як у меню, fe/car3d.ts): інакше «турбо»-лампи `GlareReverseTurbo`
+  // іншого стилю давали білі точки в ліхтарях.
+  // Відблиски рухаються зі статтями-суглобами (фари-«віка» 914/928/944 — суглоб 0x11), фари-«віка» піднімаються за
+  // 1 с, коли вмикається світло (`PopupLamps`, §6ю); швидкісне антикрило (морф каналу 2) — вище 80 км/год угору,
+  // нижче 50 — униз за 2 с (`SpeedWing`, 0x438440). Однаково для гравця й суперників.
+  const makeFx = (crpModel: typeof carCrp, look: CarScene, header: Map<string, string> | undefined, detail: number, style: typeof carStyle, raised: boolean): CarFx => {
+    const glares = commonFsh ? buildCarGlares(crpModel, commonFsh, false, (a) => inStyle(a, style)) : null;
+    if (glares) {
+      glares.joints = look.joints;
+      look.group.add(glares.object);
+    }
     const particles = partSystems && partFsh ? buildCarParticles(partSystems, partFsh, detail) : null;
     if (particles) scene.add(particles.object);
-    return { glares, particles };
+    return { glares, particles, popup: new PopupLamps(look, headlightExtent(header), raised), wing: new SpeedWing(look) };
   };
-  const playerFx = makeFx(carCrp, carScene.group, 1);
+  const playerFx = makeFx(carCrp, carScene, tpg.ini.get('header'), 1, carStyle, lightsOn);
 
   // Пошкодження (physics/damage.ts): `damage` > 0 (меню) чи `&damage=1`.
   if (damageOn) {
@@ -749,6 +790,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         driver: randomDriver(),
         driverMode,
         lod: carLod,
+        extraJoints: POPUP_JOINTS,
       });
       showNeedles(sc, false);
       const g = carGeometry(sc.group);
@@ -763,7 +805,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       oc.human = false;
       // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
       // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc.group, 0.5), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc, opp.tpg.ini.get('header'), 0.5, opp.style, nightTrack), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
@@ -780,6 +822,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const copSpots = (copFile ?? []).flatMap((r) => (r.a === 1 && routeIndex.has(r.slice) ? [{ k: routeIndex.get(r.slice)!, ambush: r.c === 0 }] : []));
   const trafficOn = trafficWanted || copSpots.length > 0;
   let traffic: Traffic | null = null;
+  // Кузови трафіку (`Car.carry`): тангаж і крен — 4-колісна вертикаль `0x499a70` з `default.sim`, як в оригіналі.
+  const trafficBodies: Car[] = [];
+  const trafficFresh: boolean[] = [];
   const trafficViews: { root: THREE.Group; light: CarLight }[] = [];
   if (trafficOn && path.pts.length > 1 && !/^skidpad/.test(t)) {
     const yy = Number(/^'(\d\d)/.exec(record?.name ?? '')?.[1] ?? 99);
@@ -858,6 +903,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const a = path.pts[Math.max(0, i - 1)], b = path.pts[Math.min(path.pts.length - 1, i + 1)];
         traffic.direction = (b.x - a.x) * course.start.dx + (b.z - a.z) * course.start.dz < 0 ? -1 : 1;
       }
+      const defaultSim = parseSim(await source.read(simPath(null)));
       for (const c of traffic.cars) {
         const { m, minY, cz, cx } = scenes[c.model];
         const k = trafficViews.length;
@@ -865,7 +911,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         // Трафік — без гоночного номера (`race: false`) і без знака.
         const sc = buildCar(m.crp, m.tpg, m.tpg.styles[0] ?? null, shared, { paint: color ? { section: color } : null, race: false, lod: carLod, driver: null });
         showNeedles(sc, false);
-        for (const n of carGeometry(sc.group).views.driver) n.visible = n.userData.shown !== false;
+        const tg = carGeometry(sc.group);
+        for (const n of tg.views.driver) n.visible = n.userData.shown !== false;
+        const body = new Car(carSpec(defaultSim, tg.geo, false));
+        trafficBodies.push(body);
+        trafficFresh.push(true);
         sc.group.position.set(-cx, -minY, -cz);
         const root = new THREE.Group();
         root.add(sc.group);
@@ -963,6 +1013,111 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       coneViews.push({ root, vy: 0, vx: 0, vz: 0, spin: 0, flying: false });
     }
   }
+
+  // Збивані предмети: тіло на статтю (physics/smack.ts) і модель — сітки статті в світі, зсунуті до центру коробки.
+  const smack = new SmackWorld(ground);
+  const smackViews: { root: THREE.Group; r: number }[] = [];
+  if (smackArts.length) {
+    // Матеріали — з окремої збірки цих статей (ті самі налаштування, що в трасі); її злиті сітки не потрібні.
+    const lib = buildTrack({ ...crp, articles: smackArts.map((o) => o.a) }, trackFsh);
+    const mats = new Map<string, THREE.Material>();
+    lib.group.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !mats.has(m.name)) mats.set(m.name, m);
+      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+    });
+    for (const { a, def, tr } of smackArts) {
+      const meshes = articleMeshes(crp, a, 0);
+      const body = smackBody(meshes, tr);
+      if (!body) continue;
+      const M = new THREE.Matrix4().fromArray(tr);
+      const center = body.center;
+      const v = new THREE.Vector3();
+      const it = smack.add(def.tag, def.audio, def.mass, center, body.quat, body.half);
+      // Сітки — у світі порту відносно центру: модель = позиція·(обертання відносно старту).
+      const byMat = new Map<number, typeof meshes>();
+      for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
+      const root = new THREE.Group();
+      root.position.copy(it.pos);
+      for (const [mi, list] of byMat) {
+        const mat = crp.materials[mi];
+        const material = mat ? mats.get(`${mat.name} ${mat.texture}`) : undefined;
+        if (!material) continue;
+        const n = list.reduce((k, m) => k + m.positions.length / 3, 0);
+        const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2);
+        const withN = list.every((m) => m.normals), withC = list.every((m) => m.colors);
+        const nor = withN ? new Float32Array(n * 3) : null;
+        const col = withC ? new Uint8Array(n * 4) : null;
+        const nm = new THREE.Matrix3().getNormalMatrix(M);
+        let k = 0;
+        for (const m of list)
+          for (let i = 0; i < m.positions.length / 3; i++, k++) {
+            v.fromArray(m.positions, i * 3).applyMatrix4(M);
+            pos.set([v.x - center.x, v.y - center.y, -v.z - center.z], k * 3);
+            uv.set([m.uvs[i * 2], m.uvs[i * 2 + 1]], k * 2);
+            if (nor && m.normals) {
+              v.fromArray(m.normals, i * 3).applyMatrix3(nm).normalize();
+              nor.set([v.x, v.y, -v.z], k * 3);
+            }
+            if (col && m.colors) col.set(m.colors.subarray(i * 4, i * 4 + 4), k * 4);
+          }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
+        g.computeBoundingSphere();
+        const mesh = new THREE.Mesh(g, material);
+        if ((material as THREE.MeshBasicMaterial).transparent) mesh.renderOrder = 1;
+        root.add(mesh);
+      }
+      scene.add(root);
+      smackViews.push({ root, r: body.half.length() });
+    }
+  }
+  const smackQ0inv = smack.items.map((it) => it.quat0.clone().invert());
+  /** Удари предметів за крок: машини гонки (гравець — перший) і трафік (кінематичні, без віддачі). */
+  const smackHitters = (): SmackHitter[] => {
+    const list: SmackHitter[] = [];
+    const add = (c: Car, dynamic: boolean) => {
+      const [w, h, l] = c.p.geo.size;
+      list.push({ pos: c.pos, vel: c.vel, yaw: c.yaw, half: [w / 2, h / 2, l / 2], bottom: c.p.geo.wheelRadius - SMACK_CLEARANCE, mass: c.p.mass, dynamic });
+    };
+    add(car, true);
+    for (const o of opponents) add(o.car, true);
+    traffic?.cars.forEach((t, i) => {
+      if (!t.hidden && trafficBodies[i]) add(trafficBodies[i], false);
+    });
+    return list;
+  };
+  let collSound: CollisionSound | null = null;
+  const stepSmack = () => {
+    if (!smack.items.length) return;
+    for (const h of smack.step(STEP, smackHitters())) {
+      const it = smack.items[h.item];
+      if (h.player) {
+        car.impact = Math.max(car.impact, h.force / 3);
+        car.damage?.hit(h.nx, h.nz, car.yaw, h.force);
+      }
+      // Звук — з черги машини гравця й найближчих (тут — гравця й суперників у 60 м; ГІПОТЕЗА).
+      const hc = h.player ? car : null;
+      if (hc || Math.hypot(it.pos.x - car.pos[0], it.pos.z - car.pos[2]) < 60) collSound?.hit(ITEM_SLOTS[it.audio] ?? 112, h.player ? h.force : h.force * 0.5);
+    }
+  };
+  const smackCam = new THREE.Vector3();
+  /** Щокадру: модель за тілом; далі за дальність огляду (як предмети траси) — не малюється. */
+  const updateSmack = (viewDistance = Infinity) => {
+    camera.getWorldPosition(smackCam);
+    smack.items.forEach((it, i) => {
+      const v = smackViews[i];
+      if (!v) return;
+      v.root.visible = smackCam.distanceTo(it.pos) - v.r < viewDistance;
+      if (!v.root.visible) return;
+      v.root.position.copy(it.pos);
+      v.root.quaternion.copy(it.quat).multiply(smackQ0inv[i]);
+    });
+    collSound?.flush();
+  };
 
   // Керування, HUD.
   // Опції керування з меню (`nfs5.fe.v1`, fe/index.ts): педалі, кермо нахилом, чутливість, розмір кнопок, камера.
@@ -1324,12 +1479,28 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let recorded = false;
   let usedAutopilot = params.has('auto');
   const tick = () => {
+    tickCore();
+    if (!replay) stepSmack();
+  };
+  const tickCore = () => {
     if (replay) {
       playReplay();
       return;
     }
     input.update(STEP, car.speed);
     traffic?.step(STEP, car, opponents.map((o) => o.car));
+    traffic?.cars.forEach((t, i) => {
+      const b = trafficBodies[i];
+      if (!b) return;
+      if (t.hidden) {
+        trafficFresh[i] = true;
+        return;
+      }
+      b.carry(ground, t.x, t.y, t.z, t.yaw, t.speed, trafficFresh[i]);
+      trafficFresh[i] = false;
+      t.pitch = b.pitch;
+      t.roll = b.roll;
+    });
     const c = car.controls;
     if (race) {
       if (!autopilot) {
@@ -1796,6 +1967,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Звук двигуна (audio/engineSound.ts): банк машини з `Sounds/<sound>.viv`; AudioContext — з першого жесту.
   let engineSound: EngineSound | null = null;
+  const engineLook = new THREE.Vector3();
+  const engineFwd = new THREE.Vector3();
   let siren: Siren | null = null;
   const sirenRaw = traffic?.cops.size && !params.has('mute') ? source.read(SIREN_FILE).catch(() => null) : null;
   let audio: AudioContext | null = null;
@@ -1820,7 +1993,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const out = audio.createGain();
       out.gain.value = volumes().sound;
       out.connect(audio.destination);
-      // Перші 4 шари таблиці; 4–7 — ті самі криві для іншого набору звуків (ГІПОТЕЗА: якість/перспектива).
+      // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду.
       // Коментатор (audio/commentator.ts) — лише в гонці.
       if (race && speechRaw) {
         const sp = await speechRaw;
@@ -1835,11 +2008,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         audio,
         out,
         parseBnk(viv.get(bnk.name)!),
-        parseCrd(viv.get(ect.name)!).slice(0, 4),
-        parseCrd(viv.get(elt.name)!).slice(0, 4),
-        800,
-        car.p.redline + 50,
+        parseCrd(viv.get(ect.name)!),
+        parseCrd(viv.get(elt.name)!),
+        car.p.redline,
+        () => car.automatic,
       );
+      // Удари (audio/collisionSound.ts) — банк SND_coll.
+      const coll = await source.read('Sounds/SND_coll.bnk').catch(() => null);
+      if (coll) collSound = new CollisionSound(audio, out, parseBnk(coll));
       await audio.resume();
     } catch (e) {
       console.warn('Звук двигуна не запущено', e);
@@ -1882,15 +2058,17 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const skidDir = new THREE.Vector3();
   const skidHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
   const updateFx = (c: Car, fx: CarFx, root: THREE.Object3D, wheels: THREE.Object3D[], dt: number, heightPx: number, night: boolean, wet: boolean, skids: CarSkids | null) => {
+    const raise = fx.popup.update(night, dt);
+    fx.wing.update(Math.hypot(c.vel[0], c.vel[2]), simTime * 1000);
     root.updateMatrixWorld();
-    fx.glares?.update(
-      camera,
-      lampIntensities({
-        headlights: night, brake: c.controls.brake > 0.1, reverse: c.gear === -1,
+    if (fx.glares) {
+      const lamps = lampIntensities({
+        headlights: raise > 0, brake: c.controls.brake > 0.1, reverse: c.gear === -1,
         left: false, right: false, hazard: false, time: simTime,
-      }),
-      simTime,
-    );
+      });
+      lamps[0] = lamps[1] = raise;
+      fx.glares.update(camera, lamps, simTime);
+    }
     if (!fx.particles && !skids) return;
     fxFwd.set(0, 0, 1).applyQuaternion(root.quaternion);
     fxVel.set(c.vel[0], c.vel[1], c.vel[2]);
@@ -1925,6 +2103,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const st = atmosphere?.state;
     // Мокро — «опади 1» доріжки атмосфери > 0,1 (look.md §6д).
     const wet = (st?.atmosphere.precip1 ?? 0) > 0.1;
+    // Мокра таблиця зчеплення (`0x4a1900`) — за тими самими опадами (ГІПОТЕЗА: прапорець дощу `0x606ae0`).
+    car.wet = wet;
+    for (const o of opponents) o.car.wet = wet;
     const h = renderer.getDrawingBufferSize(drawSize).y;
     updateFx(car, playerFx, carRoot, wheelNodes, dt, h, lightsOn, wet, playerSkids);
     // Фари гравця на дорозі: ГІПОТЕЗА — горять уночі (як відблиски).
@@ -2038,11 +2219,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     updateVisuals(paused ? 1 : acc / STEP);
     updateCamera(dt);
     updateHud();
-    engineSound?.update(car.displayRpm, car.controls.throttle, dt);
+    if (engineSound) {
+      // Слухач — камера: у кабіні режим 0, інакше відстань і cos θ (вперед машини · напрям камера → машина).
+      engineLook.copy(carRoot.position).sub(camera.position);
+      const dist = engineLook.length();
+      engineFwd.set(0, 0, 1).applyQuaternion(carRoot.quaternion);
+      engineSound.update(car.displayRpm, car.controls.throttle, car.limiterCut,
+        { cockpit: camMode === 'cockpit' && !flyover, distance: dist, cos: dist > 1e-3 ? engineFwd.dot(engineLook) / dist : 1 }, dt);
+    }
     if (siren && traffic)
       siren.update(traffic.cars.filter((c) => c.chase >= 0).map((c) => Math.hypot(c.x - car.pos[0], c.y - car.pos[1], c.z - car.pos[2])).sort((a, b) => a - b));
     updateAllFx(paused ? 0 : dt);
     updateCones(paused ? 0 : dt);
+    updateSmack(viewDistanceAt(viewKey, cameraSlice(), viewLevel));
     missionMsgTime = Math.max(0, missionMsgTime - dt);
     draw(dt);
   });
@@ -2055,6 +2244,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     car,
     ground,
     walls,
+    /** Збивані предмети (physics/smack.ts) і їхні моделі. */
+    smack,
+    smackViews,
     slices,
     path,
     race,
@@ -2148,6 +2340,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         time('fx', () => {
           updateAllFx(1 / 60);
           updateCones(1 / 60);
+          updateSmack(viewDistanceAt(viewKey, cameraSlice(), viewLevel));
         });
         time('shadows', updateShadows);
         time('track', () => trackScene.update?.(camera, 1 / 60, viewDistanceAt(viewKey, cameraSlice(), viewLevel)));

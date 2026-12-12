@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Crp, CrpArticle } from '../formats/crp';
 import type { Fsh } from '../formats/fsh';
-import { fshTexture } from './crpScene';
+import { fshTexture, type CarJoint } from './crpScene';
 
 /**
  * Відблиски ламп машини — записи `ef` статей `Glare*` CRP машини (re/notes/nfs5/look.md §6г, реверс 0x43d800,
@@ -16,8 +16,16 @@ import { fshTexture } from './crpScene';
  * нормаль крутиться навколо вертикалі 1 оберт/с (суглоб 22, 0x438440), усі чотири — в один бік.
  * Таблиця видів 0x5cd73c (по 24 байти на вид, два шари по 12: прапорець, ім'я текстури): вид 4 (блиск хрому) і 5 —
  * «гострі»: f = (f − 0,95)·20 перед множенням на лампу (0x43d17b, видно лише ~18° від нормалі); другий шар виду 4 —
- * `GLNT` (зірочка блиску), решти — `SPIK`. Змішування SRCALPHA/ONE (0x43cdd0 → 0x537a50(1)), §6ч.
- * ГІПОТЕЗИ: напрям обертання (у порту z дзеркалено); квад не обертається за екранним кутом V (в оригіналі — так).
+ * `GLNT` (зірочка блиску), решти — `SPIK`. Змішування SRCALPHA/ONE (0x43cdd0 → 0x537a50(1)), §6ч; текстурний етап —
+ * MODULATE для кольору й альфи (THRASH 0x29 = 8), тож внесок — колір·f·g² (у `CARG` RGB = альфа = g).
+ *
+ * Форма квада (0x43cf68…0x43d470, §6ч): квад — в екранних осях камери, але витягнутий уздовж екранної проєкції V:
+ * висота F·|U|, ширина F·(|U| + |V⊥|·k), k = |V|/|U| − 1, |V⊥| — довжина V, спроєктованого на площину екрана на глибині
+ * лампи. З ребра (V уздовж погляду) пляма кругла, радіус F·|U|; прямо — смужка за формою лампи (центральний стоп 996:
+ * |U| 0,05, |V| 0,13 — ≈ 5 : 1). Кути квада: поворот на θP − θV, масштаб, поворот на θV (θV — екранний кут V, θP —
+ * полярний кут лампи відносно центру екрана; від нього лише візерунок променів `SPIK`).
+ * ГІПОТЕЗИ: знак |V⊥|·k (у коді оригіналу — мінус з невідомим знаком глибини проєкції; плюс — за кадрами 996:
+ * смужка стопа ≈ 0,4 м на ширину машини, мінус дав би ≈ 0,2 м); напрям обертань (у порту z дзеркалено).
  */
 export interface GlareRecord {
   name: string;
@@ -27,6 +35,8 @@ export interface GlareRecord {
   normal: THREE.Vector3;
   /** Базовий розмір (|U|), м. */
   size: number;
+  /** Вектор V (уздовж лампи; |V| — `width`) у системі машини порту. */
+  axis: THREE.Vector3;
   color1: THREE.Color;
   color2: THREE.Color;
   /** Вид: 0 фара/габарит/протитуманка, 1 стоп, 2 задній хід, 3 поворотник, 4 блиск хрому. */
@@ -36,8 +46,12 @@ export interface GlareRecord {
   cone: boolean;
   /** Ширина (|V|) — для конуса. */
   width: number;
+  /** Вектор U (|U| — `size`) у системі машини порту — для конуса променя. */
+  up: THREE.Vector3;
   /** Суглоб 22 (`ef`+0x55, `Base`+0x4B; мигалка міліції): нормаль обертається навколо вертикалі, 1 оберт/с (0x438440). */
   spin: boolean;
+  /** Суглоб статті (`ef`+0x55): 0x11 — фари, що піднімаються, 8 — ручка капота, 6/7 — дзеркала на дверцятах. */
+  joint: number;
 }
 
 const EF_LENGTH = 88;
@@ -86,7 +100,9 @@ export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) 
         pos: new THREE.Vector3(pp.x, pp.y, -pp.z),
         normal: new THREE.Vector3(n.x, n.y, -n.z),
         size: uu.length(),
+        axis: new THREE.Vector3(ww.x, ww.y, -ww.z),
         width: ww.length(),
+        up: new THREE.Vector3(uu.x, uu.y, -uu.z),
         color1: argb(0x48),
         color2: argb(0x4c),
         kind,
@@ -94,6 +110,7 @@ export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) 
         cone,
         // ef+0x55 — суглоб статті (2 передні колеса, 6/7 дзеркала, 8 ручка капота); крутиться лише мигалка (22).
         spin: crp.data[o + 0x55] === SIREN_JOINT,
+        joint: crp.data[o + 0x55],
       });
     };
     // Лампа оригінального запису — з дескриптора статті (`Base`+0x50, 0x43d800), копії — `ef`+0x56.
@@ -158,8 +175,85 @@ export interface CarGlares {
   records: GlareRecord[];
   /** Сила відблиску кожного запису за останнім `update` (0 — не малюється). */
   strength: Float32Array;
+  /**
+   * Рухомі суглоби моделі (`CarScene.joints`): відблиск статті із суглобом (фари-«віка» 0x11, ручка капота) рухається
+   * разом із нею — як в оригіналі, де відблиск — частина статті. Суглоби мають бути дітьми тієї ж групи, що й `object`.
+   */
+  joints: CarJoint[] | null;
+  /**
+   * Конуси променя фар (`ef`+0x57 = 1, 0x43d4f0): лише вночі й не в меню (заїзд ставить `true` на нічній трасі).
+   * Горять, коли увімкнена їхня лампа; сила лампи й кут погляду на конус не впливають.
+   */
+  beams: boolean;
   /** Щокадру після руху машини й камери. */
   update(camera: THREE.Camera, lamps: ArrayLike<number>, time?: number): void;
+}
+
+/** Коло конуса: 8 сегментів по 45°, радіус 0,3 (таблиця 0x5cd918, перша точка повторена). */
+const BEAM_RADIUS = 0.3;
+/** Зовнішнє кільце конуса: ×5 і 8 м уперед машини (0x5b2400, 0x5b2608; одиниці — ГІПОТЕЗА, метри). */
+const BEAM_SPREAD = 5;
+const BEAM_LENGTH = 8;
+/** Альфа внутрішнього кільця 16/255, зовнішнього 0. */
+const BEAM_ALPHA = 16 / 255;
+
+/**
+ * Конуси променя фар (0x43d4f0): на кожен запис із «конусом» — смуга з 18 вершин: внутрішнє кільце P + c·V + s·U,
+ * зовнішнє P + 5·(c·V + s·U) + 8·уперед машини (не нормаль лампи); колір C1, альфа 16/255 → 0, звичайне змішування
+ * SRCALPHA/INVSRCALPHA, без відсікання граней. Геометрія стала в системі машини; поворот фар-«вік» не враховано (ГІПОТЕЗА).
+ */
+function buildBeams(records: GlareRecord[]): { mesh: THREE.Mesh; update(lamps: ArrayLike<number>): boolean } | null {
+  const cones = records.filter((r) => r.cone);
+  if (!cones.length) return null;
+  const pos = new Float32Array(cones.length * 18 * 3);
+  const col = new Float32Array(cones.length * 18 * 4);
+  const index: number[] = [];
+  const fwd = new THREE.Vector3(0, 0, 1);
+  const p = new THREE.Vector3();
+  cones.forEach((r, ci) => {
+    for (let k = 0; k < 9; k++) {
+      const a = (k % 8) * (Math.PI / 4);
+      const c = BEAM_RADIUS * Math.cos(a);
+      const s = BEAM_RADIUS * Math.sin(a);
+      const base = ci * 18 + k * 2;
+      p.copy(r.pos).addScaledVector(r.axis, c).addScaledVector(r.up, s);
+      pos.set([p.x, p.y, p.z], base * 3);
+      p.copy(r.pos).addScaledVector(r.axis, BEAM_SPREAD * c).addScaledVector(r.up, BEAM_SPREAD * s).addScaledVector(fwd, BEAM_LENGTH);
+      pos.set([p.x, p.y, p.z], (base + 1) * 3);
+      col.set([r.color1.r, r.color1.g, r.color1.b, 0, r.color1.r, r.color1.g, r.color1.b, 0], base * 4);
+      if (k < 8) index.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 4));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  const shown = new Uint8Array(cones.length);
+  const material = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
+  });
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = 'beams';
+  mesh.renderOrder = 2;
+  mesh.raycast = () => {};
+  return {
+    mesh,
+    update(lamps) {
+      let any = false;
+      let changed = false;
+      cones.forEach((r, ci) => {
+        const on = (lamps[r.lamp] ?? 0) > 0 ? 1 : 0;
+        any ||= on === 1;
+        if (shown[ci] === on) return;
+        shown[ci] = on;
+        changed = true;
+        for (let k = 0; k < 9; k++) col[(ci * 18 + k * 2) * 4 + 3] = on * BEAM_ALPHA;
+      });
+      if (changed) (geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      return any;
+    },
+  };
 }
 
 /** Обертання мигалки: 1 оберт за секунду (тік 128 Гц × 1/128 оберту, 0x438440). */
@@ -170,6 +264,15 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const MIN_STRENGTH = 0.1;
 /** Суглоб мигалки міліції (ef+0x55, Base+0x4B; 0x438440). */
 const SIREN_JOINT = 22;
+/**
+ * Зсув квада до камери, м на одиницю f·лампа. Оригінал зсуває глибину шару на round(−20000·f·лампа·[view+0xc]/d²)
+ * (0x537a60, §6ч): у буфері глибини ∝ 1/d² — це стала відстань у світі. Площина `GlareHeadLight` лежить за склом
+ * фари, яке виступає вперед; без зсуву скло ховало половину відблиску. ГІПОТЕЗА: значення — за кадрами оригіналу
+ * (одиниці [view+0xc] не з'ясовано): 0,1 м витягало квад перед кузов — задні ліхтарі 996 збоку давали круглу пляму поза
+ * склом; на кадрі 69 світіння обрізане контуром ліхтаря (кузов довкола перекриває квад). 5 мм — обрізання за контуром,
+ * а фари 356 і 996 спереду (кадр 70) майже не змінюються.
+ */
+const DEPTH_PULL = 0.005;
 /** Види з «гострим» блиском (таблиця 0x5cd73c, прапорець шару 0): f = (f − 0,95)·20. */
 const SHARP_KINDS = new Set([4, 5]);
 /** Види, у яких другий шар — `GLNT`, а не `SPIK` (таблиця 0x5cd740). */
@@ -227,7 +330,7 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   // Межа для відсікання: усі лампи з найбільшим квадом.
   const box = new THREE.Box3();
   for (const r of records) box.expandByPoint(r.pos);
-  const maxSize = records.reduce((m, r) => Math.max(m, r.size), 0);
+  const maxSize = records.reduce((m, r) => Math.max(m, Math.min(2, r.size + r.width * Math.max(0, r.width / Math.max(r.size, 1e-6) - 1))), 0);
   geo.boundingSphere = box.isEmpty() ? new THREE.Sphere() : box.getBoundingSphere(new THREE.Sphere());
   geo.boundingSphere.radius += 2 * maxSize;
   const material = new THREE.MeshBasicMaterial({
@@ -241,20 +344,44 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   object.visible = false;
   // Промені (пошук дороги, колізії) відблисків не бачать.
   object.raycast = () => {};
+  const beam = buildBeams(records);
+  if (beam) object.add(beam.mesh);
   const n = new THREE.Vector3();
+  const axis = new THREE.Vector3();
+  const pv = new THREE.Vector3();
+  const pe = new THREE.Vector3();
+  const toView = new THREE.Matrix4();
   const look = new THREE.Vector3();
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
+  const toCam = new THREE.Vector3();
   const q = new THREE.Quaternion();
   const qi = new THREE.Quaternion();
   const spinQ = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   const strength = new Float32Array(records.length);
-  return {
+  // Поворот суглоба відносно його спокою (у системі машини): node.matrix · base⁻¹.
+  const moved = new Map<number, THREE.Matrix4>();
+  const inv = new THREE.Matrix4();
+  const jointRot = new THREE.Quaternion();
+  const rp = new THREE.Vector3();
+  const rn = new THREE.Vector3();
+  const ra = new THREE.Vector3();
+  const glares: CarGlares = {
     object,
     records,
     strength,
+    joints: null,
+    beams: false,
     update(camera, lamps, time = performance.now() / 1000) {
+      const beamOn = !!beam && glares.beams && beam.update(lamps);
+      if (beam) beam.mesh.visible = beamOn;
+      moved.clear();
+      for (const j of glares.joints ?? []) {
+        if (moved.has(j.joint) || !records.some((r) => r.joint === j.joint) || (object.parent && j.node.parent !== object.parent)) continue;
+        if (j.node.matrix.equals(j.base)) continue;
+        moved.set(j.joint, new THREE.Matrix4().multiplyMatrices(j.node.matrix, inv.copy(j.base).invert()));
+      }
       camera.getWorldDirection(look);
       object.updateWorldMatrix(true, false);
       object.matrixWorld.decompose(right, q, scale);
@@ -262,10 +389,20 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
       // Осі екрана камери в осях машини (як у спрайта: квад у площині екрана).
       right.setFromMatrixColumn(camera.matrixWorld, 0).applyQuaternion(qi).divide(scale);
       up.setFromMatrixColumn(camera.matrixWorld, 1).applyQuaternion(qi).divide(scale);
+      // До камери в осях машини.
+      toCam.copy(look).applyQuaternion(qi).divide(scale).normalize().negate();
       spinQ.setFromAxisAngle(Y_AXIS, SPIN * time);
+      // Машина → простір камери (x праворуч, y вгору, глибина — −z).
+      toView.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld);
       let k = 0;
       if (atlas) {
-        records.forEach((r, i) => {
+        records.forEach((r0, i) => {
+          const m = moved.get(r0.joint);
+          let r = r0;
+          if (m) {
+            jointRot.setFromRotationMatrix(m);
+            r = { ...r0, pos: rp.copy(r0.pos).applyMatrix4(m), normal: rn.copy(r0.normal).applyQuaternion(jointRot), axis: ra.copy(r0.axis).applyQuaternion(jointRot) };
+          }
           n.copy(r.normal);
           if (r.spin) n.applyQuaternion(spinQ);
           n.applyQuaternion(q);
@@ -274,22 +411,45 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
           const f = d * (lamps[r.lamp] ?? 0);
           strength[i] = f > MIN_STRENGTH ? f : 0;
           if (f <= MIN_STRENGTH) return;
-          const h = r.size * f;
+          // Екранні точки P і P + V (x/глибина, y/глибина).
+          axis.copy(r.axis);
+          if (r.spin) axis.applyQuaternion(spinQ);
+          pe.copy(r.pos).applyMatrix4(toView);
+          pv.copy(r.pos).add(axis).applyMatrix4(toView);
+          const zp = Math.max(-pe.z, 1e-3);
+          const zv = Math.max(-pv.z, 1e-3);
+          const px = pe.x / zp, py = pe.y / zp;
+          const dx = pv.x / zv - px, dy = pv.y / zv - py;
+          const across = Math.hypot(dx, dy) * zp;
+          const kk = r.size > 1e-6 ? r.width / r.size - 1 : 0;
+          const sy = f * r.size;
+          const sx = f * (r.size + across * kk);
+          const tv = Math.atan2(dy, dx);
+          const tp = Math.atan2(py, px);
+          const a1 = tp - tv;
+          const c1 = Math.cos(a1), s1 = Math.sin(a1), c2 = Math.cos(tv), s2 = Math.sin(tv);
+          const pull = DEPTH_PULL * f;
+          const cx = r.pos.x + toCam.x * pull, cy = r.pos.y + toCam.y * pull, cz = r.pos.z + toCam.z * pull;
           for (const c of [r.color1, r.color2]) {
             const p = k * 12;
             for (let v = 0; v < 4; v++) {
-              const sx = v === 0 || v === 3 ? -h : h;
-              const sy = v < 2 ? -h : h;
-              pos[p + v * 3] = r.pos.x + right.x * sx + up.x * sy;
-              pos[p + v * 3 + 1] = r.pos.y + right.y * sx + up.y * sy;
-              pos[p + v * 3 + 2] = r.pos.z + right.z * sx + up.z * sy;
+              const qx = v === 0 || v === 3 ? -1 : 1;
+              const qy = v < 2 ? -1 : 1;
+              // Кут квада: поворот на θP − θV, масштаб (sx, sy), поворот на θV.
+              const rx = (qx * c1 - qy * s1) * sx;
+              const ry = (qx * s1 + qy * c1) * sy;
+              const ox = rx * c2 - ry * s2;
+              const oy = rx * s2 + ry * c2;
+              pos[p + v * 3] = cx + right.x * ox + up.x * oy;
+              pos[p + v * 3 + 1] = cy + right.y * ox + up.y * oy;
+              pos[p + v * 3 + 2] = cz + right.z * ox + up.z * oy;
               col.set([c.r, c.g, c.b, f], k * 16 + v * 4);
             }
             k++;
           }
         });
       }
-      object.visible = k > 0;
+      object.visible = k > 0 || beamOn;
       geo.setDrawRange(0, k * 6);
       if (k) {
         (geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
@@ -297,4 +457,5 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
       }
     },
   };
+  return glares;
 }

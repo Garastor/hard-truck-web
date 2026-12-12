@@ -41,9 +41,11 @@ export interface CarLight {
   envParams: { value: THREE.Vector4 };
   /**
    * Сферична карта відблисків (`R3DSpecularTextureLayer`, 0x8100, 0x445520) на `CarExtEnv`, `CarExtEnvNS`, `CarWindow`:
-   * у меню — «FE  » з `CarModel/carcmn.fsh` (плями ламп), у заїзді — SPC1–3 (не відтворено). sphereOn 0 — вимкнено.
+   * у меню — «FE  »/`FESH` з `CarModel/carcmn.fsh` (плями ламп), у заїзді — `SPC2`/`SPC3` (ставить `buildCar`). sphereOn 0 — вимкнено.
    */
   sphereMap: { value: THREE.Texture | null };
+  /** Рівень 2 («хром», сила матеріалу ≥ 0,95): у меню — `FESH`. */
+  sphereMap2: { value: THREE.Texture | null };
   sphereOn: { value: number };
 }
 
@@ -65,15 +67,38 @@ export function createCarLight(): CarLight {
     envOn: { value: 0 },
     envParams: { value: new THREE.Vector4(1 / 6, 1 / 6, 0.5, 0.5) },
     sphereMap: { value: null },
+    sphereMap2: { value: null },
     sphereOn: { value: 0 },
   };
 }
 
 /**
  * Освітлити `MeshBasicMaterial` машини світлом `light` (interior — салон). Нормаль — у просторі камери, як і
- * напрям світла (через viewMatrix у фрагментному шейдері).
+ * напрям світла (через viewMatrix у фрагментному шейдері). `flat` — брати лише рівень 0 текстури (білінійно, без mip):
+ * оригінал mip не будує (MipMapping — мертвий параметр, нотатки §2а), а наліпкам з альфа-тестом усереднена альфа
+ * дальніх рівнів на скісному куті відкривала весь квад картинки.
  */
-export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, interior: boolean, env = false, sphere = false): void {
+export function litCarMaterial(
+  m: THREE.MeshBasicMaterial,
+  light: CarLight,
+  interior: boolean,
+  env = false,
+  sphereLevel = 0,
+  flat = false,
+  lightMul: readonly [number, number] = [1, 1],
+  /**
+   * Сферична карта окремим проходом поверх напівпрозорого матеріалу (скло `CarWindow`: у записі `RM` шари 0x8100/0x8101
+   * мають власні блоки стану `sR` — змішування SRCALPHA/INVSRCALPHA, а не етап мультитекстури, як у `CarExtEnv`).
+   */
+  spherePass = false,
+): void {
+  // Вершинне світло оригіналу (`R3DLightLayer` 0x446530): min(255, 255·(p0·фон + p1·сонце·d)) — множники матеріалу й
+  // обрізання до 1 (трубки ламп гаража з p0 = p1 = 20 — білі за будь-якого світла). Обрізання — лише за множників ≠ 1:
+  // за одиничних сумарне світло машини й кімнат не перевищує 1 (у заїзді не звірено).
+  const mulA = lightMul[0].toFixed(3);
+  const mulD = lightMul[1].toFixed(3);
+  const unit = lightMul[0] === 1 && lightMul[1] === 1;
+  const sphere = sphereLevel > 0;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.carAmbient = interior ? light.interiorAmbient : light.ambient;
     shader.uniforms.carDiffuse = interior ? light.interiorDiffuse : light.diffuse;
@@ -81,47 +106,81 @@ export function litCarMaterial(m: THREE.MeshBasicMaterial, light: CarLight, inte
     shader.uniforms.carEnvMap = light.envMap;
     shader.uniforms.carEnvOn = light.envOn;
     shader.uniforms.carEnvParams = light.envParams;
-    shader.uniforms.carSphereMap = light.sphereMap;
+    shader.uniforms.carSphereMap = sphereLevel === 2 ? light.sphereMap2 : light.sphereMap;
     shader.uniforms.carSphereOn = light.sphereOn;
+    // Сферична карта — координати для кожної вершини (шар 0x445520 рахує їх програмно, растеризатор лише інтерполює):
+    // плями м'якші й ширші, ніж за нормаллю кожного пікселя (та давала дрібні різкі білі цятки на фарбі 944).
+    const sphereVert = sphere ? '\nvCarSphereUv = 0.5 + 0.5 * vCarNormal.xy / sqrt( 1.0 + abs( vCarNormal.z ) );' : '';
     const envVert = env
       ? `\nvec3 envQ = transformed + ${ENV_NORMAL_PUSH.toFixed(2)} * carN;\nvCarEnvUv = vec2( envQ.x * carEnvParams.x + carEnvParams.z, envQ.z * carEnvParams.y + carEnvParams.w );`
       : '';
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', `varying vec3 vCarNormal;\n${env ? 'uniform vec4 carEnvParams;\nvarying vec2 vCarEnvUv;\n' : ''}void main() {`)
+      .replace('void main() {', `varying vec3 vCarNormal;\n${env ? 'uniform vec4 carEnvParams;\nvarying vec2 vCarEnvUv;\n' : ''}${sphere ? 'varying vec2 vCarSphereUv;\n' : ''}void main() {`)
       // Після скінінгу (рухомі деталі — SkinnedMesh): transformed і objectNormal уже повернуті кісткою.
       .replace(
         '#include <project_vertex>',
-        `#ifdef USE_SKINNING\nvec3 carN = objectNormal;\n#else\nvec3 carN = normal;\n#endif\nvCarNormal = normalize( normalMatrix * carN );${envVert}\n#include <project_vertex>`,
+        `#ifdef USE_SKINNING\nvec3 carN = objectNormal;\n#else\nvec3 carN = normal;\n#endif\nvCarNormal = normalize( normalMatrix * carN );${envVert}${sphereVert}\n#include <project_vertex>`,
       );
+    // Наліпки (flat): рівень 0 без mip і білінійна фільтрація, зважена альфою: колір прозорих текселів (у сторінках —
+    // світле тло ≈ 145, 110, 110) не підмішується до країв лампи — без світлих ореолів довкола ліхтарів.
+    if (flat)
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          'void main() {',
+          `vec4 carTexelAW( sampler2D t, vec2 uv ) {
+  ivec2 sz = textureSize( t, 0 );
+  vec2 p = uv * vec2( sz ) - 0.5;
+  vec2 f = fract( p );
+  ivec2 i0 = ivec2( floor( p ) );
+  vec4 acc = vec4( 0.0 );
+  for ( int k = 0; k < 4; k++ ) {
+    ivec2 o = ivec2( k & 1, k >> 1 );
+    ivec2 q = ( ( i0 + o ) % sz + sz ) % sz;
+    vec4 c = texelFetch( t, q, 0 );
+    float w = ( o.x == 1 ? f.x : 1.0 - f.x ) * ( o.y == 1 ? f.y : 1.0 - f.y ) * c.a;
+    acc += vec4( c.rgb * w, w );
+  }
+  return acc.a > 0.0 ? vec4( acc.rgb / acc.a, acc.a ) : vec4( 0.0 );
+}
+void main() {`,
+        )
+        .replace('#include <map_fragment>', 'diffuseColor *= carTexelAW( map, vMapUv );');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         'void main() {',
         `varying vec3 vCarNormal;\nuniform vec3 carAmbient;\nuniform vec3 carDiffuse;\nuniform vec3 carToLight;\n${
           env ? 'uniform sampler2D carEnvMap;\nuniform float carEnvOn;\nvarying vec2 vCarEnvUv;\n' : ''
-        }${sphere ? 'uniform sampler2D carSphereMap;\nuniform float carSphereOn;\n' : ''}void main() {`,
+        }${sphere ? 'uniform sampler2D carSphereMap;\nuniform float carSphereOn;\nvarying vec2 vCarSphereUv;\n' : ''}void main() {`,
       )
       .replace(
         '#include <opaque_fragment>',
         `{
           vec3 n = normalize( vCarNormal ) * ( gl_FrontFacing ? 1.0 : -1.0 );
           vec3 l = normalize( ( viewMatrix * vec4( carToLight, 0.0 ) ).xyz );
-          outgoingLight *= carAmbient + carDiffuse * max( dot( n, l ), 0.0 );${
+          outgoingLight *= ${unit ? 'carAmbient + carDiffuse * max( dot( n, l ), 0.0 )' : `min( vec3( 1.0 ), ${mulA} * carAmbient + ${mulD} * carDiffuse * max( dot( n, l ), 0.0 ) )`};${
             env ? '\n          if ( carEnvOn > 0.5 ) { vec4 e = texture2D( carEnvMap, vCarEnvUv ); outgoingLight += e.rgb * e.a; }' : ''
           }${
             // Сферична карта: u, v = 0,5 + 0,5·n.xy/√(1+|n.z|), n — нормаль у просторі виду (0x445520); змішування за
             // альфою, mix(колір, s, a) (ГІПОТЕЗА: стани EAGL не розібрано; додавання давало вдвічі яскравіші плями, ніж на
             // кадрі оригіналу з сірою 356 — дах 163 на тлі ≈ 90 саме як змішування). v — як у Direct3D (рядки згори).
-            // Лише на фарбі: альфа текстури кузова < 255 — смуги фарби (77…230); 255 — незафарбоване (хром, гума, брезент
-            // `top1`, лампи) — без карти (ГІПОТЕЗА за кадрами 356 у гаражі: брезент матовий чорний, сіре скло на ньому зникло).
-            sphere
-              ? '\n          if ( carSphereOn > 0.5 ) { vec2 su = 0.5 + 0.5 * n.xy / sqrt( 1.0 + abs( n.z ) ); vec4 s = texture2D( carSphereMap, su ); outgoingLight = mix( outgoingLight, s.rgb, s.a * ( diffuseColor.a < 0.99 ? 1.0 : 0.0 ) ); }'
-              : ''
+            // Етап 1 — BLENDTEXTUREALPHA(TEXTURE, CURRENT) (реверс §6ш): саме mix за альфою карти. Текстуру (рівень) обирає
+            // сила матеріалу (`CrpMaterial.specular`): рівень 0 — карти немає (брезент, частина салону), 1 — FE, 2 — FESH.
+            // Окремий прохід (скло) під текстурою скла: кадр = база·a + (1 − a)·mix(тло, s, s.a) — один вихід з альфою
+            // A = 1 − (1 − a)(1 − s.a) і кольором (база·a + (1 − a)·s·s.a)/A дає те саме за звичайного змішування. Непрозора
+            // гумка в текстурі скла (a = 1) лишається своєю, напівпрозоре скло світлішає наполовину (кадри оригіналу 73/74;
+            // прохід поверх скла білив гумку й «запалював» скло — кадр порту 77). ГІПОТЕЗА: порядок проходів не з'ясовано.
+            sphere && spherePass
+              ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); float a = diffuseColor.a; float A = 1.0 - ( 1.0 - a ) * ( 1.0 - s.a ); if ( A > 0.0 ) outgoingLight = ( outgoingLight * a + ( 1.0 - a ) * s.rgb * s.a ) / A; diffuseColor.a = A; }'
+              : sphere
+                ? '\n          if ( carSphereOn > 0.5 ) { vec4 s = texture2D( carSphereMap, vCarSphereUv ); outgoingLight = mix( outgoingLight, s.rgb, s.a ); }'
+                : ''
           }
         }
         #include <opaque_fragment>`,
       );
   };
-  m.customProgramCacheKey = () => (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? '-sph' : ''}`);
+  m.customProgramCacheKey = () =>
+    (interior ? 'nfs5-car-int' : `nfs5-car${env ? '-env' : ''}${sphere ? `-sph${sphereLevel}${spherePass ? 'p' : ''}` : ''}`) + (flat ? '-flat' : '') + (unit ? '' : `-l${mulA}/${mulD}`);
 }
 
 /**

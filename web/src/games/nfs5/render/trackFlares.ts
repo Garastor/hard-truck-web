@@ -34,13 +34,15 @@ export interface TrackFlarePoint {
 }
 
 /** Оклюдери траси `Vis ` (запис `misc` з тегом `Vi`): відрізки (ax, az, bx, bz) у системі порту (z дзеркалено). */
-export function trackOccluders(crp: Crp): Float32Array {
+export function trackOccluders(crp: Crp, raisedOnly = false): Float32Array {
   const v = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
   const out: number[] = [];
   for (const m of crp.misc) {
     if (m.tag !== 'Vi') continue;
     for (let k = 0; k < m.count; k++) {
       const o = m.offset + k * 24;
+      // Стіни з A.y ≠ 0 — ті, якими оригінал перевіряє й екземпляри середнього плану (0x400020, нотатки §6т).
+      if (raisedOnly && v.getFloat32(o + 4, true) === 0) continue;
       out.push(v.getFloat32(o, true), -v.getFloat32(o + 8, true), v.getFloat32(o + 12, true), -v.getFloat32(o + 20, true));
     }
   }

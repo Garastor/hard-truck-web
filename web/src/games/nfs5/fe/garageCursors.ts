@@ -11,7 +11,7 @@ import { playSfx } from './sfx';
 
 export type { GarageCursor };
 
-const NAMES: Record<GarageCursor, string> = { door: 'grab', lift: 'Lift', zoomIn: 'magP', zoomOut: 'mags' };
+const NAMES: Record<GarageCursor, string> = { door: 'grab', lift: 'Lift', roof: 'Poin', zoomIn: 'magP', zoomOut: 'mags' };
 /** Секунд на кадр руки (4 такти по 1/128 с). */
 const FRAME_S = 4 / 128;
 
@@ -51,8 +51,8 @@ export function garageCursors(fsh: Fsh): GarageCursors {
  * дверцят, капота й багажника.
  */
 export function attachGarage(
-  view: { scene3d: { hover(x: number, y: number): string | null; tap(x: number, y: number, touch: boolean): void } | null },
-  room: { hover(x: number, y: number): GarageCursor | null; tap(x: number, y: number): void; onSound: ((slot: number) => void) | null },
+  view: { scene3d: { hover(x: number, y: number): string | null; tap(x: number, y: number, touch: boolean): void; drag?(dx: number, dy: number): void; release?(): void } | null },
+  room: { hover(x: number, y: number): GarageCursor | null; tap(x: number, y: number): void; drag(dx: number, dy: number): void; release(): void; onSound: ((slot: number) => void) | null },
   source: { read(path: string): Promise<Uint8Array> },
 ): void {
   let cursors: GarageCursors | null = null;
@@ -82,7 +82,9 @@ export function attachGarage(
     tap: (x, y) => {
       const kind = room.hover(x, y);
       room.tap(x, y);
-      if (kind === 'door' || kind === 'lift') press = { kind, t0: performance.now() };
+      if (kind === 'door' || kind === 'lift' || kind === 'roof') press = { kind, t0: performance.now() };
     },
+    drag: (dx, dy) => room.drag(dx, dy),
+    release: () => room.release(),
   };
 }

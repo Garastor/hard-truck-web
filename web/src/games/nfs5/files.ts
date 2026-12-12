@@ -24,7 +24,8 @@ export const NFS5_CARS = [
 ] as const;
 
 /** Спільні текстури машин (`.tpg`: `fileN=shadow.fsh` з `global=`) — тіні коліс, скло салону, водій, верх кабріолета. */
-export const NFS5_CAR_SHARED = ['Shadow.fsh', 'INTGLASS.FSH', 'Head.fsh', 'Suit.fsh', 'Cabrio.fsh'];
+/** Спільні файли машин; `carcmn.fsh` — сферичні карти відблисків (меню `FE  `/`FESH`, траса `SPC2`/`SPC3`; crpScene). */
+export const NFS5_CAR_SHARED = ['Shadow.fsh', 'INTGLASS.FSH', 'Head.fsh', 'Suit.fsh', 'Cabrio.fsh', 'carcmn.fsh'];
 
 /** Імена файлів неба траси в `Track/Sky` (регістр — як у грі). */
 export const NFS5_SKY: Record<string, { txt: string; fsh: string; bin: string }> = Object.fromEntries(

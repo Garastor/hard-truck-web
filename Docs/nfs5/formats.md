@@ -107,9 +107,18 @@ i32 зсув у байтах у частині даних, u16 довжина, *
 | `.scn` | `Track/<траса>_fstart/_bstart/_st<код>/_cameras.scn` | `formats/trackData.ts` (`parseScn`), `race/mission.ts`, `race/replayCameras.ts` | `driveMission.test.ts`, `driveReplay.test.ts` |
 | `nfs5.per` | `FEData/Data/nfs5.per` | `formats/per.ts` | `drivePer.test.ts` |
 | `nfs5.prt` (фізика) | `FEData/Data/nfs5.prt` | `formats/prt.ts`, `physics/parts.ts` | `driveParts.test.ts` |
-| BNKl, CRDl | `Sounds/<банк>.viv`, `SND_coll.bnk`, `Speech/zzzxeng.viv` | `formats/bnk.ts`, `audio/engineSound.ts` | `drive.test.ts`, `driveSpeech.test.ts` |
+| BNKl, CRDl | `Sounds/<банк>.viv`, `SND_coll.bnk`, `Speech/zzzxeng.viv` | `formats/bnk.ts`, `audio/engineSound.ts`, `audio/collisionSound.ts` | `drive.test.ts`, `driveSpeech.test.ts` |
+| `animdefs.txt` | `Track/animdefs.txt` | `formats/animdefs.ts`, `physics/smack.ts` | `driveSmack.test.ts` |
 | `oneshots.txt` | `Speech/zzzxeng.viv` | `audio/commentator.ts` | `driveSpeech.test.ts` |
 | Повтор (порт) | IndexedDB `nfs5.replays` | `race/replay.ts` | `driveReplay.test.ts` |
+
+### `animdefs.txt` — властивості предметів траси
+Текст: розділи `SECTION:ANIM { tag=SIGN; collideType=kSmackable; audioType=kAudMetalSign; mass=80; }` (ключі в різному
+регістрі — `CollideType`, `AudioType`), коментарі `//`; також `SECTION:Audio { tag=…; SECTION:Sound { PatchID=…; … } }` —
+звуки предметів (не розібрано). `collideType`: kCylinder, kBox (нерухомі перешкоди), kSmackable (збивані: тіло з масою
+`mass`, типово 10 кг), 0 — без колізії. `audioType` 0…12 — клас звуку удару (`kAudSign`…`kAudRock`). Тег — 4 символи
+`Base+0x44` статті (`articleTypeCode`). Решта ключів (`velocityfactor`, `frameTickOffset`, `radius`, `triggerable`,
+`drivethru`, `dynamicLight`, `ticksPerVertFrame`) — у `AnimDef.props`.
 
 ### `.sim` — машина (328 Б)
 Назва 64 Б з нулем, далі 66 полів по 4 Б (f0 = 0x40): цілі — f2…f5, f9, решта f32. Головне: f0 маса (кг), f1 база
@@ -163,8 +172,11 @@ u32 N, далі N записів по 5 × i32: [a, позиція, b, напр�
 ### Звук: BNKl, CRDl, `oneshots.txt`
 - **BNKl** (v4): `BNKl`, u16 версія, u16 N, u32 розмір заголовка, u32 розмір даних, u32 −1, N × u32 — зсув заголовка
   `PT\0\0` від самого поля. Теги PT (байт тегу, байт довжини, значення big-endian): 0x82 канали, 0x84 частота (22050),
-  0x85 відліків, 0x86/0x87 петля, 0x88 зсув даних; кодек типово EA-XA v2 (кадр 15 Б на 28 відліків, 0xEE —
-  несжатий 61 Б).
+  0x85 відліків, 0x86/0x87 петля, 0x88 зсув даних, 0xA0 кодек: 8 — PCM s16 LE, 9 — PCM s8 (знаковий), немає —
+  EA-XA v2 (кадр 15 Б на 28 відліків, 0xEE — несжатий 61 Б). Мова (`Speech/zzzxeng.viv`) — переважно s8 11025 Гц;
+  у таких банках зсув 0x88 удвічі більший за розмір заголовка, а дані лежать відразу за заголовком (усі 156 банків,
+  ГІПОТЕЗА про причину). Шари двигуна: PCM — sd1c `.elt` (s16), sd6a і sdxa `.ect` (s16), набори `…16.viv` — s8;
+  решта — EA-XA. Звуки в банку йдуть підряд із вирівнюванням до 32 Б (тест `driveEngineBank`).
 - **CRDl** (`.ect`/`.elt` — двигун під газом і без, `.cct`/`.clt` — у салоні): 0x20 — 8 номерів звуків банку (0xFF —
   немає), з 0x168 на шар 512 Б гучності + 512 Б «обертів». Нотатки, «Звук двигуна».
 - **`oneshots.txt`** (у `Speech/zzzxeng.viv`, копія `oneshots`): групи `#Phrase_k<Подія>` (kCountdown, kLap,
