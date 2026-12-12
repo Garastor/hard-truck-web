@@ -25,6 +25,7 @@ import type { TestDriveKind } from '../driveUrl';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
 import { playerCars, quickRaceCars, type CarRecord } from '../formats/carDb';
+import { OPPONENT_RULES, OPPONENT_RULE_LABELS, OPPONENT_SLOTS, opponentPool, pickOpponentCars } from '../race/opponentPick';
 import { carSpecs, type CarSpecs } from '../formats/carSpecs';
 import { parseLoc, type Loc } from '../formats/loc';
 import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
@@ -451,6 +452,13 @@ export async function runFrontEnd(
   /** Вибрана в швидких перегонах машина з гаража (немає — заводська). */
   const pickedOwned = () => (s.owned !== undefined && s.owned !== null ? ownedList().find((x) => x.i === s.owned) : undefined);
   const car = () => pickedOwned()?.c ?? quickCars[carIndex()];
+  // «Авто суперників» (race/opponentPick.ts): 0…4 — правила оригіналу (ера/клас машини гравця), далі — конкретна машина.
+  const oppPool = opponentPool(assets.cars, (m) => models.has(m));
+  const oppPick = (n = OPPONENT_SLOTS): { opponentCarId?: number; opponentCars?: number[] } => {
+    const k = s.opponentCar, rules = OPPONENT_RULES.length;
+    if (k >= rules) return quickCars[k - rules] ? { opponentCarId: quickCars[k - rules].id } : {};
+    return k > 0 ? { opponentCars: pickOpponentCars(OPPONENT_RULES[k], car(), oppPool, n) } : {};
+  };
   /** Колір кузова машини з гаража — квадратик у списку (0x4f5d10). */
   const ownedBody = (o: OwnedCar, c: CarRecord) =>
     o.custom?.body !== undefined ? `#${o.custom.body.toString(16).padStart(6, '0')}` : (() => {
@@ -981,7 +989,7 @@ export async function runFrontEnd(
       case 'Game.NumOpponents':
         return { labels: Array.from({ length: 8 }, (_, i) => (i ? String(i) : `0 — ${OWN.freeRide.replace('...', '')}`)), index: s.opponents };
       case 'OpponentCar.Car':
-        return quickChoice(quickCars, Math.min(s.opponentCar, quickCars.length), ['як у гравця']);
+        return quickChoice(quickCars, Math.min(s.opponentCar, quickCars.length + OPPONENT_RULES.length - 1), OPPONENT_RULES.map((r) => OPPONENT_RULE_LABELS[r]));
       case 'Game.Difficutly':
         return { labels: OWN.difficulty, index: s.difficulty };
       case 'Car.Transmission':
@@ -1407,12 +1415,11 @@ export async function runFrontEnd(
   /** Заїзд швидких перегонів з вибору меню (і машина гравця мережевої гри). */
   const quickOpts = (): Omit<DriveOptions, 'onExit'> => {
     const c = car();
-    const opp = s.opponentCar > 0 ? quickCars[s.opponentCar - 1] : undefined;
     return {
       track: s.track, car: c.crp.toLowerCase(), style: c.style, color: pickedOwned()?.o.color ?? s.color, reverse: s.reverse,
       ...drivePaint(quickPaint()),
       opponents: s.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
-      difficulty: s.difficulty, damage: s.damage, ...(opp ? { opponentCarId: opp.id } : {}),
+      difficulty: s.difficulty, damage: s.damage, ...oppPick(),
     };
   };
   const play = () => {
@@ -1580,7 +1587,8 @@ export async function runFrontEnd(
   const knockoutField = async (n: number): Promise<KnockoutField> => {
     const per = await source.read('FEData/Data/nfs5.per').then(parsePer).catch(() => []);
     const drivers = pickPersonalities(per, Math.max(0, Math.min(2, s.difficulty)), n).map((p) => p.id);
-    const c = (s.opponentCar > 0 && quickCars[s.opponentCar - 1]) || car();
+    const pick = oppPick(n);
+    const c = assets.cars.find((r) => r.id === (pick.opponentCarId ?? pick.opponentCars?.[0])) ?? car();
     const sections = (await carPaints(c.crp)).length;
     const free = Array.from({ length: sections }, (_, i) => i).filter((i) => c.id !== car().id || i !== s.color);
     for (let i = free.length - 1; i > 0; i--) {
@@ -1588,7 +1596,7 @@ export async function runFrontEnd(
       [free[i], free[j]] = [free[j], free[i]];
     }
     const colors = Array.from({ length: n }, (_, i) => free[i % Math.max(1, free.length)] ?? 0);
-    return { drivers: drivers.length === n ? drivers : [], cars: Array(n).fill(c.id), colors };
+    return { drivers: drivers.length === n ? drivers : [], cars: pick.opponentCars ?? Array(n).fill(c.id), colors };
   };
   const playKnockout = async () => {
     const quick = current === 'koinfo' ? !!ko?.quick : current === 'qknockout';
@@ -1597,7 +1605,7 @@ export async function runFrontEnd(
     ko.pending = { ts: Date.now() };
     saveKnockout(ko);
     const c = car();
-    const opp = s.opponentCar > 0 ? quickCars[s.opponentCar - 1] : undefined;
+    const opp = s.opponentCar >= OPPONENT_RULES.length ? quickCars[s.opponentCar - OPPONENT_RULES.length] : undefined;
     const n = ko.remaining;
     const fieldOk = (l?: number[]) => !!l && l.length === n;
     save(s);
