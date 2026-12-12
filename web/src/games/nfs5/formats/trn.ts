@@ -41,6 +41,16 @@ export interface TrnRival {
   driver: number;
   car: number;
   parts: number[];
+  /**
+   * Фарба (A R G B, 0x4ebda0): кузов +0x34, смуги S1/S2 +0x38/+0x3C (оригінал їх не читає — передає пакет як колір),
+   * салон +0x44; +0x50 — пакет смуг (оригінал не застосовує); номер +0x52 (−1 — без номера).
+   */
+  body: { r: number; g: number; b: number };
+  s1: { r: number; g: number; b: number };
+  s2: { r: number; g: number; b: number };
+  interior: { r: number; g: number; b: number };
+  stripes: number;
+  number: number;
 }
 
 export interface TrnEvent {
@@ -95,9 +105,12 @@ export function parseTrn(d: Uint8Array): TrnEvent[] {
     for (let k = 0; k < 7; k++) {
       const b = o + RIVAL_BASE + k * RIVAL_SIZE;
       const n = Math.min(20, v.getUint16(b + 4, true));
+      const rgb = (q: number) => ({ r: d[q + 1], g: d[q + 2], b: d[q + 3] });
       rivals.push({
         driver: v.getUint16(b, true), car: v.getUint16(b + 2, true),
         parts: Array.from({ length: n }, (_, i) => v.getUint16(b + 6 + i * 2, true)),
+        body: rgb(b + 0x34), s1: rgb(b + 0x38), s2: rgb(b + 0x3c), interior: rgb(b + 0x44),
+        stripes: v.getInt16(b + 0x50, true), number: v.getInt16(b + 0x52, true),
       });
     }
     out.push({

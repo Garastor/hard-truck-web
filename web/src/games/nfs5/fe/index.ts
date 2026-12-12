@@ -1399,6 +1399,11 @@ export async function runFrontEnd(
       difficulty: Math.min(2, skillLevel(race.skill)), opponentSkill: Math.round(race.skill * 1000) / 1000,
       damage: s.damage, ...(race.laps ? { laps: race.laps } : {}),
       ...(oppCars.length ? { opponentCars: oppCars } : {}),
+      // Фарба суперників — з події (0x4ebda0: кузов, салон, номер). Смуги S1/S2 і пакет оригінал з події не бере
+      // (передає пакет як колір смуг, пакет 0 — схоже на помилку); порт бере їх, щоб машини різнилися.
+      ...(oppCars.length ? { opponentPaints: e.rivals.slice(0, oppCars.length).map((r) => ({
+        colors: [r.body, r.s1, r.s2, r.interior], package: Math.max(0, Math.min(7, r.stripes)), raceNumber: r.number >= 0 ? r.number : null,
+      })) } : {}),
       ...(oppCars.length ? { opponentDrivers: e.rivals.slice(0, e.opponents).map((r) => r.driver) } : {}),
       ...(o.wear && overallDamage(o.wear) > 0 ? { wear: driveWear(o.wear) } : {}),
       ...partsOption(c, o.parts),

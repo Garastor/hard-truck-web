@@ -39,7 +39,7 @@ import { createHud, type Hud } from './ui/hud';
 import { createPauseMenu } from './ui/pauseMenu';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
 import { currentPlayerName, currentProfile } from './fe/profiles';
-import { plateText } from './fe/paint';
+import { opponentPaint, plateText, seededRandom } from './fe/paint';
 import { initMusic, pauseMusic, playMusic, resumeMusic, stopMusic, volumes } from './fe/music';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
@@ -142,6 +142,11 @@ export interface DriveOptions {
    * кольорах від заїзду до заїзду); без поля чи номера — по черзі. Адреса `&opponentColors=0,2,1`.
    */
   opponentColors?: number[];
+  /**
+   * Фарба суперників (кар'єра: з події `nfs5.trn`, fe/index.ts) у парі з `opponentCars[i]`; без поля — випадкова з
+   * палітри машини, як 0x4f4fa0 (`fe/paint.ts` `opponentPaint`; з `opponentColors[i]` — стала, зерно нокауту).
+   */
+  opponentPaints?: DrivePaint[];
   /**
    * Місце гравця на старті, 1…N + 1 (1 — перший ряд); без поля — останній, N + 1. Суперники займають решту місць у
    * своєму порядку. Нокаут: перший заїзд — останній (0x4ddf30), далі — місце в попередньому (0x247, ГІПОТЕЗА).
@@ -720,6 +725,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   );
   const oppAi: (typeof playerAi)[] = [];
   const oppColorIds = opts.opponentColors ?? parseIdList(params.get('opponentColors'));
+  const urlPaints = params.get('opponentPaints')?.split('|').map((p) => parsePaint(p));
   /** Колір кузова суперників — для значків мінікарти (ui/hud.ts). */
   const oppHudColors: string[] = [];
   if (race) {
@@ -730,11 +736,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const color = !opp.colors.length ? null
         : want !== undefined && Number.isFinite(want) ? opp.colors[Math.max(0, Math.min(opp.colors.length - 1, want))]
         : opp.colors[(opp.firstColor + opp.used++) % opp.colors.length];
-      oppHudColors.push(clrCss(color));
+      // Зовнішність суперника (fe/paint.ts): з події кар'єри чи випадкова з палітри запису, як в оригіналі.
+      const oppRec = oppIds.length ? db.find((c) => c.id === oppIds[i % oppIds.length]) : record;
+      const look = (opts.opponentPaints ?? urlPaints)?.[i] ?? (oppRec?.palette.length
+        ? opponentPaint(oppRec, want !== undefined && Number.isFinite(want) ? seededRandom(want * 7919 + i * 104729 + 1) : Math.random)
+        : null);
+      oppHudColors.push(look ? `rgb(${look.colors[0].r},${look.colors[0].g},${look.colors[0].b})` : clrCss(color));
       const sc = buildCar(opp.crp, opp.tpg, opp.style, shared, {
-        paint: color ? { section: color, raceNumber: i + 2 } : null,
+        paint: look ? { colors: look.colors, package: look.package, raceNumber: look.raceNumber } : color ? { section: color, raceNumber: i + 2 } : null,
         race: true,
-        scratches: await loadScratches(opp.name, color),
+        scratches: await loadScratches(opp.name, color, look?.colors),
         driver: randomDriver(),
         driverMode,
         lod: carLod,

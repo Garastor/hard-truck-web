@@ -120,3 +120,34 @@ export function pickColor(i: number, n: number, slots: ColorSlots): ColorPick {
   const v = filled(slots)[i - n - 1];
   return v === undefined ? { kind: 'palette', index: 0 } : { kind: 'slot', rgb: v };
 }
+
+/**
+ * Зовнішність суперника (0x4f4fa0 — швидкі перегони й нокаут; 0x4ec1a0 — Factory Driver): кузов і смуги S1/S2 — один
+ * випадковий запис палітри `nfs5.car`, салон — окремий випадковий; пакет смуг — у 49 % випадків 0…7 (`rand()%100 > 50`,
+ * потім `rand()%8`), номер — у 19 % 0…98 (`rand()%100 > 80`, потім `rand()%100 − 1`; −1 — без номера). Колір гравця
+ * й повтори між суперниками оригінал не перевіряє. `rnd` — 0…1 (нокаут — сталий для серії, `seededRandom`).
+ */
+export function opponentPaint(
+  rec: { palette: { body: Rgb; s1: Rgb; s2: Rgb }[]; interior: Rgb[] },
+  rnd: () => number = Math.random,
+): { colors: Rgb[]; package: number; raceNumber: number | null } {
+  const pick = (n: number) => Math.min(n - 1, Math.floor(rnd() * n));
+  const red = { r: 255, g: 0, b: 0 };
+  const p = rec.palette.length ? rec.palette[pick(rec.palette.length)] : { body: red, s1: red, s2: red };
+  const int = rec.interior.length ? rec.interior[pick(rec.interior.length)] : { r: 255, g: 255, b: 255 };
+  const pkg = pick(100) > 50 ? pick(8) : 0;
+  const num = pick(100) > 80 ? pick(100) - 1 : -1;
+  return { colors: [p.body, p.s1, p.s2, int], package: pkg, raceNumber: num >= 0 ? num : null };
+}
+
+/** Сталий генератор 0…1 за зерном (mulberry32): та сама зовнішність суперника від заїзду до заїзду нокауту. */
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}

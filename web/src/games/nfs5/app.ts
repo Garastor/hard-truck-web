@@ -70,6 +70,8 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         ...(o.opponentDrivers?.length ? { opponentDrivers: o.opponentDrivers.join(',') } : {}),
         // Нокаут: ті самі кольори суперників і місце гравця на старті (drive.ts читає з адреси)
         ...(o.opponentColors?.length ? { opponentColors: o.opponentColors.join(',') } : {}),
+        // Фарба суперників кар'єри (з події) — як `paint`, через «|».
+        ...(o.opponentPaints?.length ? { opponentPaints: o.opponentPaints.map((p) => paintParam(p) ?? '').join('|') } : {}),
         ...(o.grid !== undefined ? { grid: String(o.grid) } : {}),
         // Деталі nfs5.prt гравця — через кому; суперників — набори через «|» (порожній набір — чистий .sim).
         ...(o.parts?.length ? { parts: o.parts.join(',') } : {}),

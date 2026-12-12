@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colorList, hlsToRgb, normSlots, pickColor, plateText, rgbToHls } from '../../src/games/nfs5/fe/paint';
+import { colorList, hlsToRgb, normSlots, opponentPaint, pickColor, plateText, rgbToHls, seededRandom } from '../../src/games/nfs5/fe/paint';
 import { paintParam, parsePaint } from '../../src/games/nfs5/driveUrl';
 
 describe('NFS5 — кольори фарбування (fe/paint.ts)', () => {
@@ -46,5 +46,29 @@ describe('номерний знак', () => {
     expect(plateText('Taras')).toBe('Taras');
     expect(plateText('')).toBeNull();
     expect(plateText(null)).toBeNull();
+  });
+});
+
+describe('зовнішність суперника (0x4f4fa0)', () => {
+  const c = (r: number) => ({ r, g: 0, b: 0 });
+  const rec = { palette: [1, 2, 3, 4].map((k) => ({ body: c(k), s1: c(10 + k), s2: c(20 + k) })), interior: [c(100), c(101)] };
+  it('кузов і смуги — один запис палітри, салон — свій; пакет 0…7, номер −1…98', () => {
+    for (let n = 0; n < 200; n++) {
+      const p = opponentPaint(rec, seededRandom(n));
+      const k = p.colors[0].r;
+      expect(p.colors[1].r).toBe(10 + k);
+      expect(p.colors[2].r).toBe(20 + k);
+      expect([100, 101]).toContain(p.colors[3].r);
+      expect(p.package).toBeGreaterThanOrEqual(0);
+      expect(p.package).toBeLessThan(8);
+      if (p.raceNumber !== null) expect(p.raceNumber).toBeLessThan(99);
+    }
+  });
+  it('зі сталим зерном — та сама зовнішність (нокаут)', () => {
+    expect(opponentPaint(rec, seededRandom(42))).toEqual(opponentPaint(rec, seededRandom(42)));
+  });
+  it('різні суперники — різні кольори', () => {
+    const bodies = new Set(Array.from({ length: 50 }, (_, n) => opponentPaint(rec, seededRandom(n)).colors[0].r));
+    expect(bodies.size).toBe(4);
   });
 });
