@@ -1523,7 +1523,9 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       depthWrite: !glass,
       side: THREE.FrontSide,
     });
-    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def));
+    // Наліпки й деталі на кузові (зсув глибини < 0: фари, ліхтарі, хром, ручки) — без mip, як оригінал: інакше збоку
+    // видно весь квад картинки (сіре тло сторінки під альфа-тестом), а краї рвуться сходинками.
+    litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex);
     basic.userData.page = def && tex ? def.page : undefined;
     basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}`;
     basic.userData.def = def;

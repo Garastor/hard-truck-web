@@ -153,15 +153,15 @@ const FESH_STRENGTH = 0.65;
  * ГІПОТЕЗИ: змішування — колір × (1 − альфа·FESH_STRENGTH) (альфа-змішування чорного); поза прямокутником — нічого
  * (рамка прозорого пікселя довкола; адресацію не з'ясовано).
  * Шар оригіналу — другий шар матеріалу, тож пляма затіняє кожен піксель один раз, хоч сітки `GarageSpot` (світлова
- * пляма) і `GaragePit` лежать на рейках одна на одній. Накладки порту тому пишуть глибину й малюються лише строго
- * ближче (`LessDepth`): друга накладка в тій самій площині не проходить — інакше тінь подвоювалась (рейка × 0,07
- * замість × 0,52 на кадрі оригіналу, 356 у гаражі, 20261212-112729). Краї м'якшають mip-рівні текстури.
+ * пляма, напівпрозора) і `GaragePit` лежать на рейках одна на одній. Тому й у порту тінь — не накладки, а множник у
+ * шейдері самих матеріалів `CarIntShd`: окремі прозорі накладки подвоювали тінь там, де пляма над ямою, а порядок
+ * сортування прозорих мінявся з кутом обертання — тінь «дихала» (× 0,27 і × 0,52 на різних кутах). Пляма, змішана за альфою
+ * поверх ями, затінена тим самим множником, тож результат — (яма·(1 − a) + пляма·a)·тінь. Краї м'якшають mip-рівні.
  */
 function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: number; l: number } | null): void } {
   const im = common.images.find((i) => i.name.trim() === 'FESH');
-  const overlays: { mesh: THREE.Mesh; pos: Float32Array; uv: Float32Array }[] = [];
   if (!im) return { update() {} };
-  // Текстура з прозорою рамкою в 1 піксель: поза прямокутником машини тіні немає.
+  // Текстура з прозорою рамкою в 1 піксель (адресація — до краю): поза прямокутником машини тіні немає.
   const W = im.width + 2;
   const H = im.height + 2;
   const data = new Uint8Array(W * H * 4);
@@ -171,54 +171,54 @@ function garageShadow(model: THREE.Object3D, common: Fsh): { update(half: { w: n
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
   tex.needsUpdate = true;
-  const material = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: FESH_STRENGTH,
-    depthWrite: true,
-    depthFunc: THREE.LessDepth,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  // u = x/(2·півширина) + 0,5 → піксель рамкової текстури: (u·w + 1)/W; так само v за z.
+  const scale = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const on = { value: 0 };
   model.updateMatrixWorld(true);
   const toModel = new THREE.Matrix4().copy(model.matrixWorld).invert();
-  const v = new THREE.Vector3();
+  const done = new Map<THREE.Material, THREE.Matrix4>();
   model.traverse((o) => {
     const m = o as THREE.Mesh;
-    const def = (m.material as THREE.Material | undefined)?.userData?.def as { name?: string } | undefined;
-    if (!m.isMesh || def?.name !== 'CarIntShd') return;
-    const src = m.geometry.attributes.position;
+    const mat = m.material as THREE.MeshBasicMaterial | undefined;
+    if (!m.isMesh || Array.isArray(mat) || (mat?.userData?.def as { name?: string } | undefined)?.name !== 'CarIntShd') return;
     // Заступники злитих сіток (mergeNodes: дві вершини габариту, сховані) — не геометрія.
-    if (src.count < 3) return;
+    if (m.geometry.attributes.position.count < 3) return;
+    // Сітка → модель (кімната й машина обертаються разом, тож зв'язок сталий).
     const rel = new THREE.Matrix4().multiplyMatrices(toModel, m.matrixWorld);
-    const pos = new Float32Array(src.count * 3);
-    for (let i = 0; i < src.count; i++) v.fromBufferAttribute(src, i).applyMatrix4(rel).toArray(pos, i * 3);
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const uv = new Float32Array(src.count * 2);
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    if (m.geometry.index) g.setIndex(m.geometry.index);
-    const mesh = new THREE.Mesh(g, material);
-    mesh.name = 'FESH';
-    mesh.renderOrder = 1;
-    mesh.visible = false;
-    model.add(mesh);
-    overlays.push({ mesh, pos, uv });
+    const seen = done.get(mat!);
+    if (seen) {
+      if (!seen.equals(rel)) console.warn('NFS5: спільний матеріал CarIntShd з різним розташуванням — тінь зсунута', m.name);
+      return;
+    }
+    done.set(mat!, rel);
+    const prev = mat!.onBeforeCompile;
+    const prevKey = mat!.customProgramCacheKey;
+    const relU = { value: rel };
+    mat!.onBeforeCompile = (shader, renderer) => {
+      prev.call(mat, shader, renderer);
+      shader.uniforms.feshMap = { value: tex };
+      shader.uniforms.feshOn = on;
+      shader.uniforms.feshScale = scale;
+      shader.uniforms.feshRel = relU;
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'uniform mat4 feshRel;\nvarying vec3 vFeshPos;\nvoid main() {')
+        .replace('#include <project_vertex>', 'vFeshPos = ( feshRel * vec4( transformed, 1.0 ) ).xyz;\n#include <project_vertex>');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform sampler2D feshMap;\nuniform float feshOn;\nuniform vec4 feshScale;\nvarying vec3 vFeshPos;\nvoid main() {')
+        .replace(
+          '#include <opaque_fragment>',
+          `if ( feshOn > 0.5 ) outgoingLight *= 1.0 - ${FESH_STRENGTH.toFixed(2)} * texture2D( feshMap, vec2( vFeshPos.x * feshScale.x + feshScale.z, vFeshPos.z * feshScale.y + feshScale.w ) ).a;\n#include <opaque_fragment>`,
+        );
+    };
+    mat!.customProgramCacheKey = () => `${prevKey.call(mat)}-fesh`;
+    mat!.needsUpdate = true;
   });
   return {
     update(half) {
-      for (const o of overlays) {
-        o.mesh.visible = !!half;
-        if (!half) continue;
-        for (let i = 0; i < o.uv.length / 2; i++) {
-          const u = o.pos[i * 3] / (2 * half.w) + 0.5;
-          const w = o.pos[i * 3 + 2] / (2 * half.l) + 0.5;
-          o.uv[i * 2] = (u * im.width + 1) / W;
-          o.uv[i * 2 + 1] = (w * im.height + 1) / H;
-        }
-        o.mesh.geometry.attributes.uv.needsUpdate = true;
-      }
+      on.value = half ? 1 : 0;
+      if (!half) return;
+      // (x/(2w) + 0,5)·w_im/W + 1/W
+      scale.value.set(im.width / (2 * half.w * W), im.height / (2 * half.l * H), (0.5 * im.width + 1) / W, (0.5 * im.height + 1) / H);
     },
   };
 }

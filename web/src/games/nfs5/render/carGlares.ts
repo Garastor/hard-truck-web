@@ -16,8 +16,16 @@ import { fshTexture } from './crpScene';
  * нормаль крутиться навколо вертикалі 1 оберт/с (суглоб 22, 0x438440), усі чотири — в один бік.
  * Таблиця видів 0x5cd73c (по 24 байти на вид, два шари по 12: прапорець, ім'я текстури): вид 4 (блиск хрому) і 5 —
  * «гострі»: f = (f − 0,95)·20 перед множенням на лампу (0x43d17b, видно лише ~18° від нормалі); другий шар виду 4 —
- * `GLNT` (зірочка блиску), решти — `SPIK`. Змішування SRCALPHA/ONE (0x43cdd0 → 0x537a50(1)), §6ч.
- * ГІПОТЕЗИ: напрям обертання (у порту z дзеркалено); квад не обертається за екранним кутом V (в оригіналі — так).
+ * `GLNT` (зірочка блиску), решти — `SPIK`. Змішування SRCALPHA/ONE (0x43cdd0 → 0x537a50(1)), §6ч; текстурний етап —
+ * MODULATE для кольору й альфи (THRASH 0x29 = 8), тож внесок — колір·f·g² (у `CARG` RGB = альфа = g).
+ *
+ * Форма квада (0x43cf68…0x43d470, §6ч): квад — в екранних осях камери, але витягнутий уздовж екранної проєкції V:
+ * висота F·|U|, ширина F·(|U| + |V⊥|·k), k = |V|/|U| − 1, |V⊥| — довжина V, спроєктованого на площину екрана на глибині
+ * лампи. З ребра (V уздовж погляду) пляма кругла, радіус F·|U|; прямо — смужка за формою лампи (центральний стоп 996:
+ * |U| 0,05, |V| 0,13 — ≈ 5 : 1). Кути квада: поворот на θP − θV, масштаб, поворот на θV (θV — екранний кут V, θP —
+ * полярний кут лампи відносно центру екрана; від нього лише візерунок променів `SPIK`).
+ * ГІПОТЕЗИ: знак |V⊥|·k (у коді оригіналу — мінус з невідомим знаком глибини проєкції; плюс — за кадрами 996:
+ * смужка стопа ≈ 0,4 м на ширину машини, мінус дав би ≈ 0,2 м); напрям обертань (у порту z дзеркалено).
  */
 export interface GlareRecord {
   name: string;
@@ -27,6 +35,8 @@ export interface GlareRecord {
   normal: THREE.Vector3;
   /** Базовий розмір (|U|), м. */
   size: number;
+  /** Вектор V (уздовж лампи; |V| — `width`) у системі машини порту. */
+  axis: THREE.Vector3;
   color1: THREE.Color;
   color2: THREE.Color;
   /** Вид: 0 фара/габарит/протитуманка, 1 стоп, 2 задній хід, 3 поворотник, 4 блиск хрому. */
@@ -86,6 +96,7 @@ export function carGlareRecords(crp: Crp, chrome = false, keep: (a: CrpArticle) 
         pos: new THREE.Vector3(pp.x, pp.y, -pp.z),
         normal: new THREE.Vector3(n.x, n.y, -n.z),
         size: uu.length(),
+        axis: new THREE.Vector3(ww.x, ww.y, -ww.z),
         width: ww.length(),
         color1: argb(0x48),
         color2: argb(0x4c),
@@ -234,7 +245,7 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   // Межа для відсікання: усі лампи з найбільшим квадом.
   const box = new THREE.Box3();
   for (const r of records) box.expandByPoint(r.pos);
-  const maxSize = records.reduce((m, r) => Math.max(m, r.size), 0);
+  const maxSize = records.reduce((m, r) => Math.max(m, Math.min(2, r.size + r.width * Math.max(0, r.width / Math.max(r.size, 1e-6) - 1))), 0);
   geo.boundingSphere = box.isEmpty() ? new THREE.Sphere() : box.getBoundingSphere(new THREE.Sphere());
   geo.boundingSphere.radius += 2 * maxSize;
   const material = new THREE.MeshBasicMaterial({
@@ -249,6 +260,10 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   // Промені (пошук дороги, колізії) відблисків не бачать.
   object.raycast = () => {};
   const n = new THREE.Vector3();
+  const axis = new THREE.Vector3();
+  const pv = new THREE.Vector3();
+  const pe = new THREE.Vector3();
+  const toView = new THREE.Matrix4();
   const look = new THREE.Vector3();
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
@@ -273,6 +288,8 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
       // До камери в осях машини.
       toCam.copy(look).applyQuaternion(qi).divide(scale).normalize().negate();
       spinQ.setFromAxisAngle(Y_AXIS, SPIN * time);
+      // Машина → простір камери (x праворуч, y вгору, глибина — −z).
+      toView.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld);
       let k = 0;
       if (atlas) {
         records.forEach((r, i) => {
@@ -284,17 +301,38 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
           const f = d * (lamps[r.lamp] ?? 0);
           strength[i] = f > MIN_STRENGTH ? f : 0;
           if (f <= MIN_STRENGTH) return;
-          const h = r.size * f;
+          // Екранні точки P і P + V (x/глибина, y/глибина).
+          axis.copy(r.axis);
+          if (r.spin) axis.applyQuaternion(spinQ);
+          pe.copy(r.pos).applyMatrix4(toView);
+          pv.copy(r.pos).add(axis).applyMatrix4(toView);
+          const zp = Math.max(-pe.z, 1e-3);
+          const zv = Math.max(-pv.z, 1e-3);
+          const px = pe.x / zp, py = pe.y / zp;
+          const dx = pv.x / zv - px, dy = pv.y / zv - py;
+          const across = Math.hypot(dx, dy) * zp;
+          const kk = r.size > 1e-6 ? r.width / r.size - 1 : 0;
+          const sy = f * r.size;
+          const sx = f * (r.size + across * kk);
+          const tv = Math.atan2(dy, dx);
+          const tp = Math.atan2(py, px);
+          const a1 = tp - tv;
+          const c1 = Math.cos(a1), s1 = Math.sin(a1), c2 = Math.cos(tv), s2 = Math.sin(tv);
           const pull = DEPTH_PULL * f;
           const cx = r.pos.x + toCam.x * pull, cy = r.pos.y + toCam.y * pull, cz = r.pos.z + toCam.z * pull;
           for (const c of [r.color1, r.color2]) {
             const p = k * 12;
             for (let v = 0; v < 4; v++) {
-              const sx = v === 0 || v === 3 ? -h : h;
-              const sy = v < 2 ? -h : h;
-              pos[p + v * 3] = cx + right.x * sx + up.x * sy;
-              pos[p + v * 3 + 1] = cy + right.y * sx + up.y * sy;
-              pos[p + v * 3 + 2] = cz + right.z * sx + up.z * sy;
+              const qx = v === 0 || v === 3 ? -1 : 1;
+              const qy = v < 2 ? -1 : 1;
+              // Кут квада: поворот на θP − θV, масштаб (sx, sy), поворот на θV.
+              const rx = (qx * c1 - qy * s1) * sx;
+              const ry = (qx * s1 + qy * c1) * sy;
+              const ox = rx * c2 - ry * s2;
+              const oy = rx * s2 + ry * c2;
+              pos[p + v * 3] = cx + right.x * ox + up.x * oy;
+              pos[p + v * 3 + 1] = cy + right.y * ox + up.y * oy;
+              pos[p + v * 3 + 2] = cz + right.z * ox + up.z * oy;
               col.set([c.r, c.g, c.b, f], k * 16 + v * 4);
             }
             k++;
