@@ -28,6 +28,7 @@ import { articleMeshes, articleTransform, parseCrp, type Crp, type CrpArticle } 
 import { parseAnimDefs, type AnimDef } from './formats/animdefs';
 import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
 import { CollisionSound, ITEM_SLOTS } from './audio/collisionSound';
+import type { DriveNet } from './net/hooks';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseFlareDat } from './formats/flareDat';
 import { parseTpg, type Tpg } from './formats/tpg';
@@ -170,6 +171,11 @@ export interface DriveOptions {
    * `&testDrive=new|used|setup`. Машину, деталі, знос і налаштування меню передає звичайними полями.
    */
   testDrive?: TestDriveKind;
+  /**
+   * Мережева гра (net/netRace.ts, Docs/nfs5/multiplayer.md): суперники — машини інших гравців (`opponentCars`,
+   * `opponentPaints`, місце гравця — `grid`), їхній стан щокроку ставить мережа; відлік чекає всіх; світ не стає на паузу.
+   */
+  net?: DriveNet;
   /** Повернутися до меню. */
   onExit: () => void;
 }
@@ -985,7 +991,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0],
         // Сила події множить SKILL (не ділене): слабша подія — повільніші суперники.
         personality: personalities[i] && { skill: personalities[i].skill.map((v) => v * oppSkill), range: personalities[i].range, norm: perNormUsed } };
-      race.add(o.car, `Суперник ${i + 1}`, false, new SliceDriver(opponentPath(i), style));
+      race.add(o.car, opts.net?.names[i] ?? `Суперник ${i + 1}`, false, new SliceDriver(opponentPath(i), style));
     });
     const sp = spots[opponents.length];
     car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
@@ -1238,7 +1244,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // В «Еволюції» й нокауті кнопка є, але не діє (як в оригіналі).
     restart: opts.era || opts.grid !== undefined ? null : () => location.reload(),
     // «Перегляд повтору»: заїзд закінчується (як вихід), запис зберігається, далі — та сама адреса з `&replay=`.
-    replay: race && !missionRun ? () => void viewReplay() : null,
+    // У мережі — ні: перехід на іншу адресу рве з'єднання.
+    replay: race && !missionRun && !opts.net ? () => void viewReplay() : null,
     exit: () => exit(),
     quit: ctx.exit
       ? () => {
@@ -1247,6 +1254,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         }
       : null,
   }, volumes().sound);
+  // Мережа: заїзд зібрано — машини інших гравців стають машинами з мережі (net/netRace.ts).
+  if (opts.net && race) opts.net.attach({ race, car, opponents, scene, exit });
   const viewReplay = async () => {
     if (!recorder || replay) return exit();
     if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
@@ -1516,6 +1525,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         c.handbrake = override?.handbrake ?? input.handbrake;
       }
       if (autopilot) usedAutopilot = true;
+      // Мережа (net/netRace.ts): машини гравців з мережі, своя — у мережу; відлік чекає, поки всі завантажаться.
+      if (opts.net) {
+        opts.net.step();
+        if (opts.net.holding()) return;
+      }
       race.step(ground, walls, autopilot);
       simTime += STEP;
       if (recorder && race.started && replaySaved === null) recorder.push(replayCars().map(carFrame));
@@ -1531,6 +1545,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         if (!usedAutopilot) addRecord(t, opts.reverse, { player: currentPlayerName(), car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
       }
       for (const r of race.racers) {
+        if (r.remote) continue;
         // Вилетіла чи застрягла (стоїть 5 с після старту; гравець — лише на автопілоті) — назад на маршрут.
         const stuckable = race.started && r.finish === null && (!r.player || autopilot);
         const t = stuckable && Math.abs(r.car.forwardSpeed) < 1 ? (stuck.get(r) ?? 0) + STEP : 0;
@@ -2217,7 +2232,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   renderer.setAnimationLoop((now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (!paused) {
+    // Мережевий заїзд пауза не зупиняє: інакше своя машина перестала б іти в мережу (як HT2).
+    if (!paused || opts.net) {
       acc += dt;
       while (acc >= STEP) {
         tick();
