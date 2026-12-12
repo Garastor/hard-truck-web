@@ -20,7 +20,7 @@ import { NFS5_AIS, NFS5_ENGINE_SOUNDS, aisPath } from '@nfs5/physics/carSpecs';
 import { parseBnk, parseCrd } from '@nfs5/formats/bnk';
 import { parseViv } from '@nfs5/formats/viv';
 import { parseCop } from '@nfs5/formats/cop';
-import { Traffic, TRAFFIC_RANGE } from '@nfs5/race/traffic';
+import { Traffic, TRAFFIC_ACTIVE, TRAFFIC_LOSE, TRAFFIC_SPAWN, TRAFFIC_START } from '@nfs5/race/traffic';
 import { carSpec, type CarGeometry } from '@nfs5/physics/params';
 import type { Ground as GroundT } from '@nfs5/physics/ground';
 import { Path, SliceDriver } from '@nfs5/race/driver';
@@ -364,11 +364,48 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
       tr.step(STEP, car, []);
     }
     for (const c of tr.cars) {
+      if (c.hidden) continue;
       expect(Number.isFinite(c.y)).toBe(true);
-      expect(Math.hypot(c.x - car.pos[0], c.z - car.pos[2])).toBeLessThan(TRAFFIC_RANGE + 60);
+      expect(Math.hypot(c.x - car.pos[0], c.z - car.pos[2])).toBeLessThan(TRAFFIC_LOSE * 1.25);
     }
     // Хтось рушив, а той, що впирається в машину, що стоїть, — гальмує (швидкість < круїзної).
     expect(tr.cars.some((c, i) => Math.abs(c.s - s0[i]) > 100)).toBe(true);
+  }, 60_000);
+
+  it('трафік за оригіналом: 15 с порожньо, далі не більше 5, поява за 360…390 м, нахил за схилом', () => {
+    const crp = parseCrp(read('Track/alps.crp'));
+    const ground = new Ground(crp);
+    const { slices, branches } = parseSlices(crp);
+    const route = buildRoute(slices, branches, slices[0].pos, slices[0].forward, null);
+    const path = routePath(slices, route.slices, route.loop);
+    const k0 = Math.floor(path.pts.length / 3);
+    const p0 = path.pts[k0];
+    // Гравець стоїть (кінематична заглушка): трафік з'являється навколо нього.
+    const me = { pos: [p0.x, p0.y, p0.z], vel: [0, 0, 0], yaw: 0, impact: 0, damage: null, p: { geo: { size: [1.8, 1.3, 4.4] } } } as unknown as Car;
+    let seed = 7;
+    const tr = new Traffic(path, ground, 10, [{ halfLen: 2.2, halfWid: 0.9 }], () => ((seed = (seed * 16807) % 2147483647) / 2147483647));
+    let maxActive = 0;
+    let minSpawn = Infinity;
+    let maxPitch = 0;
+    for (let i = 0; i < 90 / STEP; i++) {
+      const before = new Set(tr.cars.filter((c) => !c.hidden));
+      tr.step(STEP, me, []);
+      const vis = tr.cars.filter((c) => !c.hidden);
+      if (i * STEP < TRAFFIC_START - 0.1) expect(vis.length).toBe(0);
+      maxActive = Math.max(maxActive, vis.length);
+      for (const c of vis) {
+        maxPitch = Math.max(maxPitch, Math.abs(c.pitch));
+        if (!before.has(c)) {
+          const L = path.length;
+          const d = Math.abs(c.s - path.dist[k0]);
+          minSpawn = Math.min(minSpawn, path.loop ? Math.min(d, L - d) : d);
+        }
+      }
+    }
+    expect(maxActive).toBe(TRAFFIC_ACTIVE);
+    expect(minSpawn).toBeGreaterThan(TRAFFIC_SPAWN[0] - 15);
+    // Альпи — гірська дорога: кузов нахиляється за схилом.
+    expect(maxPitch).toBeGreaterThan(0.03);
   }, 60_000);
 });
 

@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
-import { NFS5_CARS, NFS5_CAR_SHARED, NFS5_SKY, NFS5_TRACKS } from '../files';
+import { NFS5_CARS, NFS5_CAR_SHARED, NFS5_TRACKS, readSkyFiles } from '../files';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
 import { parseTpg, type Tpg } from '../formats/tpg';
@@ -204,16 +204,12 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
         // Ліхтарі траси (render/trackFlares.ts): описи `flare.dat`, текстури `common.fsh`.
         const [flareRaw, commonRaw] = await Promise.all([source.read('Render/flare.dat').catch(() => null), source.read('Render/common.fsh').catch(() => null)]);
         if (flareRaw && commonRaw) t.flares.setArt(parseFlareDat(flareRaw), parseFsh(commonRaw));
-        const skyNames = NFS5_SKY[name];
         atmosphere = null;
         let skyBin: SkyBin | null = null;
-        if (skyNames && new URLSearchParams(location.search).get('sky') !== '0') {
+        const skyFiles = new URLSearchParams(location.search).get('sky') !== '0' ? await readSkyFiles(source, name) : null;
+        if (skyFiles) {
           try {
-            const [txt, skyFsh, bin] = await Promise.all([
-              source.read(`Track/Sky/${skyNames.txt}`),
-              source.read(`Track/Sky/${skyNames.fsh}`),
-              source.read(`Track/Sky/${skyNames.bin}`),
-            ]);
+            const { txt, fsh: skyFsh, bin } = skyFiles;
             atmosphere = buildAtmosphere({
               levels: parseSkyTxt(new TextDecoder('latin1').decode(txt)),
               fsh: parseFsh(skyFsh),

@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
-import { NFS5_CAR_SHARED, NFS5_REQUIRED, NFS5_SKY } from './files';
+import { NFS5_CAR_SHARED, NFS5_REQUIRED, readSkyFiles } from './files';
 import { parseClr } from './formats/clr';
 import { parseCarDb } from './formats/carDb';
 import { parseSkyTxt } from './formats/skyTxt';
@@ -427,14 +427,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // Небо й туман траси (render/sky.ts); `&sky=0` — без них.
   let atmosphere: TrackAtmosphere | null = null;
   let skyBin: SkyBin | null = null;
-  const skyNames = NFS5_SKY[t];
-  if (skyNames && params.get('sky') !== '0') {
+  // Справжнє небо траси, якщо є (Farmland — «1Farmland – копія», files.ts), інакше звичайне.
+  const skyFiles = params.get('sky') !== '0' ? await readSkyFiles(source, t) : null;
+  if (skyFiles) {
     try {
-      const [txt, skyFsh, bin] = await Promise.all([
-        source.read(`Track/Sky/${skyNames.txt}`),
-        source.read(`Track/Sky/${skyNames.fsh}`),
-        source.read(`Track/Sky/${skyNames.bin}`),
-      ]);
+      const { txt, fsh: skyFsh, bin } = skyFiles;
       atmosphere = buildAtmosphere({
         levels: parseSkyTxt(new TextDecoder('latin1').decode(txt)),
         fsh: parseFsh(skyFsh),
@@ -1343,7 +1340,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         v.root.position.set(p.x + (c.x - p.x) * a, p.y + (c.y - p.y) * a, p.z + (c.z - p.z) * a);
         let dy = c.yaw - p.yaw;
         dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
-        v.root.rotation.set(0, p.yaw + dy * a, 0);
+        // Нахил за дорогою (race/traffic.ts: тангаж і крен рамки дороги).
+        v.root.rotation.set(c.pitch, p.yaw + dy * a, c.roll, 'YXZ');
         carLighting?.update(v.light, v.root.position);
       });
   };
