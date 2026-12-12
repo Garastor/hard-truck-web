@@ -104,6 +104,8 @@ const TRACK_TURN_SPEED = 0.002857;
 const PANEL_PERIOD = 512;
 const PANEL_FLIP = 64;
 const FACE_PAGE = [1, 3, 2];
+/** Стіна зали ховається, коли камера ближче за цю відстань до її внутрішньої грані чи за нею (ближня площина 0,1). */
+const WALL_CAMERA_GAP = 0.3;
 
 export interface FeRoom {
   id: RoomId;
@@ -460,6 +462,8 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     layout();
   } else if (id === 'ID_TRACK') {
     const [track, wall] = models;
+    /** Внутрішня грань стіни (z у її осях: центр зали — 0, стіна — у мінус z). */
+    let wallInner = -Infinity;
     const floor = build(track);
     lights.push(floor.light);
     root.add(floor.group);
@@ -467,42 +471,56 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     const walls = [0, 1, 2, 3].map((k) => {
       const built = build(wall);
       lights.push(built.light);
+      if (k === 0) {
+        built.group.updateMatrixWorld(true);
+        wallInner = new THREE.Box3().setFromObject(built.group).max.z;
+      }
       built.group.rotation.y = -k * 0.25 * TURN;
       root.add(built.group);
       return built;
     });
-    // Сторінки щита (img1/img2/img3) спільні для всіх стін — канви, у які малюємо картинки траси.
-    const facePages = new Map<number, { canvas: HTMLCanvasElement; tex: THREE.Texture }>();
-    walls[0].group.traverse((o) => {
-      const m = o as THREE.Mesh;
-      const mat = m.material as THREE.MeshBasicMaterial | undefined;
-      const page = mat?.userData?.page as number | undefined;
-      if (!m.isMesh || page === undefined || !FACE_PAGE.includes(page) || !mat?.map) return;
-      const canvas = (mat.map as THREE.CanvasTexture).image as HTMLCanvasElement | undefined;
-      if (canvas && 'getContext' in canvas) facePages.set(page, { canvas, tex: mat.map });
-    });
+    // Сторінки щита (img1/img2/img3) — канви, у які малюємо картинки траси. Кожна з чотирьох стін збирається окремо
+    // зі своїми текстурами: малювати треба на всі (інакше після повороту зали до іншої стіни щит показував картинки за
+    // замовчуванням із моделі — чужої траси).
+    const facePages = new Map<number, { canvas: HTMLCanvasElement; tex: THREE.Texture }[]>();
+    for (const w of walls) {
+      w.group.traverse((o) => {
+        const m = o as THREE.Mesh;
+        const mat = m.material as THREE.MeshBasicMaterial | undefined;
+        const page = mat?.userData?.page as number | undefined;
+        if (!m.isMesh || page === undefined || !FACE_PAGE.includes(page) || !mat?.map) return;
+        const canvas = (mat.map as THREE.CanvasTexture).image as HTMLCanvasElement | undefined;
+        if (!canvas || !('getContext' in canvas)) return;
+        const list = facePages.get(page) ?? [];
+        if (!list.some((x) => x.tex === mat.map)) list.push({ canvas, tex: mat.map });
+        facePages.set(page, list);
+      });
+    }
     let art: FshImage[] = [];
     let artNext = 0;
     let face = 0;
     let lastFlip = 0;
     const paint = (page: number) => {
-      const target = facePages.get(page);
+      const targets = facePages.get(page);
       const im = art.length ? art[artNext % art.length] : null;
-      if (!target || !im) return;
+      if (!targets?.length || !im) return;
       artNext++;
-      const g = target.canvas.getContext('2d')!;
       const tmp = document.createElement('canvas');
       tmp.width = im.width;
       tmp.height = im.height;
       tmp.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(im.rgba), im.width, im.height), 0, 0);
-      g.drawImage(tmp, 0, 0, target.canvas.width, target.canvas.height);
-      target.tex.needsUpdate = true;
+      for (const target of targets) {
+        target.canvas.getContext('2d')!.drawImage(tmp, 0, 0, target.canvas.width, target.canvas.height);
+        target.tex.needsUpdate = true;
+      }
     };
     room.setTrackArt = (fsh) => {
       // П'ять картинок 256×192 (решта — прапорці; накладення прапорця на першу картинку не відтворено).
       art = fsh ? fsh.images.filter((im) => im.width === 256 && im.height === 192).slice(0, 5) : [];
       artNext = 0;
-      paint(FACE_PAGE[face % 3]);
+      // Усі три грані планок — картинками цієї траси (інакше видимі грані показували картинки за замовчуванням із
+      // самої моделі trackwall — чужої траси, доки щит не перевернеться). Поточна грань — перша картинка.
+      for (let k = 0; k < 3; k++) paint(FACE_PAGE[(face + k) % 3]);
     };
     let wallIndex = 0;
     let yRot = 0;
@@ -532,6 +550,13 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       const p = Math.min(1, (ticks - cycle * PANEL_PERIOD) / PANEL_FLIP);
       const angle = (face - 1) * 0.3334 + p * 0.3334;
       for (const w of walls) for (let j = 0x14; j < 0x20; j++) spinJoint(w.joints, j, 'x', angle);
+      // Вступ оригіналу починається за 6,2 від центру зали, а внутрішня грань стіни — за ~4,24: камера стоїть у
+      // задній стіні й летіла крізь її щит. Стіну, за внутрішньою гранню якої камера, не малюємо (ВІДСТУП).
+      root.updateMatrixWorld(true);
+      for (const w of walls) {
+        const cam = w.group.worldToLocal(new THREE.Vector3(0, 0, 0));
+        w.group.visible = cam.z > wallInner + WALL_CAMERA_GAP;
+      }
     };
     room.update(0);
   } else {
