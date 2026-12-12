@@ -23,7 +23,7 @@ export interface InputOptions {
 /** Кут нахилу (градуси) для повного керма при чутливості 1 (ГІПОТЕЗА; власне рішення для телефона). */
 const TILT_FULL = 28;
 
-export type DriveCommand = 'camera' | 'reset' | 'exit' | 'gearUp' | 'gearDown' | 'gearbox' | 'pause' | 'autopilot';
+export type DriveCommand = 'camera' | 'reset' | 'exit' | 'gearUp' | 'gearDown' | 'gearbox' | 'pause' | 'autopilot' | 'lights';
 type Action = 'left' | 'right' | 'gas' | 'brake' | 'handbrake';
 
 const KEYS: Record<string, Action> = {
@@ -44,6 +44,8 @@ const COMMANDS: Record<string, DriveCommand> = {
   KeyM: 'gearbox',
   KeyP: 'pause',
   KeyO: 'autopilot',
+  // Фари (команда 0xd оригіналу, `d87 ^= 3`); клавішу оригіналу не встановлено — ГІПОТЕЗА.
+  KeyL: 'lights',
 };
 
 /** Швидкість керма з клавіш/кнопок, 1/с: до упору й назад до центру (ГІПОТЕЗА; уточнити за оригіналом). */

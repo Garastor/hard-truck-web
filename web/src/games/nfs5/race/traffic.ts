@@ -1,12 +1,16 @@
 /**
  * Трафік NFS5 (етап 5): машини `eden1…5` / `eas1…11` (записи «Eden… Traffic», «EAS…» бази nfs5.car — без `.sim`)
- * їдуть уздовж маршруту траси своєю смугою в обох напрямках. Власна реалізація (ГІПОТЕЗИ):
- * - рух кінематичний (без фізики шин): відстань уздовж шляху, швидкість 11…19 м/с, смуга — ±0,45 половини дороги
- *   праворуч від свого напрямку; висота — з поверхні траси;
- * - гальмують, коли попереду в їхній смузі машина (гравець, суперник, інший трафік) ближче 18 м;
- * - тримаються в межах ±RANGE м від гравця: що відстали — переставляються наперед, у зону, яку камера ще не бачить;
- * - зіткнення з машинами гонки — коло-коло, трафік важчий (маса 2:1), після удару стоїть 2 с.
- * В оригіналі трафік — окремий шар з `.dtx`/`.jnc` (не розібрано).
+ * їдуть уздовж маршруту траси своєю смугою в обох напрямках. Правила — за реверсом `Porsche.exe`
+ * (re/notes/nfs5/drive.md «Трафік»): усі машини створено на старті й лежать у пулі (`hidden`); перші 960 тіків
+ * (15 с від початку відліку) трафіку немає; далі контролер (`0x40de10`/`0x40e060`) кожні ⌊r·T[N]⌋ + 1 тіків
+ * випускає машину, поки на дорозі < 5; поява (`0x407290`) — за 60…65 зрізів (≈ 360…390 м) від гравця, попереду
+ * чи позаду 50/50 (швидкий гравець > 30 м/с — завжди попереду), напрямок ±1 50/50; зникнення (`0x407030`) — далі
+ * 400 від усіх учасників (max + 0,25·min) чи ближче 6 зрізів до кінців некільцевої траси. Рух кінематичний,
+ * орієнтація — рамка дороги (`0x408360`: нахил за схилом шляху, крен — за дорогою впоперек), без розгойдування.
+ * Швидкість (`0x40af70`): попутні 16,5 м/с × {1; 0,9; 0,8; 0,7}, зустрічні — за швидкістю гравця. Гальмування
+ * (`0x401f20`): стеля = v перешкоди + k·(d − 2), k = 1,25 (ближче 15 м — 0,167), огляд 90 м.
+ * ГІПОТЕЗИ порту: тік = 1/64 с; смуга — ±0,45 половини дороги; N для T — кількість машин трафіку (≤ 7);
+ * зіткнення з машинами гонки — коло-коло, трафік важчий (маса 2:1), після удару стоїть 2 с.
  *
  * Міліція (моделі `cops`) — за реверсом `Porsche.exe` (re/notes/nfs5/drive.md «Міліція»): патрулює смугою, як
  * трафік (запис `.cop` з c = 1). Гравець у розшуку (0x403990), якщо від старту чи минулого розшуку минуло 10 с і:
@@ -56,7 +60,27 @@ export interface TrafficCar {
   pooled?: boolean;
   hidden?: boolean;
   ambush?: boolean;
+  /** Нахил кузова за дорогою, рад: тангаж (+ — ніс униз, обертання навколо X) і крен (+ — лівий бік вище, навколо Z). */
+  pitch: number;
+  roll: number;
 }
+
+/** Перші стільки секунд від початку відліку трафіку немає (960 тіків, `0x40e140`). */
+export const TRAFFIC_START = 960 / 64;
+/** Найбільше машин трафіку на дорозі одночасно (`0x5cc480`). */
+export const TRAFFIC_ACTIVE = 5;
+/** Затримка між появами: ⌊r·T[N]⌋ + 1 тіків, N — машин трафіку (`0x5cc4a0`). */
+export const TRAFFIC_DELAY = [25, 50, 75, 100, 200, 400, 500, 800];
+/** Поява за стільки метрів уздовж шляху від гравця (60…65 зрізів × ≈ 6 м). */
+export const TRAFFIC_SPAWN = [360, 390] as const;
+/** Зникає далі цього від усіх учасників (max(|dx|,|dz|) + 0,25·min), м; на некільцевій — ближче цього до кінців. */
+export const TRAFFIC_LOSE = 400;
+export const TRAFFIC_END_GAP = 36;
+/** Попутні: 16,5 м/с × множник; зустрічні — за швидкістю гравця (< 13,3 — як попутні; < 26,7 — 13,33 ×; далі 8,89). */
+export const TRAFFIC_SPEED = 16.5;
+export const TRAFFIC_SPEED_K = [1, 0.9, 0.8, 0.7];
+/** Огляд перед собою, м; коефіцієнти стелі швидкості (далі й ближче 15 м). */
+export const TRAFFIC_LOOK = 90;
 
 /** Шикування тактики 0 (0x5cbee8): (бік, уперед) відносно гравця, м; + праворуч. */
 export const COP_SLOTS: [number, number][] = [[0, 8], [-6, 8], [6, 0]];
@@ -88,6 +112,7 @@ export interface CopSpot {
   used: number;
 }
 
+/** `spread` (тести): розставити в межах ±стількох метрів. */
 export const TRAFFIC_RANGE = 320;
 /**
  * Запобіжник порту від взаємного блокування: трафік, що стоїть із машиною гонки впритул попереду (< 7 м) довше
@@ -124,6 +149,11 @@ export class Traffic {
   private aheadK = -1;
   private clock = 0;
   private sinceSpawn = COP_SPAWN_GAP;
+  /** До наступної появи трафіку, с; N для таблиці затримок. */
+  private trafficWait = 0;
+  private readonly density: number;
+  /** Машин трафіку (без міліції з пулу): одночасно на дорозі — не більше min(5, N). */
+  private readonly total: number;
 
   constructor(
     private readonly path: Path,
@@ -132,14 +162,16 @@ export class Traffic {
     sizes: { halfLen: number; halfWid: number }[],
     private readonly random: () => number = Math.random,
   ) {
+    // Усі машини — у пулі (сховані) до появи.
     for (let i = 0; i < count; i++) {
       const model = i % sizes.length;
-      const cruise = 11 + this.random() * 8;
       this.cars.push({
-        s: 0, dir: i % 2 ? -1 : 1, speed: cruise, cruise, x: 0, y: 0, z: 0, yaw: 0,
-        prev: { x: 0, y: 0, z: 0, yaw: 0 }, ...sizes[model], stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0,
+        s: 0, dir: 1, speed: 0, cruise: TRAFFIC_SPEED, x: 0, y: -1000, z: 0, yaw: 0, prev: { x: 0, y: -1000, z: 0, yaw: 0 },
+        ...sizes[model], stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0, hidden: true, pitch: 0, roll: 0,
       });
     }
+    this.density = Math.min(TRAFFIC_DELAY.length - 1, count);
+    this.total = count;
   }
 
   /** Точки появи міліції з `.cop` (k — індекс точки шляху); records — записів у файлі (для шансу). */
@@ -154,7 +186,7 @@ export class Traffic {
     for (let i = 0; i < n; i++)
       this.cars.push({
         s: 0, dir: 1, speed: 0, cruise: COP_PATROL, x: 0, y: -1000, z: 0, yaw: 0, prev: { x: 0, y: -1000, z: 0, yaw: 0 },
-        ...size, stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0, pooled: true, hidden: true,
+        ...size, stunned: 0, model, chase: -1, hold: 0, attack: 0, blocked: 0, pooled: true, hidden: true, pitch: 0, roll: 0,
       });
     this.cops.add(model);
   }
@@ -174,7 +206,7 @@ export class Traffic {
     if (prev < 0) return;
     const step = this.path.loop ? (ahead - prev + n) % n : ahead - prev;
     if (step <= 0 || step > COP_SPAWN_STEP || this.sinceSpawn < COP_SPAWN_GAP) return;
-    const free = this.cars.find((c) => c.hidden);
+    const free = this.cars.find((c) => c.hidden && c.pooled);
     if (!free) return;
     const passed = (k: number) => (this.path.loop ? ((k - prev + n) % n) - 1 < step && k !== prev : k > prev && k <= ahead);
     for (const sp of this.spots) {
@@ -208,17 +240,65 @@ export class Traffic {
     c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
   }
 
-  /** Розставити навколо точки шляху s0 (старт): рівномірно в ±RANGE, не ближче 60 м. */
+  /**
+   * Для тестів: одразу випустити весь трафік навколо точки шляху s0 — рівномірно в ±RANGE, не ближче 60 м, напрямки
+   * по черзі; час — як після затримки старту.
+   */
   spread(s0: number): void {
-    const n = this.cars.length;
-    this.cars.forEach((c, i) => {
+    const traffic = this.cars.filter((c) => !c.pooled);
+    const n = traffic.length;
+    traffic.forEach((c, i) => {
       const k = (i + 0.5) / n;
       let off = (k * 2 - 1) * TRAFFIC_RANGE;
       if (Math.abs(off) < 60) off = Math.sign(off || 1) * 60;
+      c.hidden = false;
+      c.dir = i % 2 ? -1 : 1;
+      c.cruise = c.speed = TRAFFIC_SPEED * TRAFFIC_SPEED_K[i % TRAFFIC_SPEED_K.length];
       c.s = this.wrap(s0 + off);
       this.place(c);
       c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
     });
+    this.clock = Math.max(this.clock, TRAFFIC_START);
+  }
+
+  /**
+   * Поява машини трафіку з пулу (`0x407290`): за 360…390 м від гравця уздовж шляху, попереду чи позаду (швидкий
+   * гравець — попереду), напрямок ±1; швидкість — за напрямком відносно руху гравця (`0x40af70`).
+   */
+  private spawnTraffic(ps: number, along: number): void {
+    const free = this.cars.find((c) => c.hidden && !c.pooled);
+    if (!free) return;
+    const travel = Math.abs(along) > 1 ? (Math.sign(along) as 1 | -1) : this.direction;
+    const L = this.path.length;
+    const d = TRAFFIC_SPAWN[0] + this.random() * (TRAFFIC_SPAWN[1] - TRAFFIC_SPAWN[0]);
+    const first = Math.abs(along) > 30 || this.random() < 0.5 ? travel : -travel;
+    let s = NaN;
+    for (const side of [first, -first]) {
+      const t = ps + side * d;
+      if (this.path.loop) s = ((t % L) + L) % L;
+      else if (t > TRAFFIC_END_GAP && t < L - TRAFFIC_END_GAP) s = t;
+      if (!Number.isNaN(s)) break;
+    }
+    if (Number.isNaN(s)) return;
+    free.hidden = false;
+    free.s = s;
+    free.dir = this.random() < 0.5 ? 1 : -1;
+    const k = TRAFFIC_SPEED_K[Math.floor(this.random() * TRAFFIC_SPEED_K.length)];
+    const v = Math.abs(along);
+    // Зустрічні до гравця: швидкий гравець — повільніші зустрічні.
+    const base = free.dir === travel || v < 13.33 ? TRAFFIC_SPEED * k : v < 26.67 ? 13.33 * k : 8.889;
+    free.cruise = free.speed = Math.max(8.889, base);
+    free.stunned = 0;
+    free.blocked = 0;
+    this.place(free);
+    free.prev = { x: free.x, y: free.y, z: free.z, yaw: free.yaw };
+  }
+
+  /** Назад у пул: машина трафіку зникла. */
+  private hideTraffic(c: TrafficCar): void {
+    c.hidden = true;
+    c.y = -1000;
+    c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
   }
 
   private wrap(s: number): number {
@@ -259,6 +339,16 @@ export class Traffic {
     const h = this.ground.height(c.x, c.z, p.y + 5, this.hit);
     c.y = h ? h.y : p.y;
     c.yaw = Math.atan2(p.fx * c.dir, p.fz * c.dir);
+    // Рамка дороги (як `0x408360`): тангаж — за схилом шляху на ±2,5 м, крен — за поверхнею впоперек (±1,2 м).
+    const a = this.at(this.wrap(c.s - 2.5)), b = this.at(this.wrap(c.s + 2.5));
+    const run = Math.hypot(b.x - a.x, b.z - a.z);
+    c.pitch = run > 0.5 ? -Math.atan2((b.y - a.y) * c.dir, run) : 0;
+    // Лівий бік машини — проти вектора «праворуч» шляху з урахуванням напрямку.
+    const lx = -p.sx * c.dir * 1.2, lz = -p.sz * c.dir * 1.2;
+    const top = c.y + 3;
+    const hl = this.ground.height(c.x + lx, c.z + lz, top, this.hit)?.y;
+    const hr = this.ground.height(c.x - lx, c.z - lz, top, this.hit)?.y;
+    c.roll = hl !== undefined && hr !== undefined && Math.abs(hl - hr) < 1.5 ? Math.atan2(hl - hr, 2.4) : 0;
   }
 
   /** Крок dt: рух, гальмування перед перешкодами, перестановка, зіткнення з машинами гонки. */
@@ -273,6 +363,18 @@ export class Traffic {
     this.clock += dt;
     this.sinceSpawn += dt;
     if (this.spots.length) this.spawnCops(kp);
+    // Трафік — після затримки старту, по одній машині з паузами, не більше TRAFFIC_ACTIVE на дорозі.
+    if (this.clock >= TRAFFIC_START) {
+      this.trafficWait -= dt;
+      if (this.trafficWait <= 0) {
+        this.trafficWait = (Math.floor(this.random() * TRAFFIC_DELAY[this.density]) + 1) / 64;
+        const active = this.cars.filter((c) => !c.hidden && !c.pooled).length;
+        if (active < Math.min(TRAFFIC_ACTIVE, this.total)) {
+          const p = this.at(ps);
+          this.spawnTraffic(ps, player.vel[0] * p.fx + player.vel[2] * p.fz);
+        }
+      }
+    }
     this.stepWanted(dt, player, ps);
     for (const c of this.cars) {
       c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
@@ -287,42 +389,41 @@ export class Traffic {
         continue;
       }
       if (c.ambush) continue;
-      // Що попереду в смузі: машини гонки й трафік у межах 18 м по курсу, ±2,2 м убік.
+      // Перешкода в смузі (`0x401f20`): машини гонки й трафік до 90 м по курсу, ±2,2 м убік; стеля швидкості —
+      // v перешкоди вздовж курсу + k·(d − 2), k = 1,25, ближче 15 м — 0,167.
       const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
-      let gap = Infinity;
+      let cap = c.cruise;
       let raceGap = Infinity;
-      const look = (x: number, z: number, race: boolean) => {
+      const look = (x: number, z: number, vx: number, vz: number, race: boolean) => {
         const dx = x - c.x, dz = z - c.z;
         const along = dx * fx + dz * fz;
         const side = Math.abs(dx * fz - dz * fx);
-        if (along > 0 && along < 18 && side < 2.2) {
-          gap = Math.min(gap, along);
-          if (race) raceGap = Math.min(raceGap, along);
-        }
+        if (along <= 0 || along >= TRAFFIC_LOOK || side >= 2.2) return;
+        const gap = along - c.halfLen - 2.2;
+        const k = gap < 15 ? 0.167 : 1.25;
+        cap = Math.min(cap, Math.max(0, vx * fx + vz * fz) + k * Math.max(0, gap - 2));
+        if (race) raceGap = Math.min(raceGap, along);
       };
-      for (const a of all) look(a.pos[0], a.pos[2], true);
-      for (const o of this.cars) if (o !== c && !o.hidden) look(o.x, o.z, false);
+      for (const a of all) look(a.pos[0], a.pos[2], a.vel[0], a.vel[2], true);
+      for (const o of this.cars)
+        if (o !== c && !o.hidden) look(o.x, o.z, Math.sin(o.yaw) * o.speed, Math.cos(o.yaw) * o.speed, false);
       c.blocked = c.speed < 0.5 && raceGap < 7 ? c.blocked + dt : 0;
-      const want = c.stunned > 0 ? 0 : gap < 18 ? c.cruise * Math.max(0, (gap - 7) / 11) : c.cruise;
+      const want = c.stunned > 0 ? 0 : cap;
       c.stunned = Math.max(0, c.stunned - dt);
       c.speed += Math.max(-8 * dt, Math.min(2.5 * dt, want - c.speed));
       c.s += c.dir * c.speed * dt;
-      // Відстала далі RANGE — наперед гравця (у межах шляху; на колі — по колу).
-      let rel = c.s - ps;
-      if (this.path.loop) rel = ((rel + L * 1.5) % L) - L / 2;
-      const outside = Math.abs(rel) > TRAFFIC_RANGE || (!this.path.loop && (c.s <= 0 || c.s >= L));
-      if (c.pooled && (outside || c.blocked > TRAFFIC_BLOCKED)) {
-        this.toPool(c);
-        continue;
-      }
-      if (outside || c.blocked > TRAFFIC_BLOCKED) {
-        if (!outside) rel = -1;
-        c.blocked = 0;
-        c.stunned = 0;
-        c.s = this.wrap(ps + (rel < 0 ? 1 : -1) * (TRAFFIC_RANGE - 20) * (this.random() * 0.3 + 0.7));
-        c.speed = c.cruise;
-        this.place(c);
-        c.prev = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
+      // Зникнення (`0x407030`): далі 400 від усіх учасників (max + 0,25·min) чи біля кінців некільцевої траси;
+      // запобіжник порту — затиснута машиною гонки довше TRAFFIC_BLOCKED.
+      // Список «учасників» оригіналу (0x5e8b10) — гравці; суперники в ньому лише з міліцією (`COPS`).
+      const watchers = this.cops.size ? all : [player];
+      const far = watchers.every((a) => {
+        const dx = Math.abs(c.x - a.pos[0]), dz = Math.abs(c.z - a.pos[2]);
+        return Math.max(dx, dz) + 0.25 * Math.min(dx, dz) > (c.pooled ? COP_LOSE : TRAFFIC_LOSE);
+      });
+      const ends = !this.path.loop && (c.s < TRAFFIC_END_GAP || c.s > L - TRAFFIC_END_GAP);
+      if (far || ends || c.blocked > TRAFFIC_BLOCKED) {
+        if (c.pooled) this.toPool(c);
+        else this.hideTraffic(c);
         continue;
       }
       this.place(c);
