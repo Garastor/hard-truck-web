@@ -220,6 +220,8 @@ export function buildCarGlares(crp: Crp, common: Fsh, chrome = false, keep?: (a:
   geo.boundingSphere.radius += 2 * maxSize;
   const material = new THREE.MeshBasicMaterial({
     map: atlas?.texture ?? null, vertexColors: true, alphaTest: 10 / 255, depthWrite: false, transparent: true, fog: false,
+    // Змішування оригіналу (0x43cdd0 → 0x537a50(1)): SRCALPHA/ONE — колір C1/C2 додається з вагою f·лампа·альфа.
+    blending: THREE.AdditiveBlending,
   });
   const object = new THREE.Mesh(geo, material);
   object.name = 'glares';
