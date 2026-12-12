@@ -107,9 +107,18 @@ i32 зсув у байтах у частині даних, u16 довжина, *
 | `.scn` | `Track/<траса>_fstart/_bstart/_st<код>/_cameras.scn` | `formats/trackData.ts` (`parseScn`), `race/mission.ts`, `race/replayCameras.ts` | `driveMission.test.ts`, `driveReplay.test.ts` |
 | `nfs5.per` | `FEData/Data/nfs5.per` | `formats/per.ts` | `drivePer.test.ts` |
 | `nfs5.prt` (фізика) | `FEData/Data/nfs5.prt` | `formats/prt.ts`, `physics/parts.ts` | `driveParts.test.ts` |
-| BNKl, CRDl | `Sounds/<банк>.viv`, `SND_coll.bnk`, `Speech/zzzxeng.viv` | `formats/bnk.ts`, `audio/engineSound.ts` | `drive.test.ts`, `driveSpeech.test.ts` |
+| BNKl, CRDl | `Sounds/<банк>.viv`, `SND_coll.bnk`, `Speech/zzzxeng.viv` | `formats/bnk.ts`, `audio/engineSound.ts`, `audio/collisionSound.ts` | `drive.test.ts`, `driveSpeech.test.ts` |
+| `animdefs.txt` | `Track/animdefs.txt` | `formats/animdefs.ts`, `physics/smack.ts` | `driveSmack.test.ts` |
 | `oneshots.txt` | `Speech/zzzxeng.viv` | `audio/commentator.ts` | `driveSpeech.test.ts` |
 | Повтор (порт) | IndexedDB `nfs5.replays` | `race/replay.ts` | `driveReplay.test.ts` |
+
+### `animdefs.txt` — властивості предметів траси
+Текст: розділи `SECTION:ANIM { tag=SIGN; collideType=kSmackable; audioType=kAudMetalSign; mass=80; }` (ключі в різному
+регістрі — `CollideType`, `AudioType`), коментарі `//`; також `SECTION:Audio { tag=…; SECTION:Sound { PatchID=…; … } }` —
+звуки предметів (не розібрано). `collideType`: kCylinder, kBox (нерухомі перешкоди), kSmackable (збивані: тіло з масою
+`mass`, типово 10 кг), 0 — без колізії. `audioType` 0…12 — клас звуку удару (`kAudSign`…`kAudRock`). Тег — 4 символи
+`Base+0x44` статті (`articleTypeCode`). Решта ключів (`velocityfactor`, `frameTickOffset`, `radius`, `triggerable`,
+`drivethru`, `dynamicLight`, `ticksPerVertFrame`) — у `AnimDef.props`.
 
 ### `.sim` — машина (328 Б)
 Назва 64 Б з нулем, далі 66 полів по 4 Б (f0 = 0x40): цілі — f2…f5, f9, решта f32. Головне: f0 маса (кг), f1 база
