@@ -194,6 +194,15 @@ type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'tv';
 const PHONE_CAM_BACK = 1.3;
 const PHONE_CAM_UP = 0.3;
 const camFov = (aspect: number) => (2 * Math.atan(Math.tan((37.5 * Math.PI) / 180) / Math.max(aspect, 0.1)) * 180) / Math.PI;
+/**
+ * Телефон у ландшафті (дотик чи екран ширший за 1,9:1): 75° по горизонталі дають лише ≈39° по вертикалі (на 4:3 —
+ * ≈60°), і салон не влазив — приладова панель знизу й стійки обрізались. Нижня межа вертикального кута за видом, °
+ * (власна адаптація на прохання користувача; ззаду — трохи, «практично ідеальний»).
+ */
+const PHONE_MIN_FOV: Record<CameraMode, number> = { cockpit: 60, hood: 50, chase: 43, far: 43, tv: 0 };
+const isPhoneView = (aspect: number) => aspect > 1.9 || matchMedia('(pointer: coarse)').matches;
+const viewFov = (aspect: number, mode: CameraMode) =>
+  isPhoneView(aspect) && aspect > 4 / 3 ? Math.max(camFov(aspect), PHONE_MIN_FOV[mode]) : camFov(aspect);
 
 /**
  * Центр машини оригіналу (`car+0x330`) над центром коліс порту, м. Оригінал ставить центр на половині габариту моделі
@@ -1800,7 +1809,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camEye.copy(camOrigin).sub(camPos).multiplyScalar(0.25);
       camEye.y += 0.325;
       camera.lookAt(camEye.add(camPos));
-      camera.fov = camFov(camera.aspect);
+      camera.fov = viewFov(camera.aspect, camMode);
     } else {
       // Від центру оригіналу; матриця — повна копія кузова (з креном і тангажем). Капот (режим 0, `0x461d50`) —
       // (0; 0,4; 0,9), жорстко; кабіна (режим 1, `0x461a30`) — око з .tpg, відстає: зсув += (R·око − зсув)·
@@ -1819,7 +1828,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camera.quaternion.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI));
       // drivercamrot.x — нахил униз, ° (996: 2,35°; запис 2,2°). Решту компонент (усі 0) не застосовуємо.
       if (camMode === 'cockpit' && camEyeRot[0]) camera.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (-camEyeRot[0] * Math.PI) / 180));
-      camera.fov = camFov(camera.aspect);
+      camera.fov = viewFov(camera.aspect, camMode);
     }
     // Водій «Вигляду» (render/carDriver.ts): з кабіни — кисті, з капота — нікого, ззовні — тіло з нахилами.
     const view = fly ? 'outside' : camMode;
