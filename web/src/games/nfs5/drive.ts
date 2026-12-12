@@ -339,6 +339,10 @@ function hasHeadlightLayers(crp: Crp): boolean {
 
 function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.Object3D[]; views: CarViews } {
   const body = new THREE.Box3();
+  // Габарит для фізики (`car+0x3a8/0x3ac/0x3b0`, `0x445090`: половина меж моделі) — уся модель з дзеркалами й
+  // бамперами, без водія: стіни, удари машин, тінь. Записи 114308 (удари на 26 і 78 с): оригінал відскакує, коли центр
+  // за 1,31/1,58 м від стіни — так і виходить з півшириною ≈1,0 м (996: модель 1,95 м, кузов — 1,73).
+  const full = new THREE.Box3();
   const front: THREE.Vector3[] = [];
   const rear: THREE.Vector3[] = [];
   let radius = 0;
@@ -357,6 +361,7 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
       radius = Math.max(radius, (box.max.y - box.min.y) / 2);
     }
     if (/^(Body|Roof|HoodOut|TrunkOut|DoorOut|Bottom)$/.test(node.name)) body.union(box);
+    if (!/^(#|DriverBody|LODDriver|Needle)/.test(node.name) && node.name) full.union(box);
     if (node.name === 'Steer') steer.union(box);
     if (node.name === 'HoodOut') hood.union(box);
     if (/^(DriverBody|LODDriver)/.test(node.name)) driver.push(node);
@@ -402,7 +407,8 @@ function carGeometry(group: THREE.Group): { geo: CarGeometry; wheelNodes: THREE.
         : new THREE.Vector3((steer.min.x + steer.max.x) / 2, head.max.y - 0.08, head.min.z + 0.2),
     driver,
   };
-  return { geo: { wheels, wheelRadius: radius, size: [size.x, size.y, size.z] }, wheelNodes, views };
+  const fullSize = full.isEmpty() ? size : full.getSize(new THREE.Vector3());
+  return { geo: { wheels, wheelRadius: radius, size: [fullSize.x, fullSize.y, fullSize.z] }, wheelNodes, views };
 }
 
 export async function runDrive(ctx: GameContext, source: FileSource, opts: DriveOptions): Promise<void> {

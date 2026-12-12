@@ -25,11 +25,11 @@ import { NFS5_DIR } from '../gameDirs';
 const GAME = join(NFS5_DIR, 'GameData');
 const has = existsSync(GAME);
 const read = (p: string) => new Uint8Array(readFileSync(join(GAME, p)));
-// Габарити 996 (як у стенді driveBench; у грі — з моделі машини).
+// Колеса 996 — як у стенді driveBench; габарит — уся модель 996 з дзеркалами, як у грі (drive.ts carGeometry).
 const GEO: CarGeometry = {
   wheels: [[0.73, 0.32, 1.25], [-0.73, 0.32, 1.25], [0.75, 0.32, -1.1], [-0.75, 0.32, -1.1]],
   wheelRadius: 0.32,
-  size: [1.77, 1.2, 4.4],
+  size: [1.95, 1.3, 4.44],
 };
 const deg = (x: number) => (x * 180) / Math.PI;
 
