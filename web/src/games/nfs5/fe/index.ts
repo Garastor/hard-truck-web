@@ -23,7 +23,7 @@ import type { DriveOptions } from '../drive';
 import type { TestDriveKind } from '../driveUrl';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
-import { playerCars, type CarRecord } from '../formats/carDb';
+import { playerCars, quickRaceCars, type CarRecord } from '../formats/carDb';
 import { carSpecs, type CarSpecs } from '../formats/carSpecs';
 import { parseLoc, type Loc } from '../formats/loc';
 import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
@@ -31,7 +31,7 @@ import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { Car3d } from './car3d';
 import type { CarPaint } from '../render/carPaint';
-import { FONT_BUTTON, FONT_SMALL, ScreenPainter, prepare, type Bindings, type Choice, type Hit } from './screen';
+import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type Hit } from './screen';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import { clearRecords, formatTime, loadRecords } from './records';
@@ -325,6 +325,8 @@ export async function runFrontEnd(
   const strings = new FeStrings(assets.loc);
   const listFont = await assets.font(FONT_BUTTON);
   const smallFont = await assets.font(FONT_SMALL);
+  /** Заголовки груп випадного списку (ера, клас) — Univers7b. */
+  const tinyFont = await assets.font(FONT_TINY);
   /**
    * Вкладки епох над овалом на екранах кар'єри (знімки оригіналу: «CLASSIC ERA / 1950»): `careertabs.fsh` — три
    * бурштинові (255,187,0, α 0,2) трапеції-підсвітки, світиться ера кар'єри; підписи — festrings 521…523, рік — під
@@ -399,8 +401,28 @@ export async function runFrontEnd(
   const models = new Set<string>(NFS5_CARS.map((c) => c.toLowerCase()));
   const cars: CarRecord[] = playerCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
   const tracks: TrackRecord[] = assets.tracks.filter((t) => t.file !== 'skidpad');
-  const carIndex = () => Math.max(0, cars.findIndex((c) => c.id === s.car));
-  const car = () => cars[carIndex()];
+  // Швидка гонка й нокаути: заводські записи груп 0 і 2 за ерою, класом і роком (0x4f3e40). Гараж профілю перед ними
+  // (zMergedList, «OWNED») — ще ні.
+  const quickCars: CarRecord[] = quickRaceCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
+  const carIndex = () => Math.max(0, quickCars.findIndex((c) => c.id === s.car));
+  const car = () => quickCars[carIndex()];
+  /** Розкритий список машин: рік окремою колонкою, заголовки ер і класів (0x4f3510); закрите поле — модель. */
+  const quickChoice = (list: CarRecord[], index: number, lead: string[] = []): Choice => {
+    const headers: { at: number; text: string; sub?: boolean }[] = [];
+    list.forEach((c, i) => {
+      const p = list[i - 1];
+      if (!p || p.era !== c.era) headers.push({ at: i + lead.length, text: strings.get(c.era) });
+      if (!p || p.era !== c.era || p.klass !== c.klass) headers.push({ at: i + lead.length, text: strings.get(c.klass), sub: true });
+    });
+    const yr = (c: CarRecord) => (/^'\d\d/.test(c.name) ? c.name.slice(0, 3) : '');
+    return {
+      labels: [...lead, ...list.map((c) => (yr(c) ? c.name.slice(3).trim() : c.name))],
+      years: [...lead.map(() => ''), ...list.map(yr)],
+      short: [...lead, ...list.map((c) => c.model || c.name)],
+      headers,
+      index,
+    };
+  };
   const trackIndex = () => Math.max(0, tracks.findIndex((t) => t.file === s.track));
   const trackName = (t: TrackRecord) => strings.get(t.nameId);
   const trackByFile = (f: string) => assets.tracks.find((t) => t.file === f.toLowerCase());
@@ -522,7 +544,7 @@ export async function runFrontEnd(
   };
   const carLabel = (c: CarRecord) => c.name;
   /** Друга машина порівняння. */
-  const car2 = () => cars.find((c) => c.id === s.compareCar) ?? cars[(carIndex() + 1) % cars.length];
+  const car2 = () => cars.find((c) => c.id === s.compareCar) ?? cars[(cars.indexOf(car()) + 1) % cars.length];
 
   // Технічні дані машин (тексти FEData/Locale/<locFile>.loc) — для порівняння; вантажаться всі разом при вході.
   const specs = new Map<number, CarSpecs>();
@@ -672,7 +694,13 @@ export async function runFrontEnd(
   };
   /** Картинка площини відтінок×насиченість редактора (`COLB`, `FEData/Art/weeicons.fsh`). */
   let colorPlane: HTMLCanvasElement | null = null;
+  let weeIcons: FeShapes | null = null;
+  const weeIcon = (name: string) => {
+    const i = weeIcons ? weeIcons.fsh.images.findIndex((im) => im.name === name) : -1;
+    return i >= 0 ? weeIcons!.get(i)?.canvas ?? null : null;
+  };
   void assets.shapes('weeicons.fsh').then((sh) => {
+    weeIcons = sh;
     const im = sh.fsh.get('COLB');
     if (im) colorPlane = imageCanvas(im);
   }).catch(() => {});
@@ -780,7 +808,7 @@ export async function runFrontEnd(
     switch (base) {
       case 'zMergedList.Car':
       case 'GenericCar.Car':
-        return { labels: cars.map(carLabel), index: carIndex() };
+        return quickChoice(quickCars, carIndex());
       case 'GenericCar2.Car':
         return { labels: cars.map(carLabel), index: Math.max(0, cars.indexOf(car2())) };
       case 'Tournament.EventType':
@@ -872,7 +900,7 @@ export async function runFrontEnd(
       case 'Game.NumOpponents':
         return { labels: Array.from({ length: 8 }, (_, i) => (i ? String(i) : `0 — ${OWN.freeRide.replace('...', '')}`)), index: s.opponents };
       case 'OpponentCar.Car':
-        return { labels: ['як у гравця', ...cars.map(carLabel)], index: s.opponentCar };
+        return quickChoice(quickCars, Math.min(s.opponentCar, quickCars.length), ['як у гравця']);
       case 'Game.Difficutly':
         return { labels: OWN.difficulty, index: s.difficulty };
       case 'Car.Transmission':
@@ -895,7 +923,7 @@ export async function runFrontEnd(
     switch (base) {
       case 'zMergedList.Car':
       case 'GenericCar.Car':
-        s.car = cars[i]?.id ?? s.car;
+        s.car = quickCars[i]?.id ?? s.car;
         s.color = 0;
         s.customColor = null;
         void refreshPaints();
@@ -1269,7 +1297,7 @@ export async function runFrontEnd(
   const play = () => {
     const c = car();
     save(s);
-    const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
+    const opp = s.opponentCar > 0 ? quickCars[s.opponentCar - 1] : undefined;
     const opts: Omit<DriveOptions, 'onExit'> = {
       track: s.track, car: c.crp.toLowerCase(), style: c.style, color: s.color, reverse: s.reverse,
       ...drivePaint(carPaint(c, s.color, null, s.customColor)),
@@ -1433,7 +1461,7 @@ export async function runFrontEnd(
   const knockoutField = async (n: number): Promise<KnockoutField> => {
     const per = await source.read('FEData/Data/nfs5.per').then(parsePer).catch(() => []);
     const drivers = pickPersonalities(per, Math.max(0, Math.min(2, s.difficulty)), n).map((p) => p.id);
-    const c = s.opponentCar > 0 ? cars[s.opponentCar - 1] : car();
+    const c = (s.opponentCar > 0 && quickCars[s.opponentCar - 1]) || car();
     const sections = (await carPaints(c.crp)).length;
     const free = Array.from({ length: sections }, (_, i) => i).filter((i) => c.id !== car().id || i !== s.color);
     for (let i = free.length - 1; i > 0; i--) {
@@ -1450,7 +1478,7 @@ export async function runFrontEnd(
     ko.pending = { ts: Date.now() };
     saveKnockout(ko);
     const c = car();
-    const opp = s.opponentCar > 0 ? cars[s.opponentCar - 1] : undefined;
+    const opp = s.opponentCar > 0 ? quickCars[s.opponentCar - 1] : undefined;
     const n = ko.remaining;
     const fieldOk = (l?: number[]) => !!l && l.length === n;
     save(s);
@@ -1541,7 +1569,17 @@ export async function runFrontEnd(
       const acc = it.props.get('accessor') ?? '';
       const ch = choice(acc);
       const pick = it.id === 'NFS5.ColorBox' && colorField(acc) ? (i: number) => pickListColor(it, acc, i) : (i: number) => select(acc, i);
-      if (ch) view.openList(strings.get(layNum(it, 'stringID', 0)), ch.labels, ch.index, pick, ch.swatches);
+      if (!ch) return;
+      // Випадний список під кнопкою (0x4c5460): ширина `selectionboxwidth`, напрям, висота до `selectionboxmaxheight`.
+      const [x, y] = layPair(it, 'pos') ?? [0, 0];
+      const w = layNum(it, 'width', 152);
+      view.openDrop({
+        item: it, x, y, w, h: layNum(it, 'height', 18),
+        width: layNum(it, 'selectionboxwidth', 0) || w, dir: layNum(it, 'selectionboxslidedirection', 1),
+        maxh: layNum(it, 'selectionboxmaxheight', 160), labels: ch.labels, index: ch.index, swatches: ch.swatches,
+        years: ch.years, headers: ch.headers, row: smallFont, head: tinyFont, icon: weeIcon,
+        touch: matchMedia('(pointer: coarse)').matches || innerHeight < 500, pick,
+      });
       return;
     }
     if (isSoon(it)) return void soon();

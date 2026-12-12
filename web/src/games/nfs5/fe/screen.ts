@@ -32,6 +32,12 @@ export interface Choice {
   swatches?: string[];
   /** Пункт, який кроки ◂▸ пропускають («custom...» у ColorBox, 0x4b95a0). */
   skip?: number;
+  /** Заголовки груп розкритого списку перед пунктом `at` (ера, клас — 0x4f3510); `sub` — підзаголовок. */
+  headers?: { at: number; text: string; sub?: boolean }[];
+  /** Ліва колонка розкритого списку (рік «'59»); тоді `labels` — решта назви. */
+  years?: string[];
+  /** Підпис закритого поля, якщо відрізняється від пункту списку (модель +0x34 замість повної назви). */
+  short?: string[];
 }
 
 /** Що екран знає про гру: значення `accessor`, дії кнопок, власні тексти. */
@@ -78,8 +84,10 @@ export interface Hit {
   w: number;
   h: number;
   item: LayItem;
-  /** Частка ширини: <0 — ліва стрілка, >0 — права, 0 — середина. */
+  /** Частина: 1 — зона підпису списку (крок по колу), 0 — решта; повзунок — частка ширини 0…1. */
   run(part: number): void;
+  /** Список: x роздільника між підписом і значенням. */
+  split?: number;
   help: string;
 }
 
@@ -106,6 +114,9 @@ export const FONT_HEADER = 'Univers17b.ffn';
 export const FONT_HELP = 'Univers8b.ffn';
 /** Запасний дрібний шрифт: довгі тексти, що не влазять у поле (українські брифінги довші за англійські). */
 export const FONT_TINY = 'Univers7b.ffn';
+/** Кнопка списку (ComboBox.ctr): підпис і значення. */
+export const FONT_COMBO_LABEL = 'UniversC11b.ffn';
+export const FONT_COMBO_VALUE = 'UniversC11m.ffn';
 
 /** Усі макети, картинки й шрифти, потрібні для екрана (з підкладкою й нижньою панеллю). */
 export async function prepare(assets: FeAssets, layout: Layout, extraLayouts: string[] = []): Promise<Prepared> {
@@ -113,9 +124,9 @@ export async function prepare(assets: FeAssets, layout: Layout, extraLayouts: st
   const under = SCREEN_LAYOUT[layout.screen.props.get('screen') ?? ''];
   if (under) layouts.push(await assets.layout(under));
   for (const n of extraLayouts) layouts.push(await assets.layout(n));
-  const shapeNames = new Set<string>(['BackButton.fsh', 'racebutton.fsh']);
+  const shapeNames = new Set<string>(['BackButton.fsh', 'racebutton.fsh', 'weeicons.fsh']);
   if (layouts.some((l) => l.items.some((i) => i.id === 'NFS5.POPUPCIRCLE'))) shapeNames.add('PopUp.fsh');
-  const fontNames = new Set<string>([FONT_BUTTON, FONT_SMALL, FONT_HEADER, FONT_HELP, FONT_TINY]);
+  const fontNames = new Set<string>([FONT_BUTTON, FONT_SMALL, FONT_HEADER, FONT_HELP, FONT_TINY, FONT_COMBO_LABEL, FONT_COMBO_VALUE]);
   for (const l of layouts)
     for (const it of l.items) {
       const s = it.props.get('shapePathName');
@@ -138,6 +149,8 @@ export interface DrawState {
   hover: LayItem | null;
   /** Натиснутий зараз. */
   down: LayItem | null;
+  /** Список, розкритий зараз (кнопка золота). */
+  open?: LayItem | null;
 }
 
 /** Малює екран і повертає зони натискання. */
@@ -189,7 +202,7 @@ export class ScreenPainter {
     for (let k = main.items.length - 1; k >= 0; k--) if (late(main.items[k])) this.item(g, main.items[k], st, hits);
     this.bind.overlay?.(g, st.time);
     // Підказка до елемента під пальцем — над нижньою панеллю.
-    const h = st.hover && hits.find((x) => x.item === st.hover)?.help;
+    const h = !st.open && st.hover && hits.find((x) => x.item === st.hover)?.help;
     if (h) {
       const f = this.font(FONT_HELP);
       const w = f.measure(h);
@@ -424,64 +437,76 @@ export class ScreenPainter {
   }
 
   private combo(g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, st: DrawState, hits: Hit[]): void {
+    // Закрита кнопка списку (0x4c5810): червона смуга (під курсором чи розкрита — золота 0xFFFFBB00), підпис білим
+    // ліворуч, чорний роздільник за ним, значення чорним праворуч до x+w−12, ▼ (`weeicons.fsh` кадр 14); у ColorBox
+    // замість значення — зразок 20×10. Стрілок ◂▸ немає: зона підпису перебирає варіанти по колу (0x4c6af0).
     const w = layNum(it, 'width', 152);
     const h = layNum(it, 'height', 18);
     const acc = it.props.get('accessor') ?? '';
     const ch = this.bind.choice?.(acc) ?? null;
     const label = this.str(it);
-    const small = this.font(FONT_SMALL);
-    const big = this.font(FONT_BUTTON);
-    const hot = st.hover === it;
-    // Смуга, як у кнопки (знімки оригіналу: «car ……… 356 ▾» на червоному).
+    const small = layNum(it, 'usesmallfont', 0) === 1;
+    const lf = this.font(small ? FONT_SMALL : FONT_COMBO_LABEL);
+    const vf = this.font(small ? FONT_SMALL : FONT_COMBO_VALUE);
+    const nolabel = layNum(it, 'nolabel', 0);
+    const hot = st.hover === it || st.open === it;
     bar(g, it, x, y, w, h, (hot ? layNum(it, 'hovercolor', 0xffffbb00) : layNum(it, 'maincolor', 0xffbc0000)) >>> 0);
     if (hot) glint(g, x, y, w, 1, st.time, it.index);
-    // Підпис — ліворуч білим, значення — праворуч темно-червоним.
-    const lf = this.font(FONT_BUTTON);
-    const ly = y + Math.round((h - lf.height) / 2);
-    lf.draw(g, label, x + 11, ly + 1, 'rgba(0,0,0,0.6)');
-    const lEnd = lf.draw(g, label, x + 10, ly, '#ffffff');
-    void small;
-    const value = ch ? ch.labels[ch.index] ?? '' : '';
+    const split = nolabel === 0 && label ? Math.round(lf.measure(label)) + 6 : 0;
+    if (nolabel !== 3 && label) {
+      const ly = y + Math.round((h - lf.height) / 2);
+      lf.draw(g, label, x + 5, ly, '#ffffff');
+    }
+    if (split > 0) {
+      g.fillStyle = '#000';
+      g.fillRect(x + split, y, 1, h);
+    }
+    const down = this.icon('BarD');
+    const aw = down ? down.width : 10;
+    if (down) g.drawImage(down, x + w - aw - 3, y + Math.round((h - down.height) / 2));
+    else tri(g, x + w - 8, y + h / 2, 1, '#000');
+    const value = ch ? (ch.short ?? ch.labels)[ch.index] ?? '' : '';
     const sw = ch?.swatches?.[ch.index];
-    const right = x + w - 10;
-    let vx0 = lEnd + 6;
     if (sw) {
       g.fillStyle = sw;
-      g.fillRect(right - 26, y + 4, 26, h - 8);
-      g.strokeStyle = 'rgba(255,255,255,0.6)';
-      g.strokeRect(right - 25.5, y + 4.5, 25, h - 9);
-      vx0 = right + 1;
+      g.fillRect(x + w - 40, y + 4, 20, 10);
+      g.strokeStyle = '#000';
+      g.strokeRect(x + w - 39.5, y + 4.5, 19, 9);
+    } else if (nolabel !== 2 && value) {
+      const right = x + w - 12;
+      const maxW = right - (x + split + 4);
+      // Обрізання з трикрапкою — ширину міряти разом із нею.
+      let shown = value;
+      if (vf.measure(shown) > maxW) {
+        let cut = value;
+        while (cut.length > 1 && vf.measure(`${cut.trimEnd()}…`) > maxW) cut = cut.slice(0, -1);
+        shown = `${cut.trimEnd()}…`;
+      }
+      if (maxW > 4) vf.draw(g, shown, Math.round(right - vf.measure(shown)), y + Math.round((h - vf.height) / 2), '#000000');
     }
-    const maxW = (sw ? right - 30 : right) - vx0;
-    // Обрізання з трикрапкою — ширину міряти разом із нею (інакше значення налазить на підпис: «машина'50 356…»).
-    let shown = value;
-    if (big.measure(shown) > maxW) {
-      let cut = value;
-      while (cut.length > 1 && big.measure(`${cut.trimEnd()}…`) > maxW) cut = cut.slice(0, -1);
-      shown = `${cut.trimEnd()}…`;
-    }
-    const vx = (sw ? right - 30 : right) - big.measure(shown);
-    const ty = y + Math.round((h - big.height) / 2);
-    if (maxW > 4) {
-      big.draw(g, shown, vx, ty, hot ? '#402000' : '#ffd8d8');
-    }
-    // Стрілки ±1 по краях.
-    const arrow = hot ? '#402000' : '#ffffff';
-    tri(g, x + 4, y + h / 2, -1, arrow);
-    tri(g, x + w - 4, y + h / 2, 1, arrow);
+    g.strokeStyle = '#000';
+    g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     if (ch && ch.labels.length > 0)
       hits.push({
-        x, y, w, h, item: it, help: this.help(it),
+        x, y, w, h, item: it, help: this.help(it), split: split > 0 ? x + split : undefined,
         run: (part) => {
-          if (part !== 0) {
+          if (part === 1) {
+            // Наступний варіант по колу (0x4bc690), «custom...» пропускається.
             const n = ch.labels.length;
-            let i = (ch.index + part + n) % n;
-            if (i === ch.skip && n > 1) i = (i + part + n) % n;
+            let i = (ch.index + 1) % n;
+            if (i === ch.skip && n > 1) i = (i + 1) % n;
             this.bind.select?.(acc, i);
-          }
-          else this.bind.press(it);
+          } else this.bind.press(it);
         },
       });
+  }
+
+  /** Картинка з `weeicons.fsh` за назвою (▼ списку, стрілки прокрутки). */
+  icon(name: string): HTMLCanvasElement | null {
+    const sh = this.shapes('weeicons.fsh');
+    if (!sh) return null;
+    const i = sh.fsh.images.findIndex((im) => im.name === name);
+    return i >= 0 ? sh.get(i)?.canvas ?? null : null;
   }
 
   private bottomButton(g: CanvasRenderingContext2D, it: LayItem, st: DrawState, hits: Hit[]): void {
