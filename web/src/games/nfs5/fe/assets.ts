@@ -106,6 +106,13 @@ export class FeAssets {
     });
   }
 
+  /** Забути FSH (пікселі й канви звільнить збирач сміття, коли більше ніхто не тримає): хроніка — сотні файлів. */
+  forgetShapes(name: string, dir = 'Art'): void {
+    const key = `fsh:${dir}/${name.toLowerCase()}`;
+    this.cache.delete(key);
+    this.loaded.delete(key);
+  }
+
   /** Завантажені FSH (для заміру пам'яті). */
   private loaded = new Map<string, FeShapes>();
 

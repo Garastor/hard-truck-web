@@ -403,6 +403,8 @@ export async function runFrontEnd(
   // Кімната меню — на весь екран (як заїзд); макет лишається 4:3 по центру.
   view.fullBleed = () => menuRoom.id !== null && !intro;
   // Бічні кнопки телефона — лише в меню: під час вступних роликів їх немає (з'являються після заставки).
+  // Вступ (ролики на весь екран) — оголошено тут: кадр меню може прийти раніше, ніж код нижче дійде до вступу.
+  let intro: ReturnType<typeof fullscreenMovies> = null;
   const railsWanted = view.railsWanted;
   view.railsWanted = () => !intro && railsWanted();
   // Вступні ролики — на весь екран у власних пропорціях (view.cover), не в сцену 640×480.
@@ -521,7 +523,6 @@ export async function runFrontEnd(
   let ko: KnockoutState | null = loadKnockout();
   // Повернення з заїзду, запущеного з меню, — зарахувати результат і відкрити екран режиму.
   let backTo: 'career' | 'factory' | 'knockout' | null = null;
-  let intro: ReturnType<typeof fullscreenMovies> = null;
   if (ko && settleKnockout(ko, trackLabel)) backTo = 'knockout';
   else if (fs && settleMission(fs, missions, formatTime)) backTo = 'factory';
   else if (cs && settlePending(cs, events, assets.cars, trackLabel, assets.parts)) backTo = 'career';
@@ -1378,6 +1379,20 @@ export async function runFrontEnd(
   /** Клітинки таблиці: 5 колонок × (фото, преса) — синтетичні пункти для підсвітки й натиску. */
   const chrCells = Array.from({ length: 10 }, (_, k): LayItem => ({ index: 950 + k, id: 'NFS5.ChronicleCell', name: `ID_OWN_CHRCELL_${k}`, props: new Map() }));
   const chrComposed = new Map<string, HTMLCanvasElement>();
+  /**
+   * Пам'ять хроніки (сотні FSH, фото ≈ 2,8 МБ з канвами й складеною картинкою): тримати лише файли клітинки, яку
+   * дивляться (`keep`), і значки сімейств; решту забути — і FSH, і складені картинки.
+   */
+  const chrRelease = (keep: readonly string[]) => {
+    const kept = new Set(keep.map((f) => `chron/${f}.fsh`.toLowerCase()));
+    const icons = new Set(CHRON_FAMILIES.map((f) => `chron/${f.icons}.fsh`.toLowerCase()));
+    for (const key of [...logos.keys()]) {
+      if (!key.startsWith('chron/') || kept.has(key) || icons.has(key)) continue;
+      logos.delete(key);
+      assets.forgetShapes(key.slice('chron/'.length), 'Chron');
+    }
+    for (const file of [...chrComposed.keys()]) if (!kept.has(`chron/${file}.fsh`.toLowerCase())) chrComposed.delete(file);
+  };
   const chrPicture = (file: string) => {
     const hit = chrComposed.get(file);
     if (hit) return hit;
@@ -1391,6 +1406,7 @@ export async function runFrontEnd(
   const chrOpenCell = (kind: 'p' | 'M', year: number, variant: number) => {
     const files = chronCellFiles(NFS5_CHRON, kind, chrFamily().letter, year, variant);
     if (!files.length) return;
+    chrRelease(files);
     chrOpenFiles = files;
     chrOpenAt = 0;
     void show(kind === 'p' ? 'chrphoto' : 'chrpress');
@@ -2138,6 +2154,8 @@ export async function runFrontEnd(
     if (push && name !== current) stack.push(current);
     if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
     if (name !== 'chronicle') stopStripMovie();
+    // Пішли з хроніки — її картинки більше не потрібні.
+    if (!['chronicle', 'chrphoto', 'chrpress', 'chrmovie'].includes(name)) chrRelease([]);
     if (name !== 'endofera') eraT0 = 0;
     current = name;
     const base = await assets.layout(LAYOUT[name]);
