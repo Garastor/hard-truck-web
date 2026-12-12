@@ -1401,6 +1401,8 @@ export async function runFrontEnd(
   view.onBack = back;
 
   const press = (it: LayItem): void => {
+    navOffset = layNum(it, 'offset', 0);
+    queueMicrotask(() => (navOffset = 0));
     const chrRun = chrButtons.get(it);
     if (chrRun) return chrRun();
     const family = current === 'chronicle' ? CHRON_FAMILY[it.props.get('callback') ?? ''] : undefined;
@@ -1756,7 +1758,26 @@ export async function runFrontEnd(
   };
 
   const liftedPanels = new WeakSet<Layout>();
+  /**
+   * Кімната за оригіналом (0x4d1bd0, 0x4d2100): її дає НИЖНІЙ екран стеку. Кнопка з `offset` > 0 кладе екран на
+   * стек — його `room=` не діє (одиночна гра `room=ID_NONE`, відкрита з GameSetup з `offset=1`, лишає гараж).
+   * У порту стек — історія «назад», тож нижній екран — найближчий зверху екран, відкритий не з `offset` > 0;
+   * порожній `room=` кімнати не змінює — шукаємо нижче.
+   */
+  const screenRoom = new Map<ScreenName, ReturnType<typeof roomOf>>();
+  const stackedScreen = new Map<ScreenName, boolean>();
+  /** `offset` кнопки, що зараз переходить (press → show у тому самому кроці). */
+  let navOffset = 0;
+  const baseRoom = () => {
+    for (const n of [current, ...stack.slice().reverse()]) {
+      const r = screenRoom.get(n);
+      if (!stackedScreen.get(n) && r) return r;
+    }
+    return null;
+  };
   async function show(name: ScreenName, push = true): Promise<void> {
+    if (push) stackedScreen.set(name, navOffset > 0);
+    navOffset = 0;
     if (push) playSfx(SFX.screen);
     if (push && name !== current) stack.push(current);
     if (name !== 'chrmovie' && name !== 'endofera') stopBoxMovie();
@@ -1765,7 +1786,8 @@ export async function runFrontEnd(
     const base = await assets.layout(LAYOUT[name]);
     const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : name === 'showcase' ? await showcaseLayout(base) : base;
     if (current !== name) return;
-    menuRoom.setScreen(roomOf(base.screen.props.get('room')));
+    screenRoom.set(name, roomOf(base.screen.props.get('room')));
+    menuRoom.setScreen(baseRoom());
     const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
     const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
     const prep = await prepare(assets, layout, ['bottombar']);

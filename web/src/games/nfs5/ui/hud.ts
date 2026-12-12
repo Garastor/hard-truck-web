@@ -5,7 +5,7 @@ import { FeFont } from '../fe/font';
 import type { CarGauges, DialSpec } from '../formats/carGauges';
 
 /**
- * Табло заїзду з `GameData/DashHud` за оригіналом (re/notes/nfs5/look.md §6ж, §6и, §6у; реверс 0x41e170, 0x41c740,
+ * Табло заїзду з `GameData/DashHud` за оригіналом (re/notes/nfs5/look.md §6ж, §6и, §6х; реверс 0x41e170, 0x41c740,
  * 0x4212a0, 0x421650, 0x421e00, 0x42e710, 0x42f3a0, 0x431ef0, 0x434110). Розкладка — `Config 1` шаблону
  * `FEData/Data/nfs5-1.hud` на віртуальному полотні 640×480: тахометр 128² (512,307), спідометр 128² (392,352),
  * передача 85×35 (555,444), час 73×35 (427,33) і рекорд над ним, місце 138×15 (502,1), мінікарта 120² (0,358),
@@ -392,22 +392,27 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     if (canvas.height !== h) canvas.height = h;
   };
 
-  /** Сенсорні кнопки поруч (у тому самому шарі): зони, які табло на телефоні обходить (CSS-пікселі). */
+  /**
+   * Сенсорні кнопки (input/controls.ts, той самий шар): зони, які табло на телефоні обходить (CSS-пікселі), — за
+   * класами кнопок, не за боком: педалі бувають і ліворуч (налаштування «педалі», `pedalsRight`). `left`/`right` —
+   * нижні групи (кермо й педалі) за тим, з якого боку вони стоять; `top` — верхні кнопки.
+   */
   let avoidAt = -1;
-  let zones: { steer: DOMRect | null; pedals: DOMRect | null; top: DOMRect | null } = { steer: null, pedals: null, top: null };
-  const readZones = (W: number, H: number) => {
+  let zones: { left: DOMRect | null; right: DOMRect | null; top: DOMRect | null } = { left: null, right: null, top: null };
+  const readZones = (W: number) => {
     const union = (a: DOMRect | null, b: DOMRect) =>
       a ? new DOMRect(Math.min(a.left, b.left), Math.min(a.top, b.top), Math.max(a.right, b.right) - Math.min(a.left, b.left), Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top)) : b;
-    const z: typeof zones = { steer: null, pedals: null, top: null };
+    let steer: DOMRect | null = null, pedals: DOMRect | null = null, top: DOMRect | null = null;
     for (const b of canvas.parentElement?.querySelectorAll('button') ?? []) {
       const r = b.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
-      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-      if (cy < H * 0.3 && cx > W / 2) z.top = union(z.top, r);
-      else if (cy > H / 2 && cx < W / 2) z.steer = union(z.steer, r);
-      else if (cy > H * 0.4 && cx > W / 2) z.pedals = union(z.pedals, r);
+      if (b.classList.contains('top')) top = union(top, r);
+      else if (b.classList.contains('steer')) steer = union(steer, r);
+      else if (b.classList.contains('gas') || b.classList.contains('brake') || b.classList.contains('hand')) pedals = union(pedals, r);
     }
-    zones = z;
+    const isLeft = (r: DOMRect) => r.left + r.right < W;
+    const groups = [steer, pedals].filter((r): r is DOMRect => !!r);
+    zones = { left: groups.find(isLeft) ?? null, right: groups.find((r) => !isLeft(r)) ?? null, top };
   };
 
   /** Розкладка: прямокутники елементів у віртуальних одиницях (1 = піксель 640×480 · s). */
@@ -416,11 +421,11 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   const place = (W: number, H: number, frame: number) => {
     if (frame - avoidAt > 30 || avoidAt < 0) {
       avoidAt = frame;
-      readZones(W, H);
+      readZones(W);
     }
-    const touch = !!(zones.steer || zones.pedals);
+    const touch = !!(zones.left || zones.right);
     const phone = opts.layout ? opts.layout === 'phone' : touch;
-    const key = `${W}x${H} ${phone} ${[zones.steer, zones.pedals, zones.top].map((r) => (r ? `${r.left},${r.top}` : '-')).join(' ')}`;
+    const key = `${W}x${H} ${phone} ${[zones.left, zones.right, zones.top].map((r) => (r ? `${r.left},${r.top}` : '-')).join(' ')}`;
     if (layout && key === layoutKey) return layout;
     layoutKey = key;
     const base = Math.min(W / 640, H / 480);
@@ -435,13 +440,14 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
       at[name] = { x: nx, y: ny, w, h };
     }
     if (phone) {
-      // Шкали з передачею — групою ліворуч від педалей; мінікарта — над кермом; час і місце — ліворуч від верхніх кнопок.
-      if (zones.pedals) {
-        const dx = (zones.pedals.left - 6) / s - 640 - (vw - 640);
+      // Шкали з передачею — групою ліворуч від правої групи кнопок; мінікарта — над лівою; час і місце — ліворуч
+      // від верхніх кнопок (якщо ті праворуч).
+      if (zones.right) {
+        const dx = (zones.right.left - 6) / s - 640 - (vw - 640);
         for (const n of ['tach', 'speed', 'gear'] as BoxName[]) at[n].x += dx;
       }
-      if (zones.steer) at.map.y = Math.min(at.map.y, (zones.steer.top - 6) / s - at.map.h);
-      if (zones.top) {
+      if (zones.left) at.map.y = Math.min(at.map.y, (zones.left.top - 6) / s - at.map.h);
+      if (zones.top && zones.top.left + zones.top.right > W) {
         const dx = Math.min(0, (zones.top.left - 6) / s - 640 - (vw - 640));
         for (const n of ['record', 'time', 'place'] as BoxName[]) at[n].x += dx;
         // Місце — під часом (над ним кнопки), а не праворуч.
