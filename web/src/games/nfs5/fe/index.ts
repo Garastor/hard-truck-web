@@ -374,6 +374,9 @@ export async function runFrontEnd(
   (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect, view };
   // Кімната меню — на весь екран (як заїзд); макет лишається 4:3 по центру.
   view.fullBleed = () => menuRoom.id !== null && !intro;
+  // Бічні кнопки телефона — лише в меню: під час вступних роликів їх немає (з'являються після заставки).
+  const railsWanted = view.railsWanted;
+  view.railsWanted = () => !intro && railsWanted();
   /** Салон: номер машини, з яким кімната бачила її востаннє (для напрямку переїзду). */
   let roomDealerIdx = -1;
   // Повтори заїздів (loadreplay.lay): список ReplayMeta (найновіші першими) і вибраний рядок.
