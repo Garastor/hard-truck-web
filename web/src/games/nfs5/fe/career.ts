@@ -24,7 +24,7 @@ import type { TrnEvent, TrnRace } from '../formats/trn';
 import type { PartRecord } from '../formats/prt';
 import { addRaceWear, stockParts, type Wear } from './repair';
 import { installedParts } from './upgrades';
-import { updateMarket, usedValue, type CarParts, type UsedCar } from './usedCars';
+import { updateMarket, usedValue, usedZones, type CarParts, type UsedCar } from './usedCars';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -279,7 +279,8 @@ export function buyUsed(s: CareerState, k: number): boolean {
   // Машина переходить як є (0x4f72d0): знос, пробіг, перемоги.
   s.garage.push({
     carId: u.carId, color: u.color, paid: u.asking, ...(u.wear ? { wear: u.wear } : {}),
-    ...(u.zones?.some((z) => z > 0) ? { zones: [...u.zones] } : {}),
+    ...(usedZones(u).some((z) => z > 0) ? { zones: [...usedZones(u)] } : {}),
+    ...(u.parts?.length ? { parts: [...u.parts] } : {}),
     ...(u.mileage ? { miles: u.mileage } : {}), ...(u.wins ? { wins: u.wins } : {}),
   });
   s.market!.splice(k, 1);
@@ -368,7 +369,7 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   // Ринок вживаних машин оновлюється після кожного заїзду кар'єри (реверс: обробник після заїзду).
   const stock = parts ? stockParts(all) : undefined;
   s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars), Math.random,
-    parts ? (c) => installedParts(c, undefined, parts, stock) : undefined);
+    parts ? (c, ids) => installedParts(c, ids, parts, stock) : undefined);
   const n = a.points.length;
   if (!r.finished) {
     s.news.push(`${trackName(r.track)}: заїзд не завершено — спробуйте ще раз`);

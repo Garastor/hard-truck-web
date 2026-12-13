@@ -36,6 +36,18 @@ export interface UsedCar {
   wear?: Wear;
   /** 10 зон пошкодження вигляду 0…99 (`+0x6a8`); немає — старий запис (зони — `usedZones`). */
   zones?: number[];
+  /** Встановлені деталі (номери `nfs5.prt`, з тюнінгом — `.sav` оригіналу); немає — заводський набір. */
+  parts?: number[];
+}
+
+/** Деталі машини за номерами (`ids`; немає — заводський набір) — `installedParts`. */
+export type PartsOf = (c: CarRecord, ids?: number[]) => PartRecord[];
+
+/** Деталі вживаної для вартості: встановлені (`u.parts`) і заводські. */
+export function usedParts(u: UsedCar, c: CarRecord, partsOf?: PartsOf): CarParts | undefined {
+  if (!partsOf) return undefined;
+  const stock = partsOf(c);
+  return stock.length || u.parts?.length ? { installed: u.parts?.length ? partsOf(c, u.parts) : stock, stock } : undefined;
 }
 
 /** Найбільше машин на ринку. */
@@ -143,15 +155,27 @@ function sold(u: UsedCar, rand: Rand, value: number, age: number): boolean {
 }
 
 /** Оновити ринок після заїзду кар'єри в рік `year`. */
+/**
+ * Перерахувати ціни ринку на рік `year` (ASKING := вартість `0x4f8e50`, як крок (в) оновлення після заїзду). Порт
+ * робить це й на вході на екран вживаних і перед купівлею: між заїздами рік не змінюється, тож для ринку порту ціна
+ * та сама; виправляє ціни, імпортовані з `.sav` оригіналу чи збережені старішою формулою порту.
+ */
+export function repriceMarket(market: UsedCar[], cars: CarRecord[], year: number, partsOf?: PartsOf): void {
+  const byId = new Map(cars.map((c) => [c.id, c]));
+  for (const u of market) {
+    const c = byId.get(u.carId);
+    if (c) u.asking = usedValue(c, u.wear, year, u.mileage, u.wins, usedParts(u, c, partsOf));
+  }
+}
+
 export function updateMarket(
-  market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random, partsOf?: (c: CarRecord) => PartRecord[],
+  market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random, partsOf?: PartsOf,
 ): UsedCar[] {
   const byId = new Map(cars.map((c) => [c.id, c]));
   const out = market.filter((u) => {
     const c = byId.get(u.carId);
     if (!c) return false;
-    const ps = partsOf?.(c);
-    const v = usedValue(c, u.wear, year, u.mileage, u.wins, ps?.length ? { installed: ps, stock: ps } : undefined);
+    const v = usedValue(c, u.wear, year, u.mileage, u.wins, usedParts(u, c, partsOf));
     if (sold(u, rand, v, year - c.year)) return false;
     u.asking = v;
     return true;

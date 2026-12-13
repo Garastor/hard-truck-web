@@ -89,6 +89,8 @@ export function importCar(c: SavCar, cars: Map<number, CarRecord>, parts: Map<nu
   if (t) own.tuning = t;
   const w = wearOf(c, parts);
   if (w) own.wear = w;
+  const z = i.zones.map((x) => (Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : 0));
+  if (z.some((x) => x > 0)) own.zones = z;
   return own;
 }
 
@@ -115,7 +117,10 @@ function importCareer(s: Sav, d: SavGameData, cars: Map<number, CarRecord>, part
     const own = importCar(car, cars, parts);
     if (!own) continue;
     const i = carInfo(car);
-    market.push({ carId: own.carId, color: own.color, asking: i.asking, mileage: i.mileage, wins: i.wins, ...(own.wear ? { wear: own.wear } : {}) });
+    market.push({
+      carId: own.carId, color: own.color, asking: i.asking, mileage: i.mileage, wins: i.wins, ...(own.wear ? { wear: own.wear } : {}),
+      ...(own.zones ? { zones: own.zones } : {}), ...(own.parts ? { parts: own.parts } : {}),
+    });
   }
   c.market = market;
   // Склад деталей гравця (`PartsMarket`): номер — u32 @0 запису (пошкодження +0x164 порт не зберігає — *відступ*).

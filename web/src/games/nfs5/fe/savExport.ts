@@ -90,6 +90,8 @@ function carImage(
   // +0x6A0: машина гравця (1), згенерована ринком (0) — *гіпотеза* за профілями оригіналу.
   img[0x6a0] = market ? 0 : 1;
   v.setUint32(0x6a4, own.paid >>> 0, true);
+  // Зони пошкодження вигляду (`+0x6a8`, 10 × f32).
+  own.zones?.slice(0, 10).forEach((z, k) => v.setFloat32(0x6a8 + 4 * k, z, true));
   const setup = [...SETUP_KEYS.map((k) => tuningValue(own.tuning, k)), ...Array.from({ length: GEAR_ROWS }, (_, n) => gearValue(own.tuning, n))];
   setup.forEach((x, k) => {
     v.setFloat32(0x6d0 + 4 * k, x, true);
@@ -173,7 +175,7 @@ export function exportSav(p: Profile, d: SavRawData): Uint8Array {
       factFirst: fs && fs.next > 0 ? 1 : 0,
       colors: Array.from({ length: 8 }, (_, k) => (p.colors?.[k] != null ? argb(p.colors[k]!) : 0)),
     },
-    used: { year, cars: cars((cs?.market ?? []).map((m) => ({ own: { carId: m.carId, color: m.color, paid: 0, miles: m.mileage, wins: m.wins, wear: m.wear }, asking: m.asking }))) },
+    used: { year, cars: cars((cs?.market ?? []).map((m) => ({ own: { carId: m.carId, color: m.color, paid: 0, miles: m.mileage, wins: m.wins, wear: m.wear, ...(m.parts ? { parts: m.parts } : {}), ...(m.zones ? { zones: m.zones } : {}) }, asking: m.asking }))) },
     personalities: [],
     knockout: new Uint8Array(SAV_KNOCKOUT),
     cd: CD_DEFAULT,

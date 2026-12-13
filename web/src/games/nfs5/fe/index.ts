@@ -33,7 +33,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { fieldBackdrop, Car3d } from './car3d';
-import { marketOrder, usedZones } from './usedCars';
+import { marketOrder, repriceMarket, usedZones } from './usedCars';
 import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
@@ -710,6 +710,10 @@ export async function runFrontEnd(
   const usedList = () => cs?.market ?? [];
   const usedCar = () => usedList()[Math.min(usedIdx, usedList().length - 1)];
   const usedOrder = () => marketOrder(usedList(), carById);
+  /** Ціни ринку — вартість на поточний рік (`repriceMarket`). */
+  const refreshMarket = () => {
+    if (cs?.market) repriceMarket(cs.market, assets.cars, repairYear(), (c, ids) => installedParts(c, ids, assets.parts, stock));
+  };
   const usedRec = () => {
     const u = usedCar();
     return u ? carById(u.carId) : undefined;
@@ -2234,6 +2238,8 @@ export async function runFrontEnd(
     if (cb === 'BUYCAR' && cs && current === 'used') {
       const rec = usedRec();
       if (!rec) return void say(OWN.usedEmpty);
+      // Ціна — поточна вартість (як показано), куплена машина в гаражі коштує стільки ж.
+      refreshMarket();
       if (!buyUsed(cs, Math.min(usedIdx, usedList().length - 1))) return void say(OWN.careerNoCash);
       playSfx(SFX.buy);
       usedIdx = Math.max(0, Math.min(usedIdx, usedList().length - 1));
@@ -2386,6 +2392,7 @@ export async function runFrontEnd(
     if (name !== current) toast = null;
     // Власні кольори — з профілю вибраного гравця (міг змінитися).
     reloadSlots();
+    if (name === 'used') refreshMarket();
     if (push) stackedScreen.set(name, navOffset > 0);
     navOffset = 0;
     if (push) playSfx(SFX.screen);

@@ -8,10 +8,10 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseCarDb } from '@nfs5/formats/carDb';
+import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
 import { parsePrt } from '@nfs5/formats/prt';
 import { parseTrn } from '@nfs5/formats/trn';
-import { makeUsed, usedValue, type UsedCar } from '@nfs5/fe/usedCars';
+import { makeUsed, repriceMarket, usedValue, type UsedCar } from '@nfs5/fe/usedCars';
 import { buyUsed, newCareer, sellCar, sellValue } from '@nfs5/fe/career';
 import { partValue, repaired, stockParts, totalCost, type Wear } from '@nfs5/fe/repair';
 import { installedParts } from '@nfs5/fe/upgrades';
@@ -97,5 +97,59 @@ describe.skipIf(!has)('NFS5 вживана: купити → відремонт�
     const wear: Wear = { ENGINE: d, BRAKES: d, TRANSMISSION: d, SUSPENSION: d, SHOCKS: d, COSMETIC: d };
     const old = usedValue(car, undefined, 1975, 8000, 2) - usedValue(car, wear, 1975, 8000, 2) - totalCost(wear, ['OVERALL'], own, 1975);
     expect(old).toBeLessThan(0);
+  });
+
+  /** Купити `u` з ринку (як меню: перерахувати ціну, купити), відремонтувати все, продати; ціни — у рік `year`. */
+  const menuDeal = (u: UsedCar, year: number) => {
+    const car = cars.find((c) => c.id === u.carId)!;
+    const partsOf = (c: typeof car, ids?: number[]) => installedParts(c, ids, parts, stock);
+    const s = newCareer('т');
+    s.cash = 1e7;
+    s.market = [u];
+    repriceMarket(s.market, cars, year, partsOf);
+    const asking = u.asking;
+    const cash0 = s.cash;
+    expect(buyUsed(s, 0)).toBe(true);
+    const o = s.garage[s.current];
+    const cp = { installed: partsOf(car, o.parts), stock: partsOf(car) };
+    const bought = sellValue(o, car, year, cp);
+    const repair = totalCost(o.wear, ['OVERALL'], cp.installed, year);
+    s.cash -= repair;
+    o.wear = repaired(o.wear, ['OVERALL']);
+    delete o.zones;
+    const sold = sellValue(o, car, year, cp);
+    expect(sellCar(s, s.current, sold)).toBe(true);
+    return { asking, bought, repair, sold, profit: s.cash - cash0, zones: s.garage.length };
+  };
+
+  it('скарга 2026-12-13: \'60 356 B 1600 Cabriolet у 2000 — ціна ринку = вартість у гаражі, ремонт окуповується', () => {
+    // Ринок з імпортованою (з .sav оригіналу) ціною $128 592: в гаражі після купівлі машина коштувала $45 425.
+    const u: UsedCar = {
+      carId: 108, color: 0, asking: 128592, mileage: 24779, wins: 1,
+      wear: { ENGINE: 39, BRAKES: 35, TRANSMISSION: 28, SUSPENSION: 28, SHOCKS: 33, BODYWORK: 38, TIRES: 10, COSMETIC: 30 },
+    };
+    const r = menuDeal(u, 2000);
+    expect(r).toMatchObject({ asking: 45425, bought: 45425, repair: 7161, sold: 81809, profit: 29223 });
+  });
+
+  it('усі машини гравця, 1950–2000: ціна ринку = вартість після купівлі; побита — продаж після ремонту дорожчий', () => {
+    const rand = lcg(2026);
+    let n = 0;
+    const neg: number[] = [];
+    for (const car of playerCars(cars).filter((c) => (c.kind ?? 0) === 0 && c.price > 0)) {
+      const own = installedParts(car, undefined, parts, stock);
+      for (let year = Math.max(1950, car.year); year <= 2000; year += 5) {
+        const u = makeUsed(car, year, rand, own);
+        const r = menuDeal(u, year);
+        expect(r.bought).toBe(r.asking);
+        // Ремонт деталі до D ≤ 40 повертає в ціну рівно свою вартість; понад 40 — деталь уже нічого не варта, і
+        // решта ремонту (2D − 80 % ціни деталі) — збиток, який покриває лише знижка за загальний знос.
+        if (r.profit < 0) neg.push(r.profit);
+        n++;
+      }
+    }
+    expect(n).toBeGreaterThan(300);
+    // LCG 2026: збиткових 3 з 480 (найгірша −$3 831) — дуже побиті окремі вузли.
+    expect(neg.length).toBeLessThanOrEqual(Math.ceil(n * 0.02));
   });
 });
