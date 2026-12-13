@@ -325,6 +325,37 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     expect(postRaceDue(me.finish, me.finish! + POST_MIN, race.done)).toBe(true);
   }, 60_000);
 
+  it('гравець фінішує з великим відривом — перехід до повтору ≤ 10 с, суперника не чекаємо (0x417010)', () => {
+    const crp = parseCrp(read('Track/monaco1.crp'));
+    const ground = new Ground(crp);
+    const walls = new Walls(parseEdges(read('Track/monaco1.edg')));
+    const { slices, branches } = parseSlices(crp);
+    const route = withRunUp(buildRoute(slices, branches, slices[0].pos, slices[0].forward, null), slices, branches);
+    const path = routePath(slices, route.slices, route.loop);
+    const race = new Race(path, { laps: 1, start: route.start });
+    const sim = parseSim(read('Simulation/CarData/996coupe34.sim'));
+    const ai = parseAis(read('Simulation/AICarData/996.ais'));
+    const spots = race.grid(0, 2);
+    for (let i = 0; i < 2; i++) {
+      const c = new Car(carSpec(sim, GEO_996, false));
+      c.random = () => 0.5;
+      c.human = false;
+      c.place(ground, spots[i].x, spots[i].y, spots[i].z, spots[i].dx, spots[i].dz);
+      // Суперник (0) — дуже повільний: до фінішу гравця проїде лише частину кола.
+      race.add(c, `${i}`, i === 1, new SliceDriver(path, { lane: i ? 0.35 : -0.35, latAcc: 9, pace: 1, vmax: i ? ai.speed[0] : 4 }));
+    }
+    const me = race.racers.find((x) => x.player)!;
+    let due: number | null = null;
+    for (let i = 0; i < 400 / STEP && due === null; i++) {
+      race.step(ground, walls, true);
+      if (postRaceDue(me.finish, race.raceTime, race.done)) due = race.raceTime;
+    }
+    expect(me.finish).not.toBeNull();
+    expect(race.done).toBe(false);
+    expect(due! - me.finish!).toBeGreaterThanOrEqual(POST_MIN);
+    expect(due! - me.finish!).toBeLessThanOrEqual(10 + 1e-6);
+  }, 60_000);
+
   it('звук двигуна: банки sd*.viv — BNK, таблиці .ect/.elt, EA-XA v2 декодується гладко', () => {
     const files = readdirSync(join(GAME, 'Sounds')).filter((f) => /^sd\w+\.viv$/i.test(f) && !/16\.viv$/i.test(f)).map((f) => f.slice(0, -4).toLowerCase());
     expect([...NFS5_ENGINE_SOUNDS].sort()).toEqual(files.sort());
