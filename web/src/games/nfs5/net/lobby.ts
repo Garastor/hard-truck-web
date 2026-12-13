@@ -98,6 +98,12 @@ const rowItem = (id: number): LayItem => {
 };
 
 /** Лобі: одне на сторінку (меню перебудовується після кожного заїзду, сесія — ні). */
+/**
+ * Що обгортка мережі ховає на екрані `screen`: «гараж...» (`ID_MERGEDLISTCARSETUP`) — лише в лобі (вихід з лобі закриває
+ * сесію); у швидких перегонах і нокаутах кнопка лишається, як в оригіналі.
+ */
+export const lobbyHides = (screen: string, name: string) => name === 'ID_MERGEDLISTCARSETUP' && LOBBY.includes(screen);
+
 export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (screens?: string[]) => Promise<void>): FeNetFactory {
   let api: FeNetApi | null = null;
   /** Меню зараз на екрані (після leave — ні, до наступного runFrontEnd). */
@@ -564,8 +570,9 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
             return bind.selected?.(it) ?? false;
           },
           visible: (it) => {
-            // «гараж...» (налаштування машини кар'єри) у мережевій грі — ні: машину вибирає список «машина».
-            if (it.name === 'ID_MERGEDLISTCARSETUP') return false;
+            // «гараж...» (налаштування машини кар'єри) у лобі — ні: вихід з лобі закриває сесію. Швидкі перегони й
+            // нокаути (обгортка діє на всіх екранах) — показує меню.
+            if (lobbyHides(screen, it.name)) return false;
             // Складність ботів — вибір господаря: гостю не показувати.
             if (it === BOT_SKILL) return session?.host !== false;
             return bind.visible ? bind.visible(it) : true;

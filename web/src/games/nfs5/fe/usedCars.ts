@@ -14,7 +14,14 @@
  *   враховано, *спрощення*); купівля переносить знос у гараж як є.
  */
 import { VALUE_YEAR0, VALUE_YEARS, type CarRecord } from '../formats/carDb';
-import { GROUPS, overallDamage, type Wear } from './repair';
+import type { PartRecord } from '../formats/prt';
+import { GROUPS, GROUP_TYPES, overallDamage, partValue, type Wear } from './repair';
+
+/** Деталі машини для вартості: встановлені (з тюнінгом) і заводський набір (обидва — `installedParts`). */
+export interface CarParts {
+  installed: readonly PartRecord[];
+  stock: readonly PartRecord[];
+}
 
 export interface UsedCar {
   carId: number;
@@ -27,6 +34,8 @@ export interface UsedCar {
   /** Перемоги машини. */
   wins: number;
   wear?: Wear;
+  /** 10 зон пошкодження вигляду 0…99 (`+0x6a8`); немає — старий запис (зони — `usedZones`). */
+  zones?: number[];
 }
 
 /** Найбільше машин на ринку. */
@@ -61,30 +70,58 @@ function band(rand: Rand, bands: [number, number][]): number {
 }
 
 /**
- * Вартість вживаної в рік `year`: base = ціна × коеф[рік]/100; + base·(% пробігу + % зносу + перемоги %); не менше
- * 5 % base. Перевищення пробігу на межі — «до» включно (*гіпотеза*).
+ * Вартість машини в рік `year` (`0x4f8e50`): base = ціна × коеф[рік]/100; + base·(% пробігу + % зносу + перемоги %)
+ * + Σ вартості встановлених деталей − Σ вартості заводських (цілих) (`0x518220`, `partValue`); не менше 5 % base.
+ * Тож знос знижує ціну двічі: відсотком за загальний знос і вартістю кожної побитої деталі (2 % її ціни за відсоток —
+ * стільки ж, скільки її ремонт). Тому побита вживана дешева, а ремонт повертає своє й знімає знижку за знос.
+ * Перевищення пробігу на межі — «до» включно (*гіпотеза*). Без `parts` — без доданку деталей.
  */
-export function usedValue(car: CarRecord, wear: Wear | undefined, year: number, mileage = 0, wins = 0): number {
+export function usedValue(car: CarRecord, wear: Wear | undefined, year: number, mileage = 0, wins = 0, parts?: CarParts): number {
   const coef = car.valueByYear?.[Math.max(0, Math.min(VALUE_YEARS - 1, year - VALUE_YEAR0))] ?? 100;
   const base = Math.trunc((car.price * coef) / 100);
   const mPct = (MILEAGE_PCT.find(([max]) => mileage <= max) ?? MILEAGE_PCT[MILEAGE_PCT.length - 1])[1];
   const d = Math.trunc(overallDamage(wear));
   const dPct = (DAMAGE_PCT.find(([max]) => d <= max) ?? DAMAGE_PCT[DAMAGE_PCT.length - 1])[1];
-  const v = base + Math.trunc((base * mPct) / 100) + Math.trunc((base * dPct) / 100) + Math.trunc((base * wins) / 100);
+  let pv = 0;
+  if (parts) {
+    for (const p of parts.installed) pv += partValue(p, wear, year);
+    for (const p of parts.stock) pv -= partValue(p, undefined, year);
+  }
+  const v = pv + base + Math.trunc((base * mPct) / 100) + Math.trunc((base * dPct) / 100) + Math.trunc((base * wins) / 100);
   const min = Math.trunc(base * 0.05);
   return v < min ? min : v;
 }
 
-export function makeUsed(car: CarRecord, year: number, rand: Rand = Math.random): UsedCar {
+/**
+ * Нова вживана (`0x4f82c0` → знос `0x4f8590`): 10 зон вигляду — кожна з діапазону зносу; деталь `Body` (тип 10) —
+ * середнє зон (Σ·0,1), кожна інша деталь — свій випадковий знос. Група — середнє деталей своїх типів (`0x4ef580`;
+ * тип без деталей — 0). `parts` — деталі машини (`installedParts`); без них — знос одразу по групах (старий порт).
+ */
+export function makeUsed(car: CarRecord, year: number, rand: Rand = Math.random, parts: PartRecord[] = []): UsedCar {
   const wear: Wear = {};
-  for (const g of GROUPS) {
-    const d = band(rand, WEAR);
-    if (d > 0) wear[g] = d;
+  const zones = Array.from({ length: 10 }, () => band(rand, WEAR));
+  const body = zones.reduce((a, b) => a + b, 0) * 0.1;
+  if (parts.length) {
+    const pd = parts.map((p) => (p.type === 10 && p.name === 'Body' ? body : band(rand, WEAR)));
+    for (const g of GROUPS) {
+      const per = GROUP_TYPES[g].map((t) => {
+        const ds = pd.filter((_, i) => parts[i].type === t);
+        return ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 0;
+      });
+      const d = Math.round((per.reduce((a, b) => a + b, 0) / per.length) * 10) / 10;
+      if (d > 0) wear[g] = d;
+    }
+  } else {
+    for (const g of GROUPS) {
+      const d = band(rand, WEAR);
+      if (d > 0) wear[g] = d;
+    }
   }
   const w = Object.keys(wear).length ? wear : undefined;
   const mileage = band(rand, MILEAGE);
   const wins = band(rand, WINS);
-  return { carId: car.id, color: 0, asking: usedValue(car, w, year, mileage, wins), mileage, wins, wear: w };
+  const cp = parts.length ? { installed: parts, stock: parts } : undefined;
+  return { carId: car.id, color: 0, asking: usedValue(car, w, year, mileage, wins, cp), mileage, wins, wear: w, zones };
 }
 
 /** Поправка X продажу за пробігом (вік машини в роках). */
@@ -106,12 +143,15 @@ function sold(u: UsedCar, rand: Rand, value: number, age: number): boolean {
 }
 
 /** Оновити ринок після заїзду кар'єри в рік `year`. */
-export function updateMarket(market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random): UsedCar[] {
+export function updateMarket(
+  market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random, partsOf?: (c: CarRecord) => PartRecord[],
+): UsedCar[] {
   const byId = new Map(cars.map((c) => [c.id, c]));
   const out = market.filter((u) => {
     const c = byId.get(u.carId);
     if (!c) return false;
-    const v = usedValue(c, u.wear, year, u.mileage, u.wins);
+    const ps = partsOf?.(c);
+    const v = usedValue(c, u.wear, year, u.mileage, u.wins, ps?.length ? { installed: ps, stock: ps } : undefined);
     if (sold(u, rand, v, year - c.year)) return false;
     u.asking = v;
     return true;
@@ -120,24 +160,24 @@ export function updateMarket(market: UsedCar[], cars: CarRecord[], year: number,
     if ((c.kind ?? 0) !== 0 || c.group >= 2 || c.price <= 0 || c.year >= year - 1) continue;
     if (ri(rand, 60) < (AGE_CUT[year - c.year] ?? 5)) continue;
     if (out.length >= MARKET_MAX) out.shift();
-    out.push(makeUsed(c, year, rand));
+    out.push(makeUsed(c, year, rand, partsOf?.(c)));
   }
   return out;
 }
 
 /**
- * 10 зон пошкодження вигляду (0…100) машини зі зносом `wear` для моделі в полі `NFS5.3DCAR` з `damage=1` (вживані,
- * гараж, фарбування; 0x4c0520 подає зони машини `+0x6a8` у рендер). В оригіналі ринок зберігає зони (у `.sav` — 0…99), а групи рахує з них; порт
+ * 10 зон пошкодження вигляду (0…100) вживаної машини для моделі в полі `NFS5.3DCAR` з `damage=1` (0x4c0520 подає
+ * зони машини `+0x6a8` у рендер). В оригіналі ринок зберігає зони (у `.sav` — 0…99), а групи рахує з них; порт
  * зберігає лише групи, тож зони — навпаки, із зовнішнього кузова: COSMETIC (рядок «кузов» екрана; деталі типу 10
  * «Body» з масками зон — їх перебирає 0x4f0750). Група з зон (`addRaceWear`) = середнє зон × (1,5 − якість·0,005),
  * тож зона ≈ COSMETIC / 1,5 (якість деталі — 0) × (0,7…1,3) зі сталим розкидом за машиною (*гіпотеза*, до реверсу
  * генератора ринку `0x4f82c0`).
  */
-export function wearZones(wear: Wear | undefined, carId: number): number[] {
-  const base = (wear?.COSMETIC ?? 0) / 1.5;
+export function usedZones(u: UsedCar): number[] {
+  if (u.zones?.length) return u.zones;
+  const base = (u.wear?.COSMETIC ?? 0) / 1.5;
   if (!(base > 0)) return [];
-  // Розкид — лише за моделлю: куплена вживана в гаражі виглядає так само, як на ринку (пробіг потім росте).
-  let s = (carId * 7919 + 17) >>> 0 || 1;
+  let s = (u.carId * 7919 + u.mileage * 31 + u.wins) >>> 0 || 1;
   const rnd = () => {
     s ^= s << 13;
     s ^= s >>> 17;
@@ -146,6 +186,3 @@ export function wearZones(wear: Wear | undefined, carId: number): number[] {
   };
   return Array.from({ length: 10 }, () => Math.min(100, Math.round(base * (0.7 + rnd() * 0.6))));
 }
-
-/** Зони вживаної машини ринку (`wearZones`). */
-export const usedZones = (u: UsedCar): number[] => wearZones(u.wear, u.carId);

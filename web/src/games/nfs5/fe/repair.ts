@@ -101,6 +101,24 @@ export function inflatedPrice(p: PartRecord, year: number): number {
   return p.price + Math.trunc((p.price * pct) / 100);
 }
 
+/** Група деталі за її типом (`nfs5.prt` +0x26); тип поза групами — null. */
+export function groupOfType(type: number): Group | null {
+  for (const g of GROUPS) if (GROUP_TYPES[g].includes(type)) return g;
+  return null;
+}
+
+/**
+ * Вартість деталі в машині (`0x518220`): Pinf·(100 − min(100, ⌊2·D + 20⌋))/100 — ціла деталь коштує 80 % ціни,
+ * кожен відсоток зносу знімає ще 2 % (та сама ставка, що й ремонт `0x518880`), не нижче 0. D — знос групи деталі
+ * (порт зберігає знос по групах).
+ */
+export function partValue(p: PartRecord, w: Wear | undefined, year: number): number {
+  const g = groupOfType(p.type);
+  const d = g ? groupDamage(w, g) : 0;
+  const k = Math.max(0, Math.min(100, Math.trunc(2 * d + 20)));
+  return Math.trunc(((100 - k) * inflatedPrice(p, year)) / 100);
+}
+
 /** Знос для їзди (`DriveOptions.wear`): ключі груп малими літерами, лише ненульові. */
 export function driveWear(w: Wear): Partial<Record<Lowercase<Group>, number>> {
   const out: Partial<Record<Lowercase<Group>, number>> = {};

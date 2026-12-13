@@ -33,7 +33,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { fieldBackdrop, Car3d } from './car3d';
-import { usedZones, wearZones } from './usedCars';
+import { usedZones } from './usedCars';
 import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
@@ -614,6 +614,11 @@ export async function runFrontEnd(
   const ownedParts = () => {
     const c = ownedRec();
     return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
+  };
+  /** Деталі машини гаража для вартості (`0x4f8e50`): встановлені й заводські. */
+  const carPartsOf = (o: OwnedCar) => {
+    const c = carById(o.carId);
+    return c ? { installed: installedParts(c, o.parts, assets.parts, stock), stock: installedParts(c, undefined, assets.parts, stock) } : undefined;
   };
   // Покращення (parts.lay, fe/upgrades.ts): дерево «деталі для машини» / «склад деталей» (як в оригіналі — групи
   // двигун … кузов, гілки згортаються), вибрана деталь, список угод (купівля — мінус, продаж зі складу — плюс).
@@ -1318,7 +1323,7 @@ export async function runFrontEnd(
     if (acc === 'UsedCar.Car' && current === 'tdused') return usedRec()?.name ?? '';
     if (acc === 'DealerCar.Car' && current === 'tdnew') return dealerCar()?.name ?? '';
     if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
-    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!, ownedRec(), repairYear())) : '';
+    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!, ownedRec(), repairYear(), carPartsOf(ownedCar()!))) : '';
     const dw = damageWatch(acc);
     if (dw) return acc.endsWith('COST)') ? money(dw.cost) : String(Math.round(dw.cond));
     if (acc === 'UsedCar.Car(CLASSLISTING)') return usedRec() ? classListing(usedRec()!) : '';
@@ -2094,7 +2099,13 @@ export async function runFrontEnd(
       return void show('credits');
     }
     if (dest === 'chronicle') return void show('chronicle');
-    if (dest === 'garage') return void show('garage');
+    if (dest === 'garage') {
+      // «гараж...» швидких перегонів і нокаутів (ID_MERGEDLISTCARSETUP, destination=garage): гараж кар'єри з вибраною
+      // власною машиною; «назад» повертає на той самий екран з нею ж.
+      const po = pickedOwned();
+      if (po && cs) cs.current = po.i;
+      return void show('garage');
+    }
     if (dest === 'repair') {
       if (!ownedCar()) return void say(OWN.careerEmptyGarage);
       quickfix.clear();
@@ -2200,6 +2211,8 @@ export async function runFrontEnd(
       if (cs.cash < cost) return void say(OWN.repairNoCash, 2400);
       cs.cash -= cost;
       o.wear = repaired(o.wear, quickfix);
+      // Ремонт кузова чи всього обнуляє й зони вигляду (0x50f110).
+      if (quickfix.has('COSMETIC') || quickfix.has('OVERALL')) delete o.zones;
       quickfix.clear();
       saveCareer(cs);
       return void say(cost ? `${OWN.repairDone}: ${money(cost)}` : OWN.repairDone);
@@ -2232,7 +2245,7 @@ export async function runFrontEnd(
     }
     if (cb === 'SELLCAR' && cs) {
       const so = cs.garage[cs.current];
-      if (!sellCar(cs, cs.current, so ? sellValue(so, carById(so.carId), repairYear()) : 0)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
+      if (!sellCar(cs, cs.current, so ? sellValue(so, carById(so.carId), repairYear(), carPartsOf(so)) : 0)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
       playSfx(SFX.sell);
       saveCareer(cs);
       return void say(OWN.careerSold);
@@ -2671,9 +2684,7 @@ export async function runFrontEnd(
         const c = ownedRec();
         if (!o || !c) return sl.view3d.hide();
         // Деталі тюнінгу на машині (render/carParts.ts): бампери, спойлери, диски — одразу після встановлення.
-        // Знос на моделі — у полях з `damage=1` (гараж, фарбування; 0x4c0520), доки машину не відремонтовано.
-        const dmg = layNum(sl.item, 'damage', 0) ? wearZones(o.wear, o.carId) : null;
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts(), dmg);
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts(), o.zones ?? null);
       }
       if (acc === 'UsedCar.Car') {
         const u = usedCar();
