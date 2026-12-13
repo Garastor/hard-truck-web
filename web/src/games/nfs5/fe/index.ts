@@ -72,6 +72,7 @@ import { colorList, intRgb, normSlots, pickColor, plateText, rgbInt, type ColorS
 import { ColorEditor } from './colorEditor';
 import { imageCanvas } from './assets';
 import type { DrivePaint } from '../driveUrl';
+import { leavePage } from '../audio/unlock';
 
 const KEY = 'nfs5.fe.v1';
 
@@ -2266,7 +2267,7 @@ export async function runFrontEnd(
       menuRoom.destroy();
       stopMusic();
       stopOvalMovie();
-      location.href = url.toString();
+      leavePage(url.toString());
       return;
     }
     if (cb === 'KILLREPLAY') {

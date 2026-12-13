@@ -12,6 +12,7 @@ import type { DriveOptions } from './drive';
 import { gameUrl, paintParam, parseIdList, parseWear, wearParam } from './driveUrl';
 import { applyDevMute } from './audio/devMute';
 import { installAudioUnlock } from './audio/unlock';
+import { leavePage } from './audio/unlock';
 
 /** Необов'язкові числові поля DriveOptions, що йдуть через адресу їзди. */
 const OPTIONAL = ['carId', 'transmission', 'abs', 'traction', 'difficulty', 'laps', 'damage', 'opponentCarId', 'traffic', 'opponentSkill', 'era'] as const;
@@ -51,7 +52,7 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
   if (mode === 'view') return (await import('./ui/viewer')).runViewer(ctx, source);
   const toMenu = () => {
     // Вступ оригінал показує лише на старті гри — повернення з їзди чи переглядача йде без нього.
-    location.href = gameUrl('?nointro');
+    leavePage(gameUrl('?nointro'));
   };
   if (mode === 'drive') {
     const opts: DriveOptions = {
@@ -121,7 +122,7 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
         // Тест-драйв із салону, вживаних чи налаштувань (drive.ts читає `testDrive`).
         ...(o.testDrive ? { testDrive: o.testDrive } : {}),
       }).toString();
-      location.href = gameUrl(search);
+      leavePage(gameUrl(search));
     };
     // Мережева гра (net/lobby.ts): лобі в меню, заїзд — на тій самій сторінці (з'єднання WebRTC живе), потім — знову меню.
     const { runFrontEnd } = await import('./fe/index');

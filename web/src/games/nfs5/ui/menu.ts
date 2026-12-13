@@ -8,6 +8,7 @@ import type { FileSource } from '@shared/source';
 import { NFS5_CARS, NFS5_TRACKS } from '../files';
 import { parseIni } from '../formats/ini';
 import { parseTpg } from '../formats/tpg';
+import { leavePage } from '../audio/unlock';
 
 const KEY = 'nfs5.menu.v1';
 
@@ -212,7 +213,7 @@ export async function runMenu(ctx: GameContext, source: FileSource): Promise<voi
     localStorage.setItem(KEY, JSON.stringify(c));
     const url = new URL(location.href);
     url.search = new URLSearchParams(params).toString();
-    location.href = url.toString();
+    leavePage(url.toString());
   }
   async function carChanged() {
     const car = c.car;

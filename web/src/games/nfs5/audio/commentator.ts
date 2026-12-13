@@ -10,6 +10,7 @@
  */
 import { parseBnk } from '../formats/bnk';
 import type { Viv } from '../formats/viv';
+import { declick } from './declick';
 
 export const SPEECH_FILE = 'Speech/zzzxeng.viv';
 
@@ -139,7 +140,7 @@ export class Commentator {
         if (s) {
           const pcm = bank.decode(s);
           buf = this.ctx.createBuffer(1, pcm.length, s.rate);
-          buf.copyToChannel(pcm, 0);
+          buf.copyToChannel(declick(pcm, s.rate), 0);
         }
       }
     } catch (e) {

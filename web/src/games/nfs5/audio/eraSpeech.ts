@@ -9,6 +9,7 @@
 import { parseBnk } from '../formats/bnk';
 import { parseViv } from '../formats/viv';
 import { parseOneshots, SPEECH_FILE } from './commentator';
+import { declick } from './declick';
 
 /** Запасні назви, якщо в архіві немає таблиці. */
 const ERA_FILES = ['era-classictogolden.bnk', 'era-goldentomodern.bnk', 'era-cevomodecomplet.bnk'];
@@ -45,7 +46,7 @@ export function eraSpeech(raw: Uint8Array): EraSpeech {
       const p = pcm(era);
       if (!p) return null;
       const buf = ctx.createBuffer(1, p.samples.length, p.rate);
-      buf.copyToChannel(p.samples, 0);
+      buf.copyToChannel(declick(Float32Array.from(p.samples), p.rate), 0);
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(out ?? ctx.destination);
