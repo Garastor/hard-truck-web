@@ -381,11 +381,12 @@ function cellsOf(meshes: CrpMesh[]): CrpMesh[][] {
  * їхні сітки. Шейдер — MeshBasicMaterial з підміною вибірки карти (`map_fragment`) на `texture(layers, (uv, шар))`.
  */
 function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>, group: THREE.Group, artOf: Map<CrpMesh, number>): void {
-  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; colors: boolean; clampS: boolean; clampT: boolean; w: number; h: number; images: FshImage[]; meshes: { m: CrpMesh; layer: number }[] };
+  type Bucket = { key: string; mode: ReturnType<typeof trackMaterialMode>; oneSided: boolean; colors: boolean; clampS: boolean; clampT: boolean; w: number; h: number; images: FshImage[]; keys: Set<number>; meshes: { m: CrpMesh; layer: number }[] };
   const buckets = new Map<string, Bucket>();
   const alpha = new Map<string, { cut: boolean; blend: boolean }>();
   for (const [mi, meshes] of byMaterial) {
-    const mat = crp.materials[mi];
+    const mat = crp.materials[mi & MATERIAL_MASK];
+    const oneSided = (mi & ONE_SIDED) !== 0;
     const im = mat ? fsh.get(mat.texture) : null;
     if (!mat || !im) continue;
     let a = alpha.get(mat.texture);
@@ -394,18 +395,18 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     if (mode.uvAnim) continue;
     const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
     const [clampS, clampT] = mode.opaque ? [false, false] : uvAxesInUnit(meshes);
-    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''} ${im.width}x${im.height}`;
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''}${oneSided ? '1' : ''} ${im.width}x${im.height}`;
     let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { key, mode, colors, clampS, clampT, w: im.width, h: im.height, images: [], meshes: [] }));
+    if (!b) buckets.set(key, (b = { key, mode, oneSided, colors, clampS, clampT, w: im.width, h: im.height, images: [], keys: new Set(), meshes: [] }));
+    b.keys.add(mi);
     let layer = b.images.indexOf(im);
     if (layer < 0) layer = b.images.push(im) - 1;
     for (const m of meshes) b.meshes.push({ m, layer });
   }
   for (const b of buckets.values()) {
     // Один матеріал — нема чого зливати: лишаємо звичайний шлях.
-    const mats = new Set<number>(b.meshes.map((x) => x.m.material));
-    if (mats.size < 2) continue;
-    for (const mi of mats) byMaterial.delete(mi);
+    if (b.keys.size < 2) continue;
+    for (const mi of b.keys) byMaterial.delete(mi);
     const data = new Uint8Array(b.w * b.h * 4 * b.images.length);
     b.images.forEach((im, i) => data.set(im.rgba, i * b.w * b.h * 4));
     const tex = new THREE.DataArrayTexture(data, b.w, b.h, b.images.length);
@@ -427,7 +428,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
       alphaTest: b.mode.cut ? 0.5 : b.mode.blend ? BLEND_ALPHA_REF : 0,
       transparent: b.mode.blend,
       depthWrite: !b.mode.blend,
-      side: trackSide(b.mode),
+      side: b.oneSided ? THREE.FrontSide : trackSide(b.mode),
     });
     material.name = `шари ${b.key} (${b.images.length})`;
     material.onBeforeCompile = (shader) => {
@@ -469,7 +470,126 @@ export interface TrackBuildOptions {
   layers?: boolean;
 }
 
+/**
+ * Ключ `byMaterial` для трикутників з альфою, що мають у своїй статті зворотну пару (ті самі вершини, обхід навпаки):
+ * номер матеріалу | ONE_SIDED. Такі малюються лише лицьовим боком — зворот дає сама пара.
+ */
+const ONE_SIDED = 0x100000;
+const MATERIAL_MASK = ONE_SIDED - 1;
+
+/**
+ * Відокремити трикутники матеріалів з альфою, які мають зворотну пару в межах статті (та сама площина, протилежна
+ * нормаль, ≥ 2 спільні вершини — зворот квада буває розбитий по іншій діагоналі). Знаки (Alps `*_SGN`: лице `sgn1`
+ * і зворот `sgn2`; збивані — `drive.ts smackViews`), на трасі — `lite`, `chpr`: у двобічному матеріалі лице билося
+ * глибиною з власним зворотом — знак мерехтів (скарга 2026-12-13). Кущі й листя зворотних пар не мають і лишаються
+ * двобічними (`trackSide`). Повертає сітки статті; відокремлені — у `oneSided` (малювати лише лицьовим боком).
+ */
+export function splitOneSided(meshes: CrpMesh[], isAlpha: (mi: number) => boolean, oneSided: Set<CrpMesh>): CrpMesh[] {
+  if (!meshes.some((m) => isAlpha(m.material))) return meshes;
+  // Усі трикутники статті: нормаль, площина, ключі вершин (мм). Зворот квада буває розбитий по іншій діагоналі,
+  // тож пара — трикутник у тій самій площині з протилежною нормаллю і щонайменше двома спільними вершинами.
+  type Tri = { n: [number, number, number]; d: number; keys: string[] };
+  const tris: Tri[] = [];
+  const byVertex = new Map<string, number[]>();
+  const q = (v: number) => Math.round(v * 1000);
+  for (const m of meshes) {
+    const P = m.positions;
+    for (let i = 0; i < P.length; i += 9) {
+      const e1 = [P[i + 3] - P[i], P[i + 4] - P[i + 1], P[i + 5] - P[i + 2]];
+      const e2 = [P[i + 6] - P[i], P[i + 7] - P[i + 1], P[i + 8] - P[i + 2]];
+      const n: [number, number, number] = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const l = Math.hypot(...n) || 1;
+      n[0] /= l;
+      n[1] /= l;
+      n[2] /= l;
+      const keys = [0, 1, 2].map((k) => `${q(P[i + k * 3])},${q(P[i + k * 3 + 1])},${q(P[i + k * 3 + 2])}`);
+      const t = tris.push({ n, d: n[0] * P[i] + n[1] * P[i + 1] + n[2] * P[i + 2], keys }) - 1;
+      for (const k of keys) {
+        const list = byVertex.get(k);
+        if (list) list.push(t);
+        else byVertex.set(k, [t]);
+      }
+    }
+  }
+  const hasPair = (t: number) => {
+    const A = tris[t];
+    const shared = new Map<number, number>();
+    for (const k of A.keys) for (const u of byVertex.get(k)!) if (u !== t) shared.set(u, (shared.get(u) ?? 0) + 1);
+    for (const [u, c] of shared) {
+      if (c < 2) continue;
+      const B = tris[u];
+      if (A.n[0] * B.n[0] + A.n[1] * B.n[1] + A.n[2] * B.n[2] < -0.98 && Math.abs(A.d + B.d) < 0.02) return true;
+    }
+    return false;
+  };
+  let base = 0;
+  const starts = new Map<CrpMesh, number>();
+  for (const m of meshes) {
+    starts.set(m, base);
+    base += m.positions.length / 9;
+  }
+  const out: CrpMesh[] = [];
+  for (const m of meshes) {
+    if (!isAlpha(m.material)) {
+      out.push(m);
+      continue;
+    }
+    const pick: boolean[] = [];
+    const t0 = starts.get(m)!;
+    for (let i = 0; i < m.positions.length / 9; i++) pick.push(hasPair(t0 + i));
+    if (!pick.some(Boolean)) {
+      out.push(m);
+      continue;
+    }
+    const part = (want: boolean): CrpMesh | null => {
+      const idx = pick.flatMap((v, t) => (v === want ? [t] : []));
+      if (!idx.length) return null;
+      const take = (src: Float32Array | Uint8Array | null | undefined, per: number) => {
+        if (!src) return null;
+        const dst = new (src.constructor as Float32ArrayConstructor)(idx.length * per);
+        idx.forEach((t, k) => dst.set(src.subarray(t * per, t * per + per), k * per));
+        return dst;
+      };
+      return {
+        material: m.material,
+        positions: take(m.positions, 9)!,
+        normals: take(m.normals, 9),
+        uvs: take(m.uvs, 6)!,
+        colors: take(m.colors, 12) as Uint8Array | null,
+      };
+    };
+    const rest = part(false);
+    const one = part(true);
+    if (rest) out.push(rest);
+    if (one) {
+      oneSided.add(one);
+      out.push(one);
+    }
+  }
+  return out;
+}
+
 export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts: TrackBuildOptions = {}): TrackScene {
+  // Матеріали з альфою (двобічні) і трикутники з зворотною парою — лише лицьовим боком (`splitOneSided`).
+  const alphaOf = new Map<number, boolean>();
+  const isAlpha = (mi: number) => {
+    let v = alphaOf.get(mi);
+    if (v === undefined) {
+      const mat = crp.materials[mi];
+      const im = mat ? fsh.get(mat.texture) : null;
+      const mode = trackMaterialMode(mat?.name ?? '', im ? alphaKind(im) : null);
+      alphaOf.set(mi, (v = mode.cut || mode.blend));
+    }
+    return v;
+  };
+  const oneSided = new Set<CrpMesh>();
+  const addMesh = (m: CrpMesh) => {
+    const key = oneSided.has(m) ? m.material | ONE_SIDED : m.material;
+    const list = byMaterial.get(key) ?? [];
+    list.push(m);
+    byMaterial.set(key, list);
+    triangles += m.positions.length / 9;
+  };
   const byMaterial = new Map<number, CrpMesh[]>();
   const road: THREE.Vector3[] = [];
   // Статті для відсікання оклюдерами (render/trackOcclusion.ts): номер статті сітки й центр габариту (x, z порту).
@@ -499,13 +619,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
         .fromArray([f.x, f.y, f.z, 0, u.x, u.y, u.z, 0, sd.x, sd.y, sd.z, 0, o.pos.x, o.pos.y, o.pos.z, 1])
         .multiply(new THREE.Matrix4().makeScale(...o.scale))
         .multiply(new THREE.Matrix4().makeTranslation(-t.offset.x, 0, -t.offset.z));
-      for (const m of articleMeshes(crp, t.article, 0)) {
-        bake(m, place);
-        const list = byMaterial.get(m.material) ?? [];
-        list.push(m);
-        byMaterial.set(m.material, list);
-        triangles += m.positions.length / 9;
-      }
+      const placed = articleMeshes(crp, t.article, 0);
+      for (const m of placed) bake(m, place);
+      for (const m of splitOneSided(placed, isAlpha, oneSided)) addMesh(m);
     }
   }
   for (const a of crp.articles) {
@@ -526,11 +642,10 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
         z0 = Math.min(z0, m.positions[i + 2]);
         z1 = Math.max(z1, m.positions[i + 2]);
       }
+    }
+    for (const m of splitOneSided(meshes, isAlpha, oneSided)) {
       artOf.set(m, art);
-      const list = byMaterial.get(m.material) ?? [];
-      list.push(m);
-      byMaterial.set(m.material, list);
-      triangles += m.positions.length / 9;
+      addMesh(m);
     }
     if (meshes.length) {
       centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
@@ -548,7 +663,8 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   const scrolling: THREE.Texture[] = [];
   if (opts.layers) layeredMaterials(crp, fsh, byMaterial, group, artOf);
   for (const [mi, meshes] of byMaterial) {
-    const mat = crp.materials[mi];
+    const mat = crp.materials[mi & MATERIAL_MASK];
+    const oneSidedMat = (mi & ONE_SIDED) !== 0;
     let t = mat ? textures.get(mat.texture) : undefined;
     const im = mat ? fsh.get(mat.texture) : null;
     if (!t && im && mat) {
@@ -580,9 +696,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       alphaTest: mode.cut ? 0.5 : mode.blend ? BLEND_ALPHA_REF : 0,
       transparent: mode.blend,
       depthWrite: !mode.blend,
-      side: trackSide(mode),
+      side: oneSidedMat ? THREE.FrontSide : trackSide(mode),
     });
-    material.name = mat ? `${mat.name} ${mat.texture}` : `#${mi}`;
+    material.name = mat ? `${mat.name} ${mat.texture}${oneSidedMat ? ' (1 бік)' : ''}` : `#${mi}`;
     // Злиття за матеріалом і клітинкою TRACK_CELL м (за центром підсітки — трикутники не ріжуться): злита на всю
     // трасу сітка не відсікається, і GPU обробляв 30–45 тис. трикутників замість ≈ 5 тис. у межах дальності виду
     // (Alps); викликів малювання — стільки ж (40–55).
