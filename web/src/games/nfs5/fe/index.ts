@@ -33,7 +33,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { fieldBackdrop, Car3d } from './car3d';
-import { usedZones } from './usedCars';
+import { usedZones, wearZones } from './usedCars';
 import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
@@ -2665,7 +2665,9 @@ export async function runFrontEnd(
         const c = ownedRec();
         if (!o || !c) return sl.view3d.hide();
         // Деталі тюнінгу на машині (render/carParts.ts): бампери, спойлери, диски — одразу після встановлення.
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts());
+        // Знос на моделі — у полях з `damage=1` (гараж, фарбування; 0x4c0520), доки машину не відремонтовано.
+        const dmg = layNum(sl.item, 'damage', 0) ? wearZones(o.wear, o.carId) : null;
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts(), dmg);
       }
       if (acc === 'UsedCar.Car') {
         const u = usedCar();
