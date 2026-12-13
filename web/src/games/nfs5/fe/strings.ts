@@ -4,6 +4,7 @@
  */
 import type { Loc } from '../formats/loc';
 import { CAREER_UK } from './careerStrings';
+import { PART_UK } from './partStrings';
 import { CREDITS_UK } from './creditsStrings';
 import { FACTORY_UI_UK, FACTORY_UK } from './factoryStrings';
 
@@ -265,6 +266,15 @@ export const OWN = {
   partsInCart: 'у списку',
   partsBought: 'деталі встановлено',
   partsPick: 'спершу виберіть деталь',
+  partsOwned: 'ця деталь уже є — на машині чи на складі',
+  partsOwnedTag: 'є',
+  partsSellInstalled: 'продати можна лише зняту деталь — зніміть її в налаштуваннях',
+  partsDeal: 'угоду виконано',
+  partsRemoved: 'деталь знято на склад',
+  partsRequired: 'цю деталь не можна зняти — лише замінити іншою',
+  setupSaved: 'налаштування збережено',
+  setupLoaded: 'налаштування завантажено',
+  setupNoSaved: 'збережених налаштувань немає',
   careerBought: 'машину куплено',
   careerSold: 'машину продано',
   repairDone: 'машину відремонтовано',
@@ -334,6 +344,6 @@ export const OWN = {
 export class FeStrings {
   constructor(private loc: Loc) {}
   get(id: number): string {
-    return UK[id] ?? CAREER_UK[id] ?? FACTORY_UI_UK[id] ?? FACTORY_UK[id] ?? CREDITS_UK[id] ?? this.loc.get(id) ?? '';
+    return UK[id] ?? CAREER_UK[id] ?? PART_UK[id] ?? FACTORY_UI_UK[id] ?? FACTORY_UK[id] ?? CREDITS_UK[id] ?? this.loc.get(id) ?? '';
   }
 }

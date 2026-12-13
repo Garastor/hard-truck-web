@@ -1,6 +1,6 @@
 /**
  * `FEData/Data/nfs5.prt` — деталі машин (ремонт і тюнінг): 683 записи по 0x168 Б.
- * - 0x000 u32 — номер деталі; 0x004 u16 — *невідомо*; 0x008 — модель (`356`, `356A`, `911 (964)`, `Boxster`…);
+ * - 0x000 u32 — номер деталі; 0x004 u16 — рядок назви `festrings` (5000…5302, опис — +500); 0x008 — модель (`356`, `356A`, `911 (964)`, `Boxster`…);
  * - 0x026 i16 — тип: 1 двигун (двигун, вихлоп, турбіна…), 2 гальма, 3 коробка, 4 пружини, 5 амортизатори,
  *   6 аеродинаміка (спойлер, обтічники), 7 кузовні панелі (двері, капот), 8 стабілізатори, 9 шини, 10 зовнішній
  *   вигляд (кузов, диски, дах);
@@ -23,6 +23,8 @@ export interface PartLook {
 
 export interface PartRecord {
   id: number;
+  /** Рядок назви `festrings` (`!partname`); опис — `nameId + 500`. */
+  nameId: number;
   model: string;
   type: number;
   name: string;
@@ -53,6 +55,7 @@ export function parsePrt(d: Uint8Array): PartRecord[] {
   for (let o = 0; o < d.length; o += PRT_RECORD) {
     out.push({
       id: v.getUint32(o, true),
+      nameId: v.getUint16(o + 4, true),
       model: str(d, o + 0x08, 0x1e),
       type: v.getInt16(o + 0x26, true),
       name: str(d, o + 0x28, 0x1e),

@@ -6,7 +6,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parsePrt } from '@nfs5/formats/prt';
 import { parseCarDb } from '@nfs5/formats/carDb';
-import { driveParts, install, installedParts, partLabel, shopParts, slotOf } from '@nfs5/fe/upgrades';
+import {
+  applyDeal, driveParts, groupRows, install, installedParts, installSpare, isRequired, partLabel, partTitle, shopParts, slotOf,
+  uninstallPart,
+} from '@nfs5/fe/upgrades';
+import { PART_UK } from '@nfs5/fe/partStrings';
 import { parseTrn } from '@nfs5/formats/trn';
 import { stockParts } from '@nfs5/fe/repair';
 import { NFS5_DIR } from '../gameDirs';
@@ -56,5 +60,47 @@ describe.skipIf(!has)('NFS5 покращення', () => {
     const known = new Set(parts.map((p) => p.model));
     const foreign = cars.find((c) => c.group < 2 && !known.has(c.family) && driveParts(c, undefined, parts, stock).length === 0);
     if (foreign) expect(driveParts(foreign, [13], parts, stock)).toEqual([]);
+  });
+
+  it('назви й описи деталей — з festrings (номер @0x004, опис +500), українською', () => {
+    for (const p of parts) {
+      expect(PART_UK[p.nameId], `${p.id} ${p.nameId}`).toBeTruthy();
+      expect(PART_UK[p.nameId + 500], `${p.id} опис`).toBeTruthy();
+    }
+    const p = parts.find((x) => x.nameId === 5100 && x.model === '356')!;
+    expect(partTitle(p, (id) => PART_UK[id])).toBe('356 Стандартний маховик');
+  });
+
+  it('склад: купівля ставить деталь, замінена — на склад; продаж зі складу; встановити й зняти', () => {
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    const car = cars.find((c) => c.id === 97)!;
+    const own = installedParts(car, undefined, parts);
+    const engine = own.find((p) => slotOf(p) === '1|Engine')!;
+    const better = shopParts(car, parts, 1960).find((p) => slotOf(p) === '1|Engine' && p.id !== engine.id)!;
+    let st = applyDeal({ installed: own.map((p) => p.id), spare: [] }, byId, [better], []);
+    expect(st.installed).toContain(better.id);
+    expect(st.spare).toEqual([engine.id]);
+    // Повернути стару — нова йде на склад.
+    st = installSpare(st, byId, engine);
+    expect(st.installed).toContain(engine.id);
+    expect(st.spare).toEqual([better.id]);
+    // Продаж зі складу.
+    st = applyDeal(st, byId, [], [better.id]);
+    expect(st.spare).toEqual([]);
+    // Обов'язкове не знімається, необов'язкове — на склад.
+    expect(isRequired(engine)).toBe(true);
+    expect(uninstallPart(st, engine)).toBe(st);
+    const extra = own.find((p) => !isRequired(p))!;
+    const off = uninstallPart(st, extra);
+    expect(off.installed).not.toContain(extra.id);
+    expect(off.spare).toContain(extra.id);
+  });
+
+  it('дерево: групи в порядку оригіналу, заголовок перед деталями групи', () => {
+    const car = cars.find((c) => c.id === 97)!;
+    const rows = groupRows(shopParts(car, parts, 2000), (p) => p);
+    expect('group' in rows[0] && rows[0].group).toBe('ENGINE');
+    const groups = rows.flatMap((r) => ('group' in r ? [r.group] : []));
+    expect(new Set(groups).size).toBe(groups.length);
   });
 });

@@ -43,14 +43,17 @@ import { mergeRecords, readTrackRecords, TRACK_RECORD, writeTrackRecords } from 
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
-  ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  ERAS, SELL_RATE, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
 } from './career';
 import {
   ACCESSOR_KEY, GEAR_ROWS, RANGE, driveTuning, fraction, gearText, gearValue, setFraction, step, stepGear, value, valueText,
   type Tuning,
 } from './tuning';
-import { driveParts, installedParts, install, partLabel, shopParts, slotOf } from './upgrades';
+import {
+  applyDeal, driveParts, GROUP_TITLE, groupRows, installedParts, installSpare, isRequired, partGroup,
+  partSellPrice, partTitle, shopParts, slotOf, uninstallPart, type PartStock,
+} from './upgrades';
 import { inflatedPrice } from './repair';
 import type { PartRecord } from '../formats/prt';
 import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
@@ -593,36 +596,79 @@ export async function runFrontEnd(
     const c = ownedRec();
     return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
   };
-  // Покращення (parts.lay, fe/upgrades.ts): вибрана деталь крамниці, кошик і вибраний рядок кошика.
-  /** Чи доступна кнопка екрана «деталі» за її `callback`. */
-  const partsButtonOn = (cb: string): boolean => {
-    if (cb === 'BUYPARTCALLBACK') {
-      const p = partShop()[partSel];
-      return !!p && !ownedParts().some((q) => q.id === p.id);
-    }
+  // Покращення (parts.lay, fe/upgrades.ts): дерево «деталі для машини» / «склад деталей» (як в оригіналі — групи
+  // двигун … кузов, гілки згортаються), вибрана деталь, список угод (купівля — мінус, продаж зі складу — плюс).
+  type Deal = { p: PartRecord; sell: boolean };
+  let partSel: { src: 'shop' | 'inv'; id: number } | null = null;
+  let cart: Deal[] = [];
+  let cartSel = -1;
+  let shopOpen = true;
+  let invOpen = false;
+  /** Вибрана деталь у списку налаштувань (`Parts.InstallList`). */
+  let setupSel: number | null = null;
+  let partMapC: Map<number, PartRecord> | null = null;
+  const partMap = () => (partMapC ??= new Map(assets.parts.map((p) => [p.id, p])));
+  const sget = (id: number) => strings.get(id);
+  const spareParts = () => (ownedCar()?.spare ?? []).map((id) => partMap().get(id)).filter((p): p is PartRecord => !!p);
+  const pstock = (): PartStock => ({ installed: ownedParts().map((p) => p.id), spare: ownedCar()?.spare ?? [] });
+  const isSpare = (id: number) => (ownedCar()?.spare ?? []).includes(id);
+  const ownsPart = (id: number) => isSpare(id) || ownedParts().some((p) => p.id === id);
+  const selPart = () => (partSel ? partMap().get(partSel.id) ?? null : null);
+  const setupPart = () => (setupSel !== null && ownsPart(setupSel) ? partMap().get(setupSel) ?? null : null);
+  const setStock = (st: PartStock) => {
+    const o = ownedCar();
+    if (!o) return;
+    o.parts = st.installed;
+    if (st.spare.length) o.spare = st.spare;
+    else delete o.spare;
+  };
+  const partShop = () => {
+    const c = ownedRec();
+    return c ? shopParts(c, assets.parts, repairYear()).sort((a, b) => a.price - b.price || a.id - b.id) : [];
+  };
+  const partPrice = (p: PartRecord) => inflatedPrice(p, repairYear());
+  const partSell = (p: PartRecord) => partSellPrice(partPrice(p), SELL_RATE);
+  const dealPrice = (d: Deal) => (d.sell ? partSell(d.p) : -partPrice(d.p));
+  const cartTotal = () => cart.reduce((t, d) => t + dealPrice(d), 0);
+  const signed = (v: number) => (v < 0 ? `-${money(-v)}` : money(v));
+  /** Чи доступна кнопка екрана «деталі» (`callback`, `destination`). */
+  const partsButtonOn = (cb: string, dest: string): boolean => {
+    const p = selPart();
+    if (cb === 'BUYPARTCALLBACK') return partSel?.src === 'shop' && !!p && !ownsPart(p.id) && !cart.some((d) => d.p.id === p.id);
+    if (cb === 'SELLPARTCALLBACK') return partSel?.src === 'inv' && !!p && isSpare(p.id) && !cart.some((d) => d.p.id === p.id);
+    if (dest === 'partsdesc.lay') return !!p;
     if (cb === 'REMOVEITEMCALLBACK') return cartSel >= 0 && cartSel < cart.length;
     if (cb === 'CLEARLISTCALLBACK' || cb === 'PURCHASECALLBACK') return cart.length > 0;
     return true;
   };
-  let partSel = -1;
-  let cart: PartRecord[] = [];
-  let cartSel = -1;
-  const partShop = () => {
-    const c = ownedRec();
-    return c ? shopParts(c, assets.parts, repairYear()) : [];
+  /** Кнопки налаштувань: «встановити» — вибрана деталь зі складу; «зняти» — встановлена необов'язкова; опис — будь-яка. */
+  const setupButtonOn = (it: LayItem): boolean => {
+    const p = setupPart();
+    if (it.name === 'ID_INSTALLBUTTON') return !!p && isSpare(p.id);
+    if (it.name === 'ID_UNINSTALLBUTTON') return !!p && !isSpare(p.id) && !isRequired(p);
+    if (it.name === 'ID_PARTSDESC') return !!p;
+    if (it.props.get('callback') === 'LOADSETTINGS') return !!ownedCar()?.savedTuning;
+    return true;
   };
-  const partPrice = (p: PartRecord) => inflatedPrice(p, repairYear());
-  const cartTotal = () => cart.reduce((t, p) => t + partPrice(p), 0);
+  /** Вживані: панель стану (`usedcardamage.lay`) чи деталей (`usedcarparts.lay`), як перемикають кнопки оригіналу. */
+  let usedView: 'damage' | 'parts' = 'damage';
+  /** Елементи вставлених панелей вживаних → панель. */
+  const usedPanelOf = new Map<LayItem, 'damage' | 'parts'>();
+  const usedPanelsAdded = new WeakSet<object>();
   const repairYear = () => (cs ? careerYear(cs, events, assets.cars) : 1950);
-  /** `OwnedCars.Car(<ГРУПА>DAMAGE[COST])`: стан 0…100 чи ціна ремонту. */
+  /** `OwnedCars.Car(<ГРУПА>DAMAGE[COST])` (і `UsedCar.Car(…)` — машина ринку): стан 0…100 чи ціна ремонту. */
   const damageWatch = (acc: string): { cond: number; cost: number } | null => {
-    const m = /^OwnedCars\.Car\((\w+?)DAMAGE(COST)?\)$/.exec(acc);
-    const o = ownedCar();
-    if (!m || !o) return null;
-    const g = m[1] as Group | 'OVERALL';
+    const m = /^(OwnedCars|UsedCar)\.Car\((\w+?)DAMAGE(COST)?\)$/.exec(acc);
+    if (!m) return null;
+    const used = m[1] === 'UsedCar';
+    const wear = used ? usedCar()?.wear : ownedCar()?.wear;
+    const c = used ? usedRec() : ownedRec();
+    if (!c || (used ? !usedCar() : !ownedCar())) return null;
+    const g = m[2] as Group | 'OVERALL';
     if (g !== 'OVERALL' && !GROUPS.includes(g)) return null;
-    const d = g === 'OVERALL' ? overallDamage(o.wear) : groupDamage(o.wear, g);
-    const cost = g === 'OVERALL' ? totalCost(o.wear, ['OVERALL'], ownedParts(), repairYear()) : repairCost(o.wear, g, ownedParts(), repairYear());
+    const own = used ? installedParts(c, undefined, assets.parts, stock) : ownedParts();
+    const d = g === 'OVERALL' ? overallDamage(wear) : groupDamage(wear, g);
+    const cost = g === 'OVERALL' ? totalCost(wear, ['OVERALL'], own, repairYear()) : repairCost(wear, g, own, repairYear());
     return { cond: 100 - d, cost };
   };
   /** Заїзд, який показує екран «заїзди події» (-1 — поточний заїзд активної події чи перший). */
@@ -1225,7 +1271,18 @@ export async function runFrontEnd(
   const watch = (acc: string): string => {
     const fd = /^Factory\.Data\((\w+)\)$/.exec(acc);
     if (fd) return factoryWatch(fd[1]);
-    if (acc === 'Parts.ShoppingList(TOTAL)') return money(cartTotal());
+    if (acc === 'Parts.ShoppingList(TOTAL)') return signed(cartTotal());
+    // Опис деталі (partsdesc.lay, carsetupdesc.lay): назва й текст `festrings` (номер назви + 500).
+    if (acc === 'Parts.AllParts' || acc === 'Parts.InstallList') {
+      const p = acc === 'Parts.AllParts' ? selPart() : setupPart();
+      return p ? partTitle(p, sget) : '';
+    }
+    if (acc === 'Parts.AllParts(DESC)' || acc === 'Parts.InstallList(DESC)') {
+      const p = acc === 'Parts.AllParts(DESC)' ? selPart() : setupPart();
+      return p ? strings.get(p.nameId + 500) : '';
+    }
+    if (acc === 'UsedCar.Car(ASKINGPRICE)') return usedCar() ? money(usedCar()!.asking) : '';
+    if (acc === 'UsedCar.Car(MILEAGE)') return usedCar() ? `${usedCar()!.mileage.toLocaleString('uk-UA')} · ${OWN.usedWins} ${usedCar()!.wins}` : '';
     if (ACCESSOR_KEY[acc]) return valueText(ownedCar()?.tuning, ACCESSOR_KEY[acc]);
     const sct = /^Showcase\.Text\((\d+)\)$/.exec(acc);
     if (sct) return showcaseLoc?.get(Number(sct[1])) ?? '';
@@ -1336,13 +1393,13 @@ export async function runFrontEnd(
     | 'career' | 'garage' | 'dealer' | 'prerace' | 'chronicle' | 'chrphoto' | 'chrpress' | 'chrmovie'
     | 'factory' | 'fbrief' | 'fmap' | 'fteam' | 'fwelcome' | 'ffirst' | 'flicense' | 'flevel' | 'fbadge' | 'fprize' | 'fdone'
     | 'players' | 'newplayer' | 'knockout' | 'qknockout' | 'credits' | 'repair' | 'display' | 'parts' | 'used' | 'setup' | 'paint' | 'replays' | 'showcase'
-    | 'tdnew' | 'tdused' | 'tdsetup' | 'endofera' | 'koinfo'
+    | 'tdnew' | 'tdused' | 'tdsetup' | 'endofera' | 'koinfo' | 'pdesc' | 'sdesc'
     // Мережева гра (net/lobby.ts).
     | 'protocol' | 'mplocal' | 'mpcreate' | 'mpjoin' | 'mpsettings' | 'mplocation';
   const CAREER_SCREENS: ScreenName[] = ['career', 'garage', 'dealer', 'prerace', 'repair', 'parts', 'used', 'setup', 'paint'];
   const careerScreen = () => CAREER_SCREENS.includes(current);
   const LAYOUT: Record<ScreenName, string> = {
-    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', tdnew: 'testdriveoval', tdused: 'testdrivesquare', tdsetup: 'testdrivecarsetup', endofera: 'endofera', koinfo: 'knockoutraceinfo', compare: 'carcompare', records: 'trackrecords',
+    main: 'GameSetup', single: 'singleplayer', quick: 'QuickRace', location: 'locationQK', settings: 'settings', options: 'settings', display: 'settings', parts: 'parts', used: 'usedcars', setup: 'carsetup', paint: 'paintshop', replays: 'loadreplay', showcase: 'showcase', tdnew: 'testdriveoval', tdused: 'testdrivesquare', tdsetup: 'testdrivecarsetup', pdesc: 'partsdesc', sdesc: 'carsetupdesc', endofera: 'endofera', koinfo: 'knockoutraceinfo', compare: 'carcompare', records: 'trackrecords',
     career: 'tournament', garage: 'garage', dealer: 'dealership', prerace: 'prerace',
     chronicle: 'chronicle', chrphoto: 'chroniclepicture', chrpress: 'chroniclemedia', chrmovie: 'chroniclemoviemain',
     factory: 'factorydriver', fbrief: 'missionbrief', fmap: 'missionmap', fteam: 'teamprofile', fwelcome: 'factwelcome',
@@ -1426,10 +1483,9 @@ export async function runFrontEnd(
   };
   const soon = () => say(OWN.soon, 1400);
 
-  // SELLPARTCALLBACK — продаж деталей: ціну викупу не розібрано.
   // Мережева гра — лише з лобі (more.net).
-  const SOON_CALLBACKS = new Set(['SELLPARTCALLBACK', ...(more.net ? [] : ['SETTYPEMULTIPLAYER'])]);
-  const SOON_DEST = new Set(['advancedrepair', 'carsetupdesc', 'partsdesc.lay', ...(more.net ? [] : ['protocol'])]);
+  const SOON_CALLBACKS = new Set([...(more.net ? [] : ['SETTYPEMULTIPLAYER'])]);
+  const SOON_DEST = new Set(['advancedrepair', ...(more.net ? [] : ['protocol'])]);
   const isSoon = (it: LayItem) =>
     SOON_CALLBACKS.has(it.props.get('callback') ?? '') || SOON_DEST.has(it.props.get('destination') ?? '');
 
@@ -2025,6 +2081,7 @@ export async function runFrontEnd(
     }
     if (dest === 'carsetup') {
       if (!ownedCar()) return void say(OWN.careerEmptyGarage);
+      setupSel = null;
       return void show('setup');
     }
     if (cb === 'DEFAULTSETTINGS' && cs) {
@@ -2036,18 +2093,30 @@ export async function runFrontEnd(
     }
     if (dest === 'parts') {
       if (!ownedCar()) return void say(OWN.careerEmptyGarage);
-      partSel = -1;
+      partSel = null;
       cart = [];
       cartSel = -1;
+      shopOpen = true;
+      invOpen = false;
       return void show('parts');
     }
+    if (dest === 'partsdesc.lay') return void (selPart() ? show('pdesc') : say(OWN.partsPick));
+    if (dest === 'carsetupdesc') return void (setupPart() ? show('sdesc') : say(OWN.partsPick));
     if (cb === 'BUYPARTCALLBACK') {
-      const p = partShop()[partSel];
+      const p = partSel?.src === 'shop' ? selPart() : null;
       if (!p) return void say(OWN.partsPick);
-      if (ownedParts().some((q) => q.id === p.id)) return void say(OWN.partsInstalled);
-      // У кошику одна деталь на слот: нова заміняє попередню того ж слоту.
-      cart = [...cart.filter((q) => slotOf(q) !== slotOf(p)), p];
+      if (ownsPart(p.id)) return void say(OWN.partsOwned);
+      // У списку одна покупка на слот: нова заміняє попередню того ж слоту.
+      cart = [...cart.filter((d) => d.sell || slotOf(d.p) !== slotOf(p)), { p, sell: false }];
       cartSel = cart.length - 1;
+      return;
+    }
+    if (cb === 'SELLPARTCALLBACK') {
+      const p = partSel?.src === 'inv' ? selPart() : null;
+      if (!p) return void say(OWN.partsPick);
+      if (!isSpare(p.id)) return void say(OWN.partsSellInstalled, 2400);
+      if (!cart.some((d) => d.p.id === p.id)) cart.push({ p, sell: true });
+      cartSel = cart.findIndex((d) => d.p.id === p.id);
       return;
     }
     if (cb === 'REMOVEITEMCALLBACK') {
@@ -2061,16 +2130,41 @@ export async function runFrontEnd(
       return;
     }
     if (cb === 'PURCHASECALLBACK' && cs) {
-      const o = ownedCar();
-      if (!o || !cart.length) return;
+      if (!ownedCar() || !cart.length) return;
       const total = cartTotal();
-      if (cs.cash < total) return void say(OWN.careerNoCash, 2400);
-      cs.cash -= total;
-      o.parts = install(ownedParts(), cart);
+      if (cs.cash + total < 0) return void say(OWN.careerNoCash, 2400);
+      cs.cash += total;
+      setStock(applyDeal(pstock(), partMap(), cart.filter((d) => !d.sell).map((d) => d.p), cart.filter((d) => d.sell).map((d) => d.p.id)));
       cart = [];
       cartSel = -1;
+      partSel = null;
       saveCareer(cs);
-      return void say(`${OWN.partsBought}: ${money(total)}`);
+      return void say(`${OWN.partsDeal}: ${signed(total)}`);
+    }
+    if (cb === 'SHOWPARTS' || cb === 'SHOWDAMAGE') return void (usedView = cb === 'SHOWPARTS' ? 'parts' : 'damage');
+    if ((cb === 'INSTALLPART' || cb === 'UNINSTALLPART') && cs) {
+      const p = setupPart();
+      if (!p) return void say(OWN.partsPick);
+      if (cb === 'UNINSTALLPART' && isRequired(p)) return void say(OWN.partsRequired, 2400);
+      setStock(cb === 'INSTALLPART' ? installSpare(pstock(), partMap(), p) : uninstallPart(pstock(), p));
+      saveCareer(cs);
+      return void say(cb === 'INSTALLPART' ? OWN.partsBought : OWN.partsRemoved);
+    }
+    if ((cb === 'SAVESETTINGS' || cb === 'LOADSETTINGS') && cs) {
+      // Збережений набір — один на машину (*відступ*: в оригіналі — файли наборів з іменем).
+      const o = ownedCar();
+      if (!o) return;
+      if (cb === 'SAVESETTINGS') {
+        o.savedTuning = structuredClone(o.tuning ?? {});
+        saveCareer(cs);
+        return void say(OWN.setupSaved);
+      }
+      if (!o.savedTuning) return void say(OWN.setupNoSaved);
+      const t = structuredClone(o.savedTuning);
+      if (Object.keys(t).length) o.tuning = t;
+      else delete o.tuning;
+      saveCareer(cs);
+      return void say(OWN.setupLoaded);
     }
     if (cb === 'QUICKFIX' && cs) {
       const o = ownedCar();
@@ -2266,6 +2360,29 @@ export async function runFrontEnd(
     menuRoom.setScreen(baseRoom());
     const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
     const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
+    if (name === 'used' && !usedPanelsAdded.has(layout)) {
+      usedPanelsAdded.add(layout);
+      const panels: [string, 'damage' | 'parts'][] = [['usedcardamage', 'damage'], ['usedcarparts', 'parts']];
+      for (const [file, view] of panels) {
+        const host = layout.items.find((i) => i.name === (view === 'damage' ? 'ID_USEDCARDAMAGEPANEL' : 'ID_PARTSPANEL'));
+        const [px, py] = (host && layPair(host, 'pos')) ?? [0, 0];
+        const sub = await assets.layout(file);
+        const at = host ? layout.items.indexOf(host) + 1 : layout.items.length;
+        const add: LayItem[] = [];
+        for (const it of sub.items) {
+          const pos = layPair(it, 'pos');
+          if (it.id === 'REAL.BLACK_640x480' || !pos) continue;
+          const c: LayItem = { ...it, props: new Map(it.props) };
+          c.props.set('pos', `${pos[0] + px},${pos[1] + py}`);
+          usedPanelOf.set(c, view);
+          add.push(c);
+        }
+        layout.items.splice(at, 0, ...add);
+      }
+      // Список деталей вживаної — над панеллю деталей (елементи малюються з кінця, перший — найвище).
+      const box = layout.items.find((i) => i.name === 'ID_PARTSBOX');
+      if (box) layout.items.unshift(...layout.items.splice(layout.items.indexOf(box), 1));
+    }
     const prep = await prepare(assets, layout, ['bottombar']);
     if (current !== name) return;
     const bottom = prep.layouts[prep.layouts.length - 1];
@@ -2341,12 +2458,15 @@ export async function runFrontEnd(
             (it.name !== 'ID_MERGEDLISTCOLOR' || !pickedOwned()) &&
             // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
             it.name !== 'ID_REMOVEFMBUTTON' &&
-            // Вживані: панелі «деталі»/«пошкодження» оригіналу перемикаються цими кнопками — у порту одна панель стану.
-            it.name !== 'ID_SHOWPARTSBUTTON' && it.name !== 'ID_SHOWDAMAGEBUTTON' &&
+            // Вживані: панелі «деталі»/«пошкодження» (вставлені з usedcardamage/usedcarparts) перемикають ці кнопки.
+            (it.name !== 'ID_SHOWPARTSBUTTON' || usedView === 'damage') && (it.name !== 'ID_SHOWDAMAGEBUTTON' || usedView === 'parts') &&
+            (!usedPanelOf.has(it) || usedPanelOf.get(it) === usedView) && (it.name !== 'ID_PARTSBOX' || usedView === 'parts') &&
+            // Налаштування: «встановити» й «зняти» — на одному місці: для деталі зі складу — перша.
+            (it.name !== 'ID_INSTALLBUTTON' || (!!setupPart() && isSpare(setupSel!))) &&
+            (it.name !== 'ID_UNINSTALLBUTTON' || !setupPart() || !isSpare(setupSel!)) &&
             !PAINT_HIDDEN.has(it.props.get('accessor') ?? '') &&
-            // Налаштування: деталі ставляться на екрані «деталі»; набори зберігаються самі (одна машина — один набір);
-            // друга панель передач (346,161) — дубль (рамки значень макета — під 379,160).
-            !SETUP_HIDDEN.has(it.name) && !SETUP_HIDDEN.has(it.props.get('callback') ?? '') && !(it.name === 'ID_GEARRATIOPANEL' && it.props.get('pos') === '346,161') &&
+            // Налаштування: друга панель передач (346,161) — дубль (рамки значень макета — під 379,160).
+            !(it.name === 'ID_GEARRATIOPANEL' && it.props.get('pos') === '346,161') &&
             it.props.get('stringID') !== '11012' &&
             // Заїзди події: «вийти з події» — лише коли подія триває.
             (it.name !== 'ID_FORFEITBUTTON' || cs?.active?.event === selEvent()?.index) &&
@@ -2358,12 +2478,16 @@ export async function runFrontEnd(
         !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size) &&
         // Повтори: «дивитися» й «вилучити» — коли є що.
         !((it.name === 'ID_LOADREPLAYBUTTON' || it.name === 'ID_REMOVEREPLAYBUTTON') && !replays.length) &&
-        // Деталі: як в оригіналі, кнопки бляклі, доки дія неможлива (знімки 2026-12-13): «купити» — вибрано деталь,
-        // якої ще немає в машині; «прибрати» — вибрано рядок кошика; «очистити» й «прийняти» — кошик не порожній.
-        (name !== 'parts' || partsButtonOn(it.props.get('callback') ?? '')),
+        // Деталі: як в оригіналі, кнопки бляклі, доки дія неможлива (знімки 2026-12-13): «купити» — вибрано деталь
+        // крамниці, якої ще немає; «продати» — зняту деталь складу; «прибрати» — рядок списку; «очистити» й
+        // «прийняти» — список не порожній.
+        (name !== 'parts' || partsButtonOn(it.props.get('callback') ?? '', it.props.get('destination') ?? '')) &&
+        (name !== 'setup' || setupButtonOn(it)),
       transparent: () => menuRoom.active,
       underlay: (g, it, x, y, w, h) => {
         if (it.id === 'NFS5.3DCAR') {
+          // Вживані: поле машини в панелі стану — вікно в рендер під меню (тло екрана під панеллю непрозоре).
+          if (name === 'used') return void g.clearRect(x, y, w, h);
           // Машину малює рендерер під прозорим меню. У порівнянні внутрішній овал FullOval непрозорий (в оригіналі
           // там 3D-кімната) — вирізаємо його верхню половину під дві машини.
           if (name === 'compare') {
@@ -2519,6 +2643,12 @@ export async function runFrontEnd(
         // Деталі тюнінгу на машині (render/carParts.ts): бампери, спойлери, диски — одразу після встановлення.
         return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts());
       }
+      if (acc === 'UsedCar.Car') {
+        const u = usedCar();
+        const c = usedRec();
+        if (!u || !c || usedView !== 'damage') return sl.view3d.hide();
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, u.color));
+      }
       if (acc === 'DealerCar.Car') {
         const c = dealerCar();
         if (!c) return sl.view3d.hide();
@@ -2554,6 +2684,7 @@ export async function runFrontEnd(
         const [x, y] = name === 'compare' ? [left ? o.cx - o.rx : o.cx, o.cy - o.ry] : layPair(sl.item, 'pos') ?? [0, 0];
         const [w, h] = name === 'compare' ? [o.rx, o.ry] : layPair(sl.item, 'size') ?? [0, 0];
         sl.view3d.background = name === 'compare' ? COMPARE_BG : 0x000000;
+        sl.view3d.fill = name === 'used' ? 1.5 : 1;
         sl.view3d.rect = { x: r.x + x * r.s, y: r.y + y * r.s, w: w * r.s, h: h * r.s };
         showSlot(sl);
       }
@@ -2568,7 +2699,9 @@ export async function runFrontEnd(
         menuRoom.widget = p3 && s3 ? { x: p3[0], y: p3[1], w: s3[0], h: s3[1] } : null;
         const di = name === 'dealer' ? dealerIdx : 0;
         const dir = name === 'dealer' && roomDealerIdx >= 0 ? (Math.sign(di - roomDealerIdx) as -1 | 0 | 1) : 0;
-        menuRoom.setCar(cs3, cs3, { index: di, dir });
+        // Вживані: машина — у полі панелі стану (usedcardamage, 288,6 268×169), як в оригіналі, не в кімнаті.
+        const roomCar = name === 'used' ? null : cs3;
+        menuRoom.setCar(roomCar, roomCar, { index: di, dir });
         if (cs3) roomDealerIdx = di;
         if (menuRoom.id === 'ID_TRACK') {
           const e = name === 'prerace' ? selEvent() : undefined;
@@ -2578,7 +2711,8 @@ export async function runFrontEnd(
         }
       }
       if (menuRoom.render(t, r)) {
-        if (menuRoom.moving) view.animate();
+        if (name === 'used') car3d.render(t, false);
+        if (menuRoom.moving || (name === 'used' && car3d.spinning)) view.animate();
         return;
       }
       car3d.render(t);
@@ -2611,91 +2745,158 @@ export async function runFrontEnd(
 
   /** Віджети, яких ScreenPainter не знає: портрети, ліцензія, карта завдання, список гравців, поле імені. */
   /**
-   * Списки екрана покращень: крамниця (`Parts.AllParts`) і кошик (`Parts.ShoppingList`). Рядок — назва деталі,
-   * якість (%), ціна праворуч; темним по світлій панелі, як список гравців; встановлені — сірим. Вікно рядків іде за вибраним (дотик до крайнього — прокрутка).
+   * Списки деталей як дерево оригіналу (знімки 2026-12-13): червоні гілки, що згортаються («деталі для машини»,
+   * «склад деталей»), сірі заголовки груп (двигун … кузов), рядки — назва `festrings` і ціна праворуч. Темним по
+   * світлій панелі; встановлене й куплене — сірим. Вікно рядків іде за вибраним (дотик до крайнього — прокрутка),
+   * ▲/▼ праворуч гортають.
    */
+  type TreeRow =
+    | { kind: 'head'; text: string; open: boolean; toggle: () => void }
+    | { kind: 'group'; text: string }
+    | { kind: 'item'; text: string; value: string; dim?: boolean; on?: boolean; pick?: () => void };
   const listTop = new Map<string, number>();
-  const drawPartList = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], shop: boolean) => {
-    const rows = shop ? partShop() : cart;
-    const sel = shop ? partSel : cartSel;
+  const listFocus = new Map<string, number>();
+  const drawTree = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], key: string, rows: TreeRow[], focus: number) => {
     const bw = layNum(it, 'width', 438);
     const row = 13;
     const vis = Math.max(1, Math.floor(layNum(it, 'selectionboxmaxheight', 100) / row));
-    const key = shop ? 'shop' : 'cart';
     let top = listTop.get(key) ?? 0;
-    if (sel >= 0 && (sel < top + 1 || sel > top + vis - 2)) top = sel - Math.floor(vis / 2);
+    if (focus !== (listFocus.get(key) ?? -1)) {
+      listFocus.set(key, focus);
+      if (focus >= 0 && (focus < top + 1 || focus > top + vis - 2)) top = focus - Math.floor(vis / 2);
+    }
     top = Math.max(0, Math.min(top, rows.length - vis));
     listTop.set(key, top);
-    const own = new Set(ownedParts().map((p) => p.id));
-    rows.slice(top, top + vis).forEach((p, k) => {
-      const i = top + k;
+    const scroll = rows.length > vis;
+    const iw = scroll ? bw - 14 : bw;
+    rows.slice(top, top + vis).forEach((r, k) => {
       const ry = y + 1 + k * row;
-      const on = i === sel;
-      if (on) {
-        g.fillStyle = 'rgba(255,187,0,0.45)';
-        g.fillRect(x, ry - 1, bw, row);
+      if (r.kind === 'head') {
+        g.fillStyle = '#b00000';
+        g.fillRect(x, ry - 1, iw, row - 1);
+        g.fillStyle = '#ffbb00';
+        g.fillRect(x + 2, ry + 1, 9, 9);
+        g.fillStyle = '#b00000';
+        g.fillRect(x + 4, ry + 5, 5, 1);
+        if (!r.open) g.fillRect(x + 6, ry + 3, 1, 5);
+        smallFont.draw(g, r.text, x + 16, ry + 1, '#ffffff');
+        hits.push({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.toggle });
+        return;
       }
-      const installed = own.has(p.id);
-      const inCart = shop && cart.some((q) => q.id === p.id);
-      const color = installed ? '#7a7a7a' : on ? '#a00000' : '#101010';
-      const tag = installed ? `  (${OWN.partsInstalled})` : inCart ? `  (${OWN.partsInCart})` : '';
-      smallFont.draw(g, `${partLabel(p)}${tag}`, x + 6, ry + 1, color);
-      const q = `${p.quality}%`;
-      smallFont.draw(g, q, Math.round(x + bw * 0.72 - smallFont.measure(q)), ry + 1, color);
-      const pr = money(partPrice(p));
-      smallFont.draw(g, pr, Math.round(x + bw - 8 - smallFont.measure(pr)), ry + 1, color);
-      hits.push({
-        x, y: ry - 1, w: bw, h: row, item: it, help: '',
-        run: () => {
-          if (shop) partSel = i;
-          else cartSel = i;
-        },
-      });
+      if (r.kind === 'group') {
+        g.fillStyle = 'rgba(255,255,255,0.45)';
+        g.fillRect(x + 8, ry - 1, iw - 8, row - 1);
+        g.strokeStyle = 'rgba(0,0,0,0.45)';
+        g.strokeRect(x + 8.5, ry - 0.5, iw - 9, row - 2);
+        smallFont.draw(g, r.text, Math.round(x + 8 + (iw - 8 - smallFont.measure(r.text)) / 2), ry + 1, '#202020');
+        return;
+      }
+      if (r.on) {
+        g.fillStyle = 'rgba(176,0,0,0.9)';
+        g.fillRect(x, ry - 1, iw, row);
+      }
+      const color = r.on ? '#ffffff' : r.dim ? '#7a7a7a' : '#101010';
+      g.fillStyle = color;
+      g.fillRect(x + 10, ry + 8, 4, 1);
+      smallFont.draw(g, r.text, x + 18, ry + 1, color);
+      smallFont.draw(g, r.value, Math.round(x + iw - 6 - smallFont.measure(r.value)), ry + 1, color);
+      if (r.pick) hits.push({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.pick });
     });
+    if (scroll) {
+      const h = vis * row;
+      const ax = x + bw - 12;
+      const tri = (ty: number, up: boolean, on: boolean) => {
+        g.fillStyle = on ? '#ffbb00' : 'rgba(0,0,0,0.25)';
+        g.beginPath();
+        if (up) {
+          g.moveTo(ax + 1, ty + 9); g.lineTo(ax + 10, ty + 9); g.lineTo(ax + 5.5, ty + 2);
+        } else {
+          g.moveTo(ax + 1, ty + 2); g.lineTo(ax + 10, ty + 2); g.lineTo(ax + 5.5, ty + 9);
+        }
+        g.fill();
+      };
+      tri(y, true, top > 0);
+      tri(y + h - 11, false, top + vis < rows.length);
+      const page = Math.max(1, vis - 2);
+      hits.push({ x: ax - 2, y, w: 14, h: h / 2, item: it, help: '', run: () => listTop.set(key, Math.max(0, top - page)) });
+      hits.push({ x: ax - 2, y: y + h / 2, w: 14, h: h / 2, item: it, help: '', run: () => listTop.set(key, top + page) });
+    }
   };
-
-  /**
-   * Стан вибраної вживаної машини на місці панелі `usedcardamage` (39,182, 282×181): групи — стан % і ціна ремонту,
-   * загалом, пробіг, перемоги, ціна продавця. Підписи — festrings 16402…16424 (українською).
-   */
-  const drawUsed = (g: CanvasRenderingContext2D) => {
+  /** Рядки груп і деталей (`groupRows`); `on` — вибрана, її індекс стає фокусом вікна. */
+  const treeItems = <T,>(rows: TreeRow[], items: T[], part: (x: T) => PartRecord, row: (x: T) => Omit<TreeRow & { kind: 'item' }, 'kind'>) => {
+    let focus = -1;
+    for (const r of groupRows(items, part)) {
+      if ('group' in r) {
+        rows.push({ kind: 'group', text: strings.get(GROUP_TITLE[r.group]) });
+        continue;
+      }
+      const v = row(r.item);
+      if (v.on) focus = rows.length;
+      rows.push({ kind: 'item', ...v });
+    }
+    return focus;
+  };
+  /** «деталі»: крамниця й склад (`Parts.AllParts`). */
+  const drawShopTree = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
+    const rows: TreeRow[] = [];
+    let focus = -1;
+    const item = (src: 'shop' | 'inv', price: (p: PartRecord) => number) => (p: PartRecord) => {
+      const installed = src === 'inv' && !isSpare(p.id);
+      const owned = src === 'shop' && ownsPart(p.id);
+      const inCart = cart.some((d) => d.p.id === p.id);
+      const tag = installed ? OWN.partsInstalled : owned ? OWN.partsOwnedTag : inCart ? OWN.partsInCart : '';
+      return {
+        text: tag ? `${partTitle(p, sget)}  (${tag})` : partTitle(p, sget),
+        value: money(price(p)),
+        dim: installed || owned,
+        on: partSel?.src === src && partSel.id === p.id,
+        pick: () => (partSel = { src, id: p.id }),
+      };
+    };
+    rows.push({ kind: 'head', text: strings.get(2550).replace('%s', ownedRec()?.name ?? ''), open: shopOpen, toggle: () => (shopOpen = !shopOpen) });
+    if (shopOpen) focus = Math.max(focus, treeItems(rows, partShop(), (p) => p, item('shop', partPrice)));
+    rows.push({ kind: 'head', text: strings.get(2551), open: invOpen, toggle: () => (invOpen = !invOpen) });
+    if (invOpen) focus = Math.max(focus, treeItems(rows, [...ownedParts(), ...spareParts()], (p) => p, item('inv', partSell)));
+    drawTree(g, it, x, y, hits, 'shop', rows, focus);
+  };
+  /** Список угод (`Parts.ShoppingList`): купівля — мінус, продаж — плюс, за групами. */
+  const drawDeals = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
+    const rows: TreeRow[] = [];
+    const focus = treeItems(rows, cart, (d) => d.p, (d) => {
+      const i = cart.indexOf(d);
+      return { text: partTitle(d.p, sget), value: signed(dealPrice(d)), on: i === cartSel, pick: () => (cartSel = i) };
+    });
+    drawTree(g, it, x, y, hits, 'cart', rows, focus);
+  };
+  /** Налаштування (`Parts.InstallList`): встановлені й зняті деталі машини, якість праворуч. */
+  const drawInstallTree = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
+    const rows: TreeRow[] = [];
+    let focus = -1;
+    const item = (p: PartRecord) => ({ text: partTitle(p, sget), value: `${Math.round(p.quality)}%`, on: setupSel === p.id, pick: () => (setupSel = p.id) });
+    rows.push({ kind: 'head', text: strings.get(2552), open: setupOpen.inst, toggle: () => (setupOpen.inst = !setupOpen.inst) });
+    if (setupOpen.inst) focus = Math.max(focus, treeItems(rows, ownedParts(), (p) => p, item));
+    rows.push({ kind: 'head', text: strings.get(2565), open: setupOpen.spare, toggle: () => (setupOpen.spare = !setupOpen.spare) });
+    if (setupOpen.spare) focus = Math.max(focus, treeItems(rows, spareParts(), (p) => p, item));
+    drawTree(g, it, x, y, hits, 'setup', rows, focus);
+  };
+  const setupOpen = { inst: true, spare: true };
+  /** Вживані, панель «деталі» (`Parts.UsedDamageList`): деталі машини ринку й пошкодження їхньої групи. */
+  const drawUsedParts = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
     const u = usedCar();
     const c = usedRec();
-    const f = smallFont;
-    if (!u || !c) {
-      const t = OWN.usedEmpty;
-      listFont.draw(g, t, Math.round(320 - listFont.measure(t) / 2), 250, '#e8e8e8');
-      return;
-    }
-    const x0 = 120;
-    let y = 184;
-    g.fillStyle = 'rgba(0,0,0,0.75)';
-    g.fillRect(x0 - 12, y - 5, 424, 196);
-    listFont.draw(g, c.name, x0, y, '#ffffff');
-    y += 18;
-    const year = repairYear();
-    const own = installedParts(c, undefined, assets.parts, stock);
-    const row = (label: string, a: string, b: string, color = '#e0e0e0') => {
-      f.draw(g, label, x0, y, color);
-      f.draw(g, a, Math.round(x0 + 210 - f.measure(a)), y, color);
-      f.draw(g, b, Math.round(x0 + 300 - f.measure(b)), y, color);
-      y += 11;
-    };
-    row(strings.get(16414), '%', strings.get(16412), '#ffbb00');
-    for (const gName of GROUPS) {
-      if (gName === 'COSMETIC') continue;
-      row(USED_GROUP[gName], String(100 - Math.round(groupDamage(u.wear, gName))), money(repairCost(u.wear, gName, own, year)));
-    }
-    row(strings.get(16402), String(100 - Math.round(overallDamage(u.wear))), money(totalCost(u.wear, ['OVERALL'], own, year)), '#ffffff');
-    y += 3;
-    row(strings.get(16404), u.mileage.toLocaleString('uk-UA'), '');
-    row(OWN.usedWins, String(u.wins), '');
-    row(OWN.usedAsking, '', money(u.asking), '#ffbb00');
+    if (!u || !c) return;
+    const rows: TreeRow[] = [];
+    treeItems(rows, installedParts(c, undefined, assets.parts, stock), (p) => p, (p) => ({
+      text: partTitle(p, sget),
+      value: `${Math.round(groupDamage(u.wear, partGroup(p)))}%`,
+    }));
+    drawTree(g, it, x, y, hits, 'used', rows, -1);
   };
-  const USED_GROUP: Record<Group, string> = {
-    ENGINE: strings.get(16423), BRAKES: strings.get(16420), TRANSMISSION: strings.get(16422), SUSPENSION: strings.get(16421),
-    SHOCKS: strings.get(16424), BODYWORK: strings.get(16418), SWAYBARS: strings.get(16417), TIRES: strings.get(16419),
-    COSMETIC: strings.get(16416),
+  /** Вживані: ринок порожній — підказка замість панелей. */
+  const drawUsed = (g: CanvasRenderingContext2D) => {
+    if (usedCar() && usedRec()) return;
+    const t = OWN.usedEmpty;
+    listFont.draw(g, t, Math.round(320 - listFont.measure(t) / 2), 250, '#e8e8e8');
   };
 
   /**
@@ -2782,7 +2983,6 @@ export async function runFrontEnd(
     }
   };
   const PAINT_HIDDEN = new Set<string>([]);
-  const SETUP_HIDDEN = new Set(['ID_INSTALLBUTTON', 'ID_UNINSTALLBUTTON', 'ID_PARTSDESC', 'LOADSETTINGS', 'SAVESETTINGS']);
 
   const drawCustom = (g: CanvasRenderingContext2D, name: ScreenName, it: LayItem, x: number, y: number, hits: Hit[], st: DrawState) => {
     const [w, h] = layPair(it, 'size') ?? [0, 0];
@@ -2860,17 +3060,19 @@ export async function runFrontEnd(
       case 'NFS5.ListBox': {
         const acc = it.props.get('accessor') ?? '';
         if (acc === 'Parts.InstallList') {
-          // Встановлені деталі — лише перелік (ставляться на екрані «деталі»).
-          const l = ownedParts();
-          l.slice(0, 10).forEach((p, k) => {
-            smallFont.draw(g, partLabel(p), x + 6, y + 3 + k * 12, '#101010');
-            const q = `${Math.round(p.quality)}%`;
-            smallFont.draw(g, q, Math.round(x + 330 - smallFont.measure(q)), y + 3 + k * 12, '#101010');
-          });
+          drawInstallTree(g, it, x, y, hits);
           break;
         }
-        if (acc === 'Parts.AllParts' || acc === 'Parts.ShoppingList') {
-          drawPartList(g, it, x, y, hits, acc === 'Parts.AllParts');
+        if (acc === 'Parts.AllParts') {
+          drawShopTree(g, it, x, y, hits);
+          break;
+        }
+        if (acc === 'Parts.ShoppingList') {
+          drawDeals(g, it, x, y, hits);
+          break;
+        }
+        if (acc === 'Parts.UsedDamageList') {
+          drawUsedParts(g, it, x, y, hits);
           break;
         }
         if (acc === 'Replay.List') {

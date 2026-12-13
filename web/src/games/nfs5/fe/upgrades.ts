@@ -9,14 +9,14 @@
  */
 import type { CarRecord } from '../formats/carDb';
 import type { PartRecord } from '../formats/prt';
-import { carParts, modelOf } from './repair';
+import { carParts, GROUP_TYPES, GROUPS, modelOf, type Group } from './repair';
 
 /** Українські назви слотів (назви `nfs5.prt` — англійські). */
 const SLOT_UK: Record<string, string> = {
   '1|Air Intake': 'повітрозабірник',
   '1|Carbs': 'карбюратори',
   '1|Computer Chip': 'блок керування',
-  '1|Engine (Standard)': 'двигун (серійний)',
+  '1|Engine (Standard)': 'двигун (стандартний)',
   '1|Engine': 'двигун',
   '1|Exhaust': 'вихлоп',
   '1|Flywheel': 'маховик',
@@ -86,4 +86,80 @@ export function install(installed: PartRecord[], bought: PartRecord[]): number[]
   for (const p of bought) bySlot.set(slotOf(p), p);
   // Дублі слоту в заводському наборі лишаються, доки слот не замінено покупкою.
   return [...bySlot.values(), ...extra.filter((p) => !bought.some((b) => slotOf(b) === slotOf(p)))].map((p) => p.id);
+}
+
+// ── Склад деталей (екран «деталі» й налаштування) ──────────────────────────────────────────────────────────────
+
+/** Група деталі в дереві й таблицях (як групи ремонту: типи 6 і 7 — «полегшення», 10 — «кузов»). */
+export function partGroup(p: PartRecord): Group {
+  return GROUPS.find((g) => GROUP_TYPES[g].includes(p.type)) ?? 'COSMETIC';
+}
+
+/** Рядки `festrings` заголовків груп дерева (2554…2562). */
+export const GROUP_TITLE: Record<Group, number> = {
+  ENGINE: 2554, BRAKES: 2555, TRANSMISSION: 2556, SUSPENSION: 2557, SHOCKS: 2558, BODYWORK: 2559, SWAYBARS: 2560,
+  TIRES: 2561, COSMETIC: 2562,
+};
+
+/** Рядок дерева: заголовок групи чи деталь. */
+export type GroupedRow<T> = { group: Group } | { item: T };
+
+/** Деталі за групами в порядку груп оригіналу (двигун … кузов); у групі — порядок вхідного списку. */
+export function groupRows<T>(items: T[], part: (x: T) => PartRecord): GroupedRow<T>[] {
+  const out: GroupedRow<T>[] = [];
+  for (const g of GROUPS) {
+    const l = items.filter((x) => partGroup(part(x)) === g);
+    if (!l.length) continue;
+    out.push({ group: g });
+    for (const x of l) out.push({ item: x });
+  }
+  return out;
+}
+
+/** Назва деталі для списків: модель (без уточнення в дужках) і назва з `festrings`, як «356A Standard Flywheel». */
+export function partTitle(p: PartRecord, str: (id: number) => string): string {
+  const name = (p.nameId && str(p.nameId)) || partLabel(p);
+  return `${p.model.replace(/\s*\(.*\)$/, '')} ${name}`;
+}
+
+/**
+ * Обов'язкові слоти: без двигуна, гальм, коробки, пружин, амортизаторів і шин машина не їде (оригінал перед заїздом
+ * пише «у машині бракує обов'язкових деталей», рядок 650). Порт не дає їх зняти — лише замінити (відступ).
+ */
+const REQUIRED_TYPES = new Set([1, 2, 3, 4, 5, 9]);
+export const isRequired = (p: PartRecord) => REQUIRED_TYPES.has(p.type) && (p.type !== 1 || p.name.startsWith('Engine'));
+
+/** Ціна продажу деталі зі складу: частка поточної ціни, як у машин (*гіпотеза*: ціну викупу оригіналу не розібрано). */
+export const partSellPrice = (price: number, rate: number) => Math.round(price * rate);
+
+/** Склад машини: встановлені (`installed`) і зняті (`spare`) номери деталей. */
+export interface PartStock {
+  installed: number[];
+  spare: number[];
+}
+
+/**
+ * Угода кошика: продані деталі йдуть зі складу, куплені — ставляться на машину, а деталь, яку вони заміняють, іде на
+ * склад (*гіпотеза*: в оригіналі куплене лягає на склад і ставиться в налаштуваннях; порт ставить одразу, щоб покупка
+ * діяла без зайвого кроку — «встановити» на налаштуваннях повертає зняту).
+ */
+export function applyDeal(st: PartStock, byId: Map<number, PartRecord>, bought: PartRecord[], sold: number[]): PartStock {
+  const spare = st.spare.filter((id) => !sold.includes(id));
+  const before = st.installed.map((id) => byId.get(id)).filter((p): p is PartRecord => !!p);
+  const installed = install(before, bought);
+  for (const p of before) if (!installed.includes(p.id) && !spare.includes(p.id)) spare.push(p.id);
+  return { installed, spare };
+}
+
+/** Поставити деталь зі складу: заміняє деталь того ж слоту, та йде на склад. */
+export function installSpare(st: PartStock, byId: Map<number, PartRecord>, p: PartRecord): PartStock {
+  if (!st.spare.includes(p.id)) return st;
+  const r = applyDeal({ installed: st.installed, spare: st.spare.filter((id) => id !== p.id) }, byId, [p], []);
+  return r;
+}
+
+/** Зняти деталь на склад (обов'язкові — ні). */
+export function uninstallPart(st: PartStock, p: PartRecord): PartStock {
+  if (isRequired(p) || !st.installed.includes(p.id)) return st;
+  return { installed: st.installed.filter((id) => id !== p.id), spare: [...st.spare, p.id] };
 }
