@@ -232,10 +232,10 @@ export function dealerCars(s: CareerState, all: TrnEvent[], cars: CarRecord[]): 
   return cars.filter((c) => c.group < 2 && c.price > 0 && c.year <= y && c.year >= y - NEW_CAR_YEARS);
 }
 
-export function buyCar(s: CareerState, c: CarRecord, color: number): boolean {
+export function buyCar(s: CareerState, c: CarRecord, color: number, interior = 0): boolean {
   if (s.cash < c.price) return false;
   s.cash -= c.price;
-  s.garage.push({ carId: c.id, color, paid: c.price });
+  s.garage.push({ carId: c.id, color, paid: c.price, ...(interior > 0 ? { interior } : {}) });
   s.current = s.garage.length - 1;
   return true;
 }

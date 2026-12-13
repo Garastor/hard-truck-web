@@ -556,6 +556,11 @@ export async function runFrontEnd(
     return list.find((e) => e.index === cs?.selected) ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
   };
   const carById = (id: number) => assets.cars.find((c) => c.id === id);
+  /** «Клас» салону й ринку, як «Modern 3» / «Classic 2» оригіналу: ера (521…523) і номер класу (501…503 — 3…1). */
+  const classListing = (c: CarRecord) => {
+    const era = OWN.eraShort[c.era - 521] ?? strings.get(c.era);
+    return c.klass >= 501 && c.klass <= 503 ? `${era} ${504 - c.klass}` : `${era}, ${strings.get(c.klass).toLowerCase()}`;
+  };
   /** Гараж профілю за ерою, класом і роком (`i` — номер у `garage`; машин, яких немає в nfs5.car, у списку немає). */
   const garageOrder = () =>
     byEraClass(
@@ -589,6 +594,16 @@ export async function runFrontEnd(
     return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
   };
   // Покращення (parts.lay, fe/upgrades.ts): вибрана деталь крамниці, кошик і вибраний рядок кошика.
+  /** Чи доступна кнопка екрана «деталі» за її `callback`. */
+  const partsButtonOn = (cb: string): boolean => {
+    if (cb === 'BUYPARTCALLBACK') {
+      const p = partShop()[partSel];
+      return !!p && !ownedParts().some((q) => q.id === p.id);
+    }
+    if (cb === 'REMOVEITEMCALLBACK') return cartSel >= 0 && cartSel < cart.length;
+    if (cb === 'CLEARLISTCALLBACK' || cb === 'PURCHASECALLBACK') return cart.length > 0;
+    return true;
+  };
   let partSel = -1;
   let cart: PartRecord[] = [];
   let cartSel = -1;
@@ -624,6 +639,8 @@ export async function runFrontEnd(
     return u ? carById(u.carId) : undefined;
   };
   let dealerColor = 0;
+  /** Колір салону машини в салоні Porsche (`DealerCar.IntColour`, список +0x528 `nfs5.car`). */
+  let dealerInt = 0;
   const dealerList = () => (cs ? dealerCars(cs, events, cars) : []);
   const dealerCar = () => {
     const l = dealerList();
@@ -687,7 +704,7 @@ export async function runFrontEnd(
    * `.clr` немає), смуги 1/2 і салон — вибрані у фарбуванні кольори палітри, пакет смуг, номерний знак — ім'я гравця.
    */
   const rgbOf = (c: { r: number; g: number; b: number } | undefined) => (c ? { r: c.r, g: c.g, b: c.b } : undefined);
-  const carPaint = (c: CarRecord, color: number, o?: OwnedCar | null, custom?: number | null): CarPaint | null => {
+  const carPaint = (c: CarRecord, color: number, o?: OwnedCar | null, custom?: number | null, interior = 0): CarPaint | null => {
     const pal = c.palette;
     const base = pal[Math.max(0, Math.min(color, pal.length - 1))];
     const own = o?.custom;
@@ -699,7 +716,7 @@ export async function runFrontEnd(
     // (0x4ee3b0: пакет 0, номер −1) — смуги й номер вибираються лише у фарбуванні кар'єри.
     if (!o) {
       const p0 = pal[0];
-      return { colors: [body, rgbOf(p0?.s1) ?? body, rgbOf(p0?.s2) ?? body, rgbOf(c.interior[0]) ?? body], package: 0, license, raceNumber: null };
+      return { colors: [body, rgbOf(p0?.s1) ?? body, rgbOf(p0?.s2) ?? body, rgbOf(c.interior[interior] ?? c.interior[0]) ?? body], package: 0, license, raceNumber: null };
     }
     const s1 = own?.s1 !== undefined ? intRgb(own.s1) : rgbOf(pal[o.s1 ?? color]?.s1) ?? body;
     const s2 = own?.s2 !== undefined ? intRgb(own.s2) : rgbOf(pal[o.s2 ?? color]?.s2) ?? body;
@@ -781,6 +798,11 @@ export async function runFrontEnd(
         if (!c) return null;
         return { palette: c.palette.map((p) => p.body), custom: false, get: () => ({ index: dealerColor }), setIndex: (i) => (dealerColor = i), setRgb: () => {} };
       }
+      case 'DealerCar.IntColour': {
+        const c = dealerCar();
+        if (!c) return null;
+        return { palette: c.interior, custom: false, get: () => ({ index: dealerInt }), setIndex: (i) => (dealerInt = i), setRgb: () => {} };
+      }
       case 'OwnedCar.ExtColour':
         return ownedColor('body', (c) => c.palette.map((p) => p.body), (o) => o.color, (o, i) => (o.color = i));
       case 'OwnedCar.S1Colour':
@@ -840,6 +862,7 @@ export async function runFrontEnd(
   const refreshDealerPaints = async () => {
     const c = dealerCar();
     if (c && dealerColor >= c.palette.length) dealerColor = 0;
+    if (c && dealerInt >= c.interior.length) dealerInt = 0;
   };
   const selEventFresh = () => {
     if (cs) cs.selected = -1;
@@ -959,7 +982,8 @@ export async function runFrontEnd(
       case 'OwnedCar.S1Colour':
       case 'OwnedCar.S2Colour':
       case 'OwnedCar.IntColour':
-      case 'DealerCar.Colour': {
+      case 'DealerCar.Colour':
+      case 'DealerCar.IntColour': {
         // Кольори за оригіналом (fe/paint.ts): палітра `nfs5.car` (кузов, смуги 1/2 — пари до кузова, салон — окремий
         // список +0x528), далі «custom...» і власні кольори (у салоні дилера — лише палітра, `allowcustom=0`).
         const f = colorField(acc);
@@ -1066,7 +1090,8 @@ export async function runFrontEnd(
       case 'OwnedCar.S1Colour':
       case 'OwnedCar.S2Colour':
       case 'OwnedCar.IntColour':
-      case 'DealerCar.Colour': {
+      case 'DealerCar.Colour':
+      case 'DealerCar.IntColour': {
         // Кроки ◂▸ (пункт «custom...» вони пропускають); вибір зі списку — pickListColor.
         const f = colorField(acc);
         if (!f) break;
@@ -1148,6 +1173,7 @@ export async function runFrontEnd(
       case 'DealerCar.Car':
         dealerIdx = i;
         dealerColor = 0;
+        dealerInt = 0;
         void refreshDealerPaints();
         break;
       case 'Tournament.RemainingTracks':
@@ -1214,9 +1240,9 @@ export async function runFrontEnd(
     if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
     const dw = damageWatch(acc);
     if (dw) return acc.endsWith('COST)') ? money(dw.cost) : String(Math.round(dw.cond));
-    if (acc === 'UsedCar.Car(CLASSLISTING)') return usedRec() ? String(usedRec()!.year) : '';
+    if (acc === 'UsedCar.Car(CLASSLISTING)') return usedRec() ? classListing(usedRec()!) : '';
     if (acc === 'DealerCar.Car') return dealerCar()?.name ?? '';
-    if (acc === 'DealerCar.Car(CLASSLISTING)') return dealerCar() ? String(dealerCar()!.year) : '';
+    if (acc === 'DealerCar.Car(CLASSLISTING)') return dealerCar() ? classListing(dealerCar()!) : '';
     if (acc === 'Tournament.Data(DEALERCARPRICE)') return dealerCar() ? money(dealerCar()!.price) : '';
     if (/^(LoopedTrack|Track1)\.Track$/.test(acc)) return trackName(tracks[trackIndex()]);
     if (/\(DIFFICULTY\)$/.test(acc)) return OWN.difficulty[s.difficulty] ?? '';
@@ -1575,7 +1601,7 @@ export async function runFrontEnd(
     if (kind === 'new') {
       const c = dealerCar();
       if (!c) return;
-      opts = { ...common, car: c.crp.toLowerCase(), style: c.style, color: dealerColor, carId: c.id, ...drivePaint(carPaint(c, dealerColor)) };
+      opts = { ...common, car: c.crp.toLowerCase(), style: c.style, color: dealerColor, carId: c.id, ...drivePaint(carPaint(c, dealerColor, null, null, dealerInt)) };
     } else if (kind === 'used') {
       const u = usedCar();
       const c = usedRec();
@@ -2082,7 +2108,7 @@ export async function runFrontEnd(
     if (cb === 'BUYCAR' && cs) {
       const c = dealerCar();
       if (!c) return;
-      if (!buyCar(cs, c, dealerColor)) return void say(OWN.careerNoCash);
+      if (!buyCar(cs, c, dealerColor, dealerInt)) return void say(OWN.careerNoCash);
       playSfx(SFX.buy);
       saveCareer(cs);
       say(`${OWN.careerBought}: ${c.name}`);
@@ -2314,7 +2340,7 @@ export async function runFrontEnd(
             (it.name !== 'ID_MERGEDLISTCARSETUP' || (it.id === 'NFS5.GOTOBUTTON' && !!pickedOwned())) &&
             (it.name !== 'ID_MERGEDLISTCOLOR' || !pickedOwned()) &&
             // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
-            it.name !== 'ID_REMOVEFMBUTTON' && it.props.get('accessor') !== 'DealerCar.IntColour' &&
+            it.name !== 'ID_REMOVEFMBUTTON' &&
             // Вживані: панелі «деталі»/«пошкодження» оригіналу перемикаються цими кнопками — у порту одна панель стану.
             it.name !== 'ID_SHOWPARTSBUTTON' && it.name !== 'ID_SHOWDAMAGEBUTTON' &&
             !PAINT_HIDDEN.has(it.props.get('accessor') ?? '') &&
@@ -2331,7 +2357,10 @@ export async function runFrontEnd(
       enabled: (it) =>
         !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size) &&
         // Повтори: «дивитися» й «вилучити» — коли є що.
-        !((it.name === 'ID_LOADREPLAYBUTTON' || it.name === 'ID_REMOVEREPLAYBUTTON') && !replays.length),
+        !((it.name === 'ID_LOADREPLAYBUTTON' || it.name === 'ID_REMOVEREPLAYBUTTON') && !replays.length) &&
+        // Деталі: як в оригіналі, кнопки бляклі, доки дія неможлива (знімки 2026-12-13): «купити» — вибрано деталь,
+        // якої ще немає в машині; «прибрати» — вибрано рядок кошика; «очистити» й «прийняти» — кошик не порожній.
+        (name !== 'parts' || partsButtonOn(it.props.get('callback') ?? '')),
       transparent: () => menuRoom.active,
       underlay: (g, it, x, y, w, h) => {
         if (it.id === 'NFS5.3DCAR') {
@@ -2493,7 +2522,7 @@ export async function runFrontEnd(
       if (acc === 'DealerCar.Car') {
         const c = dealerCar();
         if (!c) return sl.view3d.hide();
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, dealerColor));
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, dealerColor, null, null, dealerInt));
       }
       if (acc === 'FactoryDriver.Car' || acc === 'FDPrizeCars.Car') {
         const m = mission();
