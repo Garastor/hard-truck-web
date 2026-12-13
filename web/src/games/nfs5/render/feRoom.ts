@@ -12,7 +12,7 @@
  *   вентилятори — суглоби 1 і 2.
  * - ID_DEALER — три бокси салону в ряд (`dealer2a/b/c` — слоти −1/0/+1, бокс i у (X + i·10,53; Y; Z − i·2,1);
  *   оригінал повертає їх на пів оберта, у порту з дзеркальною z — без повороту); машина — у центральному, разом із поворотним столом (суглоб 1). Зміна машини
- *   (`setCar(..., напрям)`) — переїзд сцени на бокс за 2 с: спершу x (60 %), потім z (40 %); назад — навпаки.
+ *   (`setCar(..., напрям)`) — переїзд сцени на бокс за 2 с: до наступної — спершу z (40 %), потім x (60 %); назад — навпаки (0x4e8c70).
  * - ID_TRACK — зала з чотирьох стін `trackwall` навколо `track`: на вході камера наїжджає за 300 тактів; `turn(±1)` —
  *   поворот зали на чверть; щит із 12 тригранних планок кожні 4 с за 0,5 с повертається на третину оберта, на
  *   грань, що відкривається, — наступна картинка траси з `FEData/TrackArt/<траса>Sp.fsh` (`setTrackArt`).
@@ -96,6 +96,8 @@ export const ROOM_CAR_LIGHT = { ambient: 0.3, sun: 0.7, dir: [0, -0.7071, 0.7071
 /** Салон: крок між боксами (XOff, ZOff) і тривалість переїзду, тактів. */
 const DEALER_STEP: [number, number] = [10.53, -2.1];
 const DEALER_SHIFT_TICKS = 256;
+/** Салон: найменший свайп (пікселі макета 640×480), що гортає машину. */
+const DEALER_SWIPE = 60;
 /** Зала трас: вступ камери (тактів), звідки, швидкість повороту стін (обертів за такт). */
 const TRACK_INTRO_TICKS = 300;
 const TRACK_INTRO_FROM = { pos: [0, -4.8, 6.2] as [number, number, number], xRot: -0.04 };
@@ -144,6 +146,11 @@ export interface FeRoom {
   release(): void;
   /** Звук події (слот `fesfx.bnk`): дах, дверцята, капот, багажник. */
   onSound: ((slot: number) => void) | null;
+  /**
+   * Салон: свайп уздовж ряду боксів (ВІДСТУП: у ПК-оригіналі лише стрілки й список; для телефона) — +1 наступна
+   * машина (палець ліворуч), −1 попередня.
+   */
+  onSwipe: ((dir: -1 | 1) => void) | null;
   /** Параметр меню `Car.Roof` (дах кабріолета складено): стан на старті й перемикання кліком по даху. */
   /** Поле 3D-машини в макеті 640×480 (`NFS5.3DCAR`, гараж — 110,230 420×180); null — увесь макет. */
   widget: { x: number; y: number; w: number; h: number } | null;
@@ -360,6 +367,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     drag: () => {},
     release: () => {},
     onSound: null,
+    onSwipe: null,
     roof: null,
     widget: null,
     render(renderer) {
@@ -434,10 +442,12 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     let dir = 0;
     let shift = 1;
     const layout = () => {
-      // Зсув сцени під час переїзду: напрям +1 — спершу x (60 %), потім z; −1 — навпаки.
+      // Зсув усього ряду боксів (камера стоїть, 0x4e8c70): до наступної машини (+1) — спершу z за перші 40 %, потім x
+      // за решту 60 %; до попередньої (−1) — спершу x (60 %), потім z (40 %). Ряд діагональний (крок і по x, і по z), тож
+      // на півдорозі бокси далі від камери — звідси «відступ» на кадрах оригіналу.
       const p = Math.min(1, shift);
-      const fx = dir > 0 ? Math.min(p, 0.6) / 0.6 : Math.max(0, p - 0.4) / 0.6;
-      const fz = dir > 0 ? Math.max(0, p - 0.6) / 0.4 : Math.min(p, 0.4) / 0.4;
+      const fx = dir > 0 ? Math.max(0, p - 0.4) / 0.6 : Math.min(p, 0.6) / 0.6;
+      const fz = dir > 0 ? Math.min(p, 0.4) / 0.4 : Math.max(0, p - 0.6) / 0.4;
       const ox = dir * DEALER_STEP[0] * (1 - fx);
       const oz = dir * DEALER_STEP[1] * (1 - fz);
       for (const b of boxes) {
@@ -467,6 +477,15 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       carHolder.rotation.y = -turns * TURN;
       for (const b of boxes) spinJoint(b.built.joints, 1, 'y', turns);
       layout();
+    };
+    // Свайп: горизонтальний зсув за перетягування; на відпусканні понад DEALER_SWIPE пікселів макета — інша машина.
+    let swipe = 0;
+    room.drag = (dx) => {
+      swipe += dx;
+    };
+    room.release = () => {
+      if (Math.abs(swipe) >= DEALER_SWIPE) room.onSwipe?.(swipe < 0 ? 1 : -1);
+      swipe = 0;
     };
     place(params.pos, params.xRot, 0);
     layout();

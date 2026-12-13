@@ -407,6 +407,16 @@ export async function runFrontEnd(
   menuRoom.movieFrame = () => ovalMovie(1)?.frame() ?? null;
   // Гараж: дверцята, капот, багажник і лупа салону — курсори й натискання поза кнопками (look.md §10ж).
   attachGarage(view, menuRoom, source);
+  // Салон: стрілки ◀ ▶ (DEALERCARINC/DEC) і свайп по кімнаті (на телефоні) — сусідня машина з перельотом.
+  const stepDealer = (d: -1 | 1) => {
+    const n = dealerList().length;
+    if (n) select('DealerCar.Car', (dealerIdx + (d > 0 ? 1 : n - 1)) % n);
+  };
+  menuRoom.onSwipe = (d) => {
+    if (current !== 'dealer') return;
+    playSfx(SFX.press);
+    stepDealer(d);
+  };
   // Налагодження: window.nfs5menu.room — кімната (id, frameMs, render), view.rect — прямокутник сцени.
   (window as unknown as { nfs5menu: unknown }).nfs5menu = { room: menuRoom, renderer: ctx.renderer, rect: () => view.rect, view, stats: () => assets.stats() };
   // Кімната меню — на весь екран (як заїзд); макет лишається 4:3 по центру.
@@ -421,6 +431,8 @@ export async function runFrontEnd(
   view.cover = () => (intro ? introFrame : undefined);
   /** Салон: номер машини, з яким кімната бачила її востаннє (для напрямку переїзду). */
   let roomDealerIdx = -1;
+  /** Машина, для якої записано `roomDealerIdx` (переїзд рахується, коли в кімнату приходить нова). */
+  let roomDealerCar: unknown = null;
   // Повтори заїздів (loadreplay.lay): список ReplayMeta (найновіші першими) і вибраний рядок.
   let replays: ReplayMeta[] = [];
   let replayIdx = 0;
@@ -2190,11 +2202,7 @@ export async function runFrontEnd(
     }
     if (dest === 'dealership') return void show('dealer');
     if (dest === 'prerace') return void show('prerace');
-    if (cb === 'DEALERCARINC' || cb === 'DEALERCARDEC') {
-      const n = dealerList().length;
-      if (n) select('DealerCar.Car', (dealerIdx + (cb === 'DEALERCARINC' ? 1 : n - 1)) % n);
-      return;
-    }
+    if (cb === 'DEALERCARINC' || cb === 'DEALERCARDEC') return void stepDealer(cb === 'DEALERCARINC' ? 1 : -1);
     if (dest === 'usedcars') {
       if (!cs) return;
       usedIdx = 0;
@@ -2710,11 +2718,18 @@ export async function runFrontEnd(
         const s3 = it3 && layPair(it3, 'size');
         menuRoom.widget = p3 && s3 ? { x: p3[0], y: p3[1], w: s3[0], h: s3[1] } : null;
         const di = name === 'dealer' ? dealerIdx : 0;
-        const dir = name === 'dealer' && roomDealerIdx >= 0 ? (Math.sign(di - roomDealerIdx) as -1 | 0 | 1) : 0;
+        // Переїзд між боксами — коли нова машина вже завантажена (як 0x4e93b0: спершу машина, потім переліт); номер
+        // запам'ятовується разом із машиною, інакше під час завантаження він уже новий і напрям виходив 0.
+        const fresh = !!cs3 && cs3 !== roomDealerCar;
+        // Анімується лише крок ±1 (0x4e8c70): стрибок у списку на кілька машин — миттєво, як в оригіналі.
+        const dir = fresh && name === 'dealer' && roomDealerIdx >= 0 && Math.abs(di - roomDealerIdx) === 1 ? ((di - roomDealerIdx) as -1 | 1) : 0;
         // Вживані: машина — у полі панелі стану (usedcardamage, 288,6 268×169), як в оригіналі, не в кімнаті.
         const roomCar = name === 'used' ? null : cs3;
         menuRoom.setCar(roomCar, roomCar, { index: di, dir });
-        if (cs3) roomDealerIdx = di;
+        if (fresh) {
+          roomDealerIdx = name === 'dealer' ? di : -1;
+          roomDealerCar = cs3;
+        }
         if (menuRoom.id === 'ID_TRACK') {
           const e = name === 'prerace' ? selEvent() : undefined;
           const kt = name === 'koinfo' && ko ? tracks.find((x) => x.file === ko!.tracks[ko!.round]) : undefined;

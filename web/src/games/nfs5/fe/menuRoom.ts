@@ -108,6 +108,8 @@ export class MenuRoom {
 
   /** Звук події гаража (слот `fesfx.bnk`). */
   onSound: ((slot: number) => void) | null = null;
+  /** Салон: свайп — наступна (+1) чи попередня (−1) машина (render/feRoom.ts `onSwipe`). */
+  onSwipe: ((dir: -1 | 1) => void) | null = null;
   /** Поле `NFS5.3DCAR` макета (640×480) — межі зон гаража; null — увесь макет. Задає fe/index.ts. */
   widget: { x: number; y: number; w: number; h: number } | null = null;
   /** `Car.Roof` (дах складено) для гаража — задає fe/index.ts. */
@@ -138,6 +140,7 @@ export class MenuRoom {
     const room = this.room;
     if (!room || this.fading !== 0 || room.fade < 1) return null;
     room.onSound = this.onSound;
+    room.onSwipe = this.onSwipe;
     room.roof = this.roof;
     room.widget = this.widget;
     return room;
