@@ -94,6 +94,9 @@ export async function runNfs5(ctx: GameContext): Promise<void> {
       const search = new URLSearchParams({
         mode: 'drive', track: o.track, car: o.car, style: String(o.style), color: String(o.color),
         reverse: o.reverse ? '1' : '0', opponents: String(o.opponents),
+        // Заїзд із меню — гонка й без суперників (у оригіналі «практика», тип 5, фінішує й показує табло); адреса без
+        // `race=1` і з 0 суперників — вільна їзда (розробка).
+        race: '1',
         ...Object.fromEntries(OPTIONAL.filter((k) => o[k] !== undefined).map((k) => [k, String(o[k])])),
         // Машини суперників кар'єри — рядком через кому (drive.ts розбирає `opponentCars` з адреси).
         ...(o.opponentCars?.length ? { opponentCars: o.opponentCars.join(',') } : {}),

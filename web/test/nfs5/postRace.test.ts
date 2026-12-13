@@ -91,3 +91,18 @@ describe('NFS5: залік події кар\'єри після заїзду', (
     expect(res.columns.at(-1)).toEqual({ label: 'ОЧКИ', w: 60 });
   });
 });
+
+describe('NFS5: заїзд без суперників', () => {
+  it('медаль за 1-ше місце й підсумок з одним рядком', () => {
+    const solo: PostRace = { ...base, place: 1, rows: [{ name: 'Гравець', car: '911', best: 62, time: 192 }] };
+    const boards = postBoards(solo, true);
+    expect(boards[0]).toEqual({ kind: 'medal', place: 1 });
+    const res = boards[1];
+    if (res.kind !== 'table') throw new Error('не таблиця');
+    expect(res.rows).toEqual([['1-й', 'Гравець', '911', '1:02.00', '3:12.00']]);
+    expect(res.highlight).toBe(0);
+    // Усі доїхали одразу — кінець заїзду через 5 с після фінішу.
+    expect(postRaceDue(100, 104, true)).toBe(false);
+    expect(postRaceDue(100, 105, true)).toBe(true);
+  });
+});

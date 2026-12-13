@@ -784,7 +784,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   /** Назви машин суперників (табло підсумків, race/postRace.ts) — без року. */
   const oppCarLabels: string[] = [];
   const carLabel = (name: string) => carName(name).trim();
-  const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
+  // Гонка: суперники, випробування-перегони, тест-драйв або заїзд із меню (`race=1`) — і без суперників: оригінал і тоді
+  // фінішує й показує підсумок (практика, тип 5). Випробування без перегонів — своя логіка (MissionRun).
+  const soloRace = params.get('race') === '1' && !mission;
+  const race = (oppWanted > 0 || missionRace || testDrive || soloRace) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
     : null;
   const playerAi = aisRaw ? parseAis(aisRaw) : null;

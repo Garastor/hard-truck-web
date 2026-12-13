@@ -14,6 +14,7 @@ import { NFS5_DRIVE_FILES, NFS5_TRACKS } from '@nfs5/files';
 import { Ground, Walls } from '@nfs5/physics/ground';
 import { Car, STEP } from '@nfs5/physics/car';
 import { Race } from '@nfs5/race/race';
+import { POST_MIN, postRaceDue } from '@nfs5/race/postRace';
 import { routePath, withRunUp } from '@nfs5/race/route';
 import { parseAis } from '@nfs5/formats/ais';
 import { NFS5_AIS, NFS5_ENGINE_SOUNDS, aisPath } from '@nfs5/physics/carSpecs';
@@ -299,6 +300,29 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     // Коло Монако 1 — ≈3,75 км: 1,5–4 хв.
     expect(st[0].finish!).toBeGreaterThan(90);
     expect(st[3].finish!).toBeLessThan(240);
+  }, 60_000);
+
+  it('гонка без суперників (практика, тип 5): гравець фінішує сам — 1-й з 1, гонка завершена, кінець заїзду за 5 с', () => {
+    const crp = parseCrp(read('Track/monaco1.crp'));
+    const ground = new Ground(crp);
+    const walls = new Walls(parseEdges(read('Track/monaco1.edg')));
+    const { slices, branches } = parseSlices(crp);
+    const route = withRunUp(buildRoute(slices, branches, slices[0].pos, slices[0].forward, null), slices, branches);
+    const path = routePath(slices, route.slices, route.loop);
+    const race = new Race(path, { laps: 1, start: route.start });
+    const sim = parseSim(read('Simulation/CarData/996coupe34.sim'));
+    const ai = parseAis(read('Simulation/AICarData/996.ais'));
+    const [spot] = race.grid(0, 1);
+    const c = new Car(carSpec(sim, GEO_996, false));
+    c.random = () => 0.5;
+    c.place(ground, spot.x, spot.y, spot.z, spot.dx, spot.dz);
+    race.add(c, 'гравець', true, new SliceDriver(path, { lane: 0, latAcc: 9, pace: 1, vmax: ai.speed[0] }));
+    for (let i = 0; i < 260 / STEP && !race.done; i++) race.step(ground, walls, true);
+    const me = race.racers[0];
+    expect(me.finish).not.toBeNull();
+    expect(race.done).toBe(true);
+    expect(race.standings()).toEqual([me]);
+    expect(postRaceDue(me.finish, me.finish! + POST_MIN, race.done)).toBe(true);
   }, 60_000);
 
   it('звук двигуна: банки sd*.viv — BNK, таблиці .ect/.elt, EA-XA v2 декодується гладко', () => {
