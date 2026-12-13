@@ -5,6 +5,7 @@
  * 0x40 + сила·63/10, обрізано (повна ≈ від 10). За кадр — лише найгучніший удар.
  */
 import type { Bnk } from '../formats/bnk';
+import { declick } from './declick';
 
 /** Перший слот трійки за класом звуку предмета (`animdefs` audioType 0…12, категорія 3). */
 export const ITEM_SLOTS = [112, 115, 118, 121, 86, 83, 124, 48, 48, 51, 54, 54, 57];
@@ -54,7 +55,7 @@ export class CollisionSound {
     if (s && s.channels === 1) {
       const pcm = this.bank.decode(s);
       b = this.ctx.createBuffer(1, pcm.length, s.rate);
-      b.copyToChannel(pcm, 0);
+      b.copyToChannel(declick(pcm, s.rate), 0);
     }
     this.buffers.set(slot, b);
     return b;

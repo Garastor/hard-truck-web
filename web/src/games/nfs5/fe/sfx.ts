@@ -5,6 +5,7 @@
  */
 import type { FileSource } from '@shared/source';
 import { decodeEaXaV2, parseBnk, type Bnk, type BnkSound } from '../formats/bnk';
+import { declick } from '../audio/declick';
 
 export const FE_SFX_FILE = 'Sounds/fesfx.bnk';
 
@@ -86,7 +87,7 @@ export function playSfx(index: number | null | undefined): void {
     if (!buf) {
       const chans = decodeChannels(b.raw, snd);
       buf = ctx.createBuffer(chans.length, snd.samples, snd.rate);
-      chans.forEach((pcm, k) => buf!.copyToChannel(pcm, k));
+      chans.forEach((pcm, k) => buf!.copyToChannel(declick(pcm, snd.rate), k));
       buffers.set(index, buf);
     }
     const node = ctx.createBufferSource();

@@ -147,10 +147,15 @@ export class EngineSound {
   }
 
   dispose(): void {
-    for (const v of this.voices.values()) {
-      v.src.stop();
-      v.src.disconnect();
-    }
-    this.out.disconnect();
+    // Петлі не обриваємо посеред хвилі (на iPhone — клацання): мікрорампа виходу до нуля, зупинка після неї.
+    const ctx = this.out.context, t = ctx.currentTime;
+    this.out.gain.cancelScheduledValues(t);
+    this.out.gain.setValueAtTime(this.out.gain.value, t);
+    this.out.gain.linearRampToValueAtTime(0, t + 0.01);
+    for (const v of this.voices.values()) v.src.stop(t + 0.015);
+    setTimeout(() => {
+      for (const v of this.voices.values()) v.src.disconnect();
+      this.out.disconnect();
+    }, 40);
   }
 }
