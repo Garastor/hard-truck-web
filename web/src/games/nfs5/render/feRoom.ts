@@ -96,6 +96,8 @@ export const ROOM_CAR_LIGHT = { ambient: 0.3, sun: 0.7, dir: [0, -0.7071, 0.7071
 /** Салон: крок між боксами (XOff, ZOff) і тривалість переїзду, тактів. */
 const DEALER_STEP: [number, number] = [10.53, -2.1];
 const DEALER_SHIFT_TICKS = 256;
+/** Салон: найменший свайп (пікселі макета 640×480), що гортає машину. */
+const DEALER_SWIPE = 60;
 /** Зала трас: вступ камери (тактів), звідки, швидкість повороту стін (обертів за такт). */
 const TRACK_INTRO_TICKS = 300;
 const TRACK_INTRO_FROM = { pos: [0, -4.8, 6.2] as [number, number, number], xRot: -0.04 };
@@ -144,6 +146,11 @@ export interface FeRoom {
   release(): void;
   /** Звук події (слот `fesfx.bnk`): дах, дверцята, капот, багажник. */
   onSound: ((slot: number) => void) | null;
+  /**
+   * Салон: свайп уздовж ряду боксів (ВІДСТУП: у ПК-оригіналі лише стрілки й список; для телефона) — +1 наступна
+   * машина (палець ліворуч), −1 попередня.
+   */
+  onSwipe: ((dir: -1 | 1) => void) | null;
   /** Параметр меню `Car.Roof` (дах кабріолета складено): стан на старті й перемикання кліком по даху. */
   /** Поле 3D-машини в макеті 640×480 (`NFS5.3DCAR`, гараж — 110,230 420×180); null — увесь макет. */
   widget: { x: number; y: number; w: number; h: number } | null;
@@ -360,6 +367,7 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
     drag: () => {},
     release: () => {},
     onSound: null,
+    onSwipe: null,
     roof: null,
     widget: null,
     render(renderer) {
@@ -467,6 +475,15 @@ export async function buildRoom(source: FileSource, id: RoomId): Promise<FeRoom 
       carHolder.rotation.y = -turns * TURN;
       for (const b of boxes) spinJoint(b.built.joints, 1, 'y', turns);
       layout();
+    };
+    // Свайп: горизонтальний зсув за перетягування; на відпусканні понад DEALER_SWIPE пікселів макета — інша машина.
+    let swipe = 0;
+    room.drag = (dx) => {
+      swipe += dx;
+    };
+    room.release = () => {
+      if (Math.abs(swipe) >= DEALER_SWIPE) room.onSwipe?.(swipe < 0 ? 1 : -1);
+      swipe = 0;
     };
     place(params.pos, params.xRot, 0);
     layout();
