@@ -6,16 +6,17 @@
  */
 import * as THREE from 'three';
 import type { FileSource } from '@shared/source';
-import { NFS5_CAR_SHARED } from '../files';
+import { NFS5_CAR_SHARED, NFS5_REQUIRED } from '../files';
 import { parseCrp } from '../formats/crp';
 import { parseFsh, type Fsh } from '../formats/fsh';
+import { layNum, layPair, type LayItem } from '../formats/lay';
 import type { PartRecord } from '../formats/prt';
 import { parseTpg } from '../formats/tpg';
 import { loadPaintKit, paintColors, type CarPaint, type PaintKit } from '../render/carPaint';
 import { buildCarGlares, MENU_CAR_LAMPS } from '../render/carGlares';
 import { DOOR_JOINTS, HATCH_JOINT, HEADLIGHT_JOINT, doorAxis, doorExtents, headerTurns, headlightExtent, turnJoint } from '../render/carDoors';
 import { partLooks, partsStyle } from '../render/carParts';
-import { buildCar, fshTexture, inStyle, shadowHalf, type CarScene } from '../render/crpScene';
+import { buildCar, fshTexture, inStyle, scratchVariant, shadowHalf, type CarScene } from '../render/crpScene';
 import { seatOnFloor } from '../render/feRoom';
 
 /** Ключ кешу фарби: кольори (кузов, S1, S2, салон), пакет смуг, номерний знак, гоночний номер. */
@@ -23,6 +24,28 @@ export function paintKey(p: CarPaint | null): string {
   if (!p) return '-';
   const c = paintColors(p).map((x) => `${x.r},${x.g},${x.b}`).join(';');
   return `${c}|${p.package ?? p.section?.stripePackage ?? 0}|${p.license ?? ''}|${p.raceNumber ?? -1}`;
+}
+
+/**
+ * Тло поля машини з макета: непрозорий `GOURAUDBOX`, що лежить під полем `NFS5.3DCAR` (у `usedcardamage.lay` —
+ * #184258 зверху → #0b1e28 знизу, секція 80). Повертає кольори верху й низу (0xRRGGBB) або null.
+ */
+export function fieldBackdrop(items: readonly LayItem[], field: LayItem): [number, number] | null {
+  const [fx, fy] = layPair(field, 'pos') ?? [0, 0];
+  const [fw, fh] = layPair(field, 'size') ?? [0, 0];
+  const cx = fx + fw / 2;
+  const cy = fy + fh / 2;
+  for (const it of items) {
+    if (it.id !== 'NFS5.GOURAUDBOX') continue;
+    const [x, y] = layPair(it, 'pos') ?? [0, 0];
+    const [w, h] = layPair(it, 'size') ?? [0, 0];
+    if (cx < x || cx > x + w || cy < y || cy > y + h || w < fw * 0.8 || h < fh * 0.8) continue;
+    const top = layNum(it, 'cUL') >>> 0;
+    const bottom = layNum(it, 'cBL') >>> 0;
+    if (top >>> 24 !== 0xff || bottom >>> 24 !== 0xff) continue;
+    return [top & 0xffffff, bottom & 0xffffff];
+  }
+  return null;
 }
 
 export class Car3d {
@@ -41,6 +64,10 @@ export class Car3d {
   rect: { x: number; y: number; w: number; h: number } | null = null;
   /** Тло прямокутника машини (0xRRGGBB). */
   background = 0x000000;
+  /** Вертикальний градієнт тла (верх, низ; 0xRRGGBB) замість `background` — `fieldBackdrop`. */
+  backdrop: [number, number] | null = null;
+  private backdropTex: THREE.CanvasTexture | null = null;
+  private backdropKey = '';
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -58,11 +85,13 @@ export class Car3d {
 
   /**
    * Показати машину (crp — модель, style — номер стилю з 0, paint — фарба за оригіналом: кольори, пакет смуг,
-   * номерний знак; render/carPaint.ts). Те саме вдруге — нічого.
+   * номерний знак; render/carPaint.ts). Те саме вдруге — нічого. `damage` — 10 зон пошкодження вигляду (0…100), як у
+   * гонці: вм'ятини й подряпини `<crp>D|L.fsh` (поле з `damage=1` — вживані, 0x4c0520 → 0x43e390).
    */
-  async show(crp: string, style: number, paint: CarPaint | null = null, parts: readonly PartRecord[] = []): Promise<void> {
+  async show(crp: string, style: number, paint: CarPaint | null = null, parts: readonly PartRecord[] = [], damage: readonly number[] | null = null): Promise<void> {
     // Деталі тюнінгу (render/carParts.ts): ключ — їхні номери, тож встановлена деталь одразу перебудовує машину.
-    const key = `${crp}#${style}#${paintKey(paint)}#${parts.map((p) => p.id).join(',')}`;
+    const dmg = damage?.some((z) => z > 0) ? damage : null;
+    const key = `${crp}#${style}#${paintKey(paint)}#${parts.map((p) => p.id).join(',')}#${dmg?.join(',') ?? ''}`;
     if (key === this.wanted) return;
     this.wanted = key;
     this.shared ??= Promise.all(
@@ -82,12 +111,15 @@ export class Car3d {
       };
       return { common, sphere: tex('FE  '), sphere2: tex('FESH') };
     });
-    const [raw, tpgRaw, shared, kit, looks] = await Promise.all([
+    // Подряпини — лише з набору гри (файли є не в усіх машин): без запитів у порожнечу.
+    const scratchName = dmg ? NFS5_REQUIRED.find((f) => f.toLowerCase() === `carmodel/${crp}${scratchVariant(paint)}.fsh`.toLowerCase()) : undefined;
+    const [raw, tpgRaw, shared, kit, looks, scratchRaw] = await Promise.all([
       this.source.read(`CarModel/${crp}.crp`),
       this.source.read(`CarModel/${crp}.tpg`),
       this.shared,
       this.kit,
       this.looks,
+      scratchName ? this.source.read(scratchName).catch(() => null) : null,
     ]);
     if (key !== this.wanted) return;
     const tpg = parseTpg(tpgRaw);
@@ -103,7 +135,9 @@ export class Car3d {
       // Картинки меню (`frontend=1` у .tpg): колеса `whf` — темний опуклий ковпак, як на кадрах оригіналу; `whg` — траса.
       frontend: true,
       extraJoints: new Set([...DOOR_JOINTS, HEADLIGHT_JOINT, HATCH_JOINT]),
+      scratches: scratchRaw ? parseFsh(scratchRaw) : null,
     });
+    if (dmg) built.damage.update(dmg);
     // Як в оригіналі в меню (re/notes/nfs5/look.md §6н): сферична карта «FE  » на кузові й склі, білборди ламп з
     // блиском хрому коліс і ручки капота (лампа 9), фари 0,8, стопи 0,6.
     if (looks.sphere) {
@@ -204,13 +238,39 @@ export class Car3d {
     gl.setScissor(r.x, y, r.w, r.h);
     gl.setScissorTest(true);
     gl.setClearColor(this.background, 1);
+    this.scene.background = this.backdropTexture();
     this.currentScene?.glares?.update(this.camera, MENU_CAR_LAMPS);
     gl.render(this.scene, this.camera);
     gl.setScissorTest(false);
     gl.setViewport(0, 0, w, h);
   }
 
+  /** Градієнт тла — текстура 1×64 (кольори без перетворень: у NFS5 ColorManagement вимкнено). */
+  private backdropTexture(): THREE.Texture | null {
+    const b = this.backdrop;
+    if (!b) return null;
+    const key = `${b[0]},${b[1]}`;
+    if (key !== this.backdropKey || !this.backdropTex) {
+      this.backdropTex?.dispose();
+      const c = document.createElement('canvas');
+      c.width = 1;
+      c.height = 64;
+      const g = c.getContext('2d')!;
+      const grad = g.createLinearGradient(0, 0, 0, 64);
+      const css = (v: number) => `#${v.toString(16).padStart(6, '0')}`;
+      grad.addColorStop(0, css(b[0]));
+      grad.addColorStop(1, css(b[1]));
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 1, 64);
+      this.backdropTex = new THREE.CanvasTexture(c);
+      this.backdropKey = key;
+    }
+    return this.backdropTex;
+  }
+
   destroy(): void {
+    this.backdropTex?.dispose();
+    this.backdropTex = null;
     if (this.current) dispose(this.current);
     this.current = null;
     this.currentScene = null;

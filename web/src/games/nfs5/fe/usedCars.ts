@@ -124,3 +124,24 @@ export function updateMarket(market: UsedCar[], cars: CarRecord[], year: number,
   }
   return out;
 }
+
+/**
+ * 10 зон пошкодження вигляду (0…100) вживаної машини для моделі в полі `NFS5.3DCAR` з `damage=1` (0x4c0520 подає
+ * зони машини `+0x6a8` у рендер). В оригіналі ринок зберігає зони (у `.sav` — 0…99), а групи рахує з них; порт
+ * зберігає лише групи, тож зони — навпаки, із зовнішнього кузова: COSMETIC (рядок «кузов» екрана; деталі типу 10
+ * «Body» з масками зон — їх перебирає 0x4f0750). Група з зон (`addRaceWear`) = середнє зон × (1,5 − якість·0,005),
+ * тож зона ≈ COSMETIC / 1,5 (якість деталі — 0) × (0,7…1,3) зі сталим розкидом за машиною (*гіпотеза*, до реверсу
+ * генератора ринку `0x4f82c0`).
+ */
+export function usedZones(u: UsedCar): number[] {
+  const base = (u.wear?.COSMETIC ?? 0) / 1.5;
+  if (!(base > 0)) return [];
+  let s = (u.carId * 7919 + u.mileage * 31 + u.wins) >>> 0 || 1;
+  const rnd = () => {
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    return (s >>> 0) / 4294967296;
+  };
+  return Array.from({ length: 10 }, () => Math.min(100, Math.round(base * (0.7 + rnd() * 0.6))));
+}
