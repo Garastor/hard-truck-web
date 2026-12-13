@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseCarDb } from '@nfs5/formats/carDb';
-import { MARKET_MAX, makeUsed, updateMarket, usedValue } from '@nfs5/fe/usedCars';
+import { MARKET_MAX, makeUsed, marketOrder, updateMarket, usedValue } from '@nfs5/fe/usedCars';
 import { buyUsed, type CareerState } from '@nfs5/fe/career';
 import { NFS5_DIR } from '../gameDirs';
 
@@ -67,5 +67,23 @@ describe.skipIf(!has)('NFS5 вживані машини', () => {
     expect(s.market).toEqual([]);
     expect(s.garage[0]).toMatchObject({ carId: 76, paid: u.asking, wear: { ENGINE: 30 } });
     expect(buyUsed(s, 0)).toBe(false);
+  });
+});
+
+describe.skipIf(!has)('NFS5 список вживаних — за ерою, класом і роком', () => {
+  const cars = has ? parseCarDb(read('FEData/Data/nfs5.car')) : [];
+  it('marketOrder: ера → клас → рік, номери — у ринку', () => {
+    let m = updateMarket([], cars, 1956, lcg(3));
+    for (let k = 0; k < 30; k++) m = updateMarket(m, cars, 1980 + (k % 15), lcg(k + 9));
+    const byId = (id: number) => cars.find((c) => c.id === id);
+    const l = marketOrder(m, byId);
+    expect(l.length).toBe(m.length);
+    expect(new Set(l.map((x) => x.i)).size).toBe(m.length);
+    for (const x of l) expect(m[x.i]).toBe(x.u);
+    for (let k = 1; k < l.length; k++) {
+      const a = l[k - 1].c, b = l[k].c;
+      expect(a.era < b.era || (a.era === b.era && (a.klass < b.klass || (a.klass === b.klass && a.year <= b.year)))).toBe(true);
+    }
+    expect(new Set(l.map((x) => x.c.era)).size).toBeGreaterThan(1);
   });
 });

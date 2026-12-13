@@ -33,7 +33,7 @@ import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
 import { fieldBackdrop, Car3d } from './car3d';
-import { usedZones } from './usedCars';
+import { marketOrder, usedZones } from './usedCars';
 import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
@@ -709,6 +709,7 @@ export async function runFrontEnd(
   let usedIdx = 0;
   const usedList = () => cs?.market ?? [];
   const usedCar = () => usedList()[Math.min(usedIdx, usedList().length - 1)];
+  const usedOrder = () => marketOrder(usedList(), carById);
   const usedRec = () => {
     const u = usedCar();
     return u ? carById(u.carId) : undefined;
@@ -1045,9 +1046,14 @@ export async function runFrontEnd(
         );
       }
       case 'UsedCar.Car': {
-        const l = usedList();
+        // Ринок — як гараж і «машина» одиночної гри: за ерою, класом і роком, заголовки ер і класів, квадратик
+        // кольору (ВІДСТУП на прохання користувача: в оригіналі — у порядку появи на ринку). Вибір — номер у `market`.
+        const l = usedOrder();
         if (!l.length) return null;
-        return { labels: l.map((u) => carById(u.carId)?.name ?? String(u.carId)), index: Math.min(usedIdx, l.length - 1) };
+        return carsChoice(
+          [{ cars: l.map((x) => x.c), marks: l.map((x) => ownedBody({ carId: x.u.carId, color: x.u.color, paid: 0 }, x.c)) }],
+          Math.max(0, l.findIndex((x) => x.i === Math.min(usedIdx, usedList().length - 1))),
+        );
       }
       case 'DealerCar.Car': {
         const l = dealerList();
@@ -1234,7 +1240,7 @@ export async function runFrontEnd(
         break;
       }
       case 'UsedCar.Car':
-        usedIdx = i;
+        usedIdx = usedOrder()[i]?.i ?? usedIdx;
         break;
       case 'OwnedCar.PackageNum': {
         // Фарбування безкоштовне й пишеться одразу в машину, як в оригіналі.
@@ -2222,7 +2228,7 @@ export async function runFrontEnd(
     if (cb === 'DEALERCARINC' || cb === 'DEALERCARDEC') return void stepDealer(cb === 'DEALERCARINC' ? 1 : -1);
     if (dest === 'usedcars') {
       if (!cs) return;
-      usedIdx = 0;
+      usedIdx = usedOrder()[0]?.i ?? 0;
       return void show('used');
     }
     if (cb === 'BUYCAR' && cs && current === 'used') {

@@ -13,7 +13,7 @@
  *   (`nfs5.car` 0x20C, з 1948) + base × (% пробігу + % зносу + перемоги) / 100, не менше 5 % base (деталі — не
  *   враховано, *спрощення*); купівля переносить знос у гараж як є.
  */
-import { VALUE_YEAR0, VALUE_YEARS, type CarRecord } from '../formats/carDb';
+import { VALUE_YEAR0, VALUE_YEARS, byEraClass, type CarRecord } from '../formats/carDb';
 import type { PartRecord } from '../formats/prt';
 import { GROUPS, GROUP_TYPES, overallDamage, partValue, type Wear } from './repair';
 
@@ -185,4 +185,19 @@ export function usedZones(u: UsedCar): number[] {
     return (s >>> 0) / 4294967296;
   };
   return Array.from({ length: 10 }, () => Math.min(100, Math.round(base * (0.7 + rnd() * 0.6))));
+}
+
+/**
+ * Список «машина» екрана вживаних: ринок за ерою, класом і роком, як гараж і одиночна гра (`byEraClass`; ВІДСТУП на
+ * прохання користувача — в оригіналі машини йдуть у порядку появи на ринку). `i` — номер у `market`; машин, яких
+ * немає в `nfs5.car`, у списку немає.
+ */
+export function marketOrder(market: readonly UsedCar[], carById: (id: number) => CarRecord | undefined): { i: number; u: UsedCar; c: CarRecord }[] {
+  return byEraClass(
+    market.flatMap((u, i) => {
+      const c = carById(u.carId);
+      return c ? [{ i, u, c }] : [];
+    }),
+    (x) => x.c,
+  );
 }
