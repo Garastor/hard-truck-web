@@ -288,13 +288,14 @@ export const OWN = {
   playerRemoved: 'гравця видалено',
   // Профіль оригіналу SaveData/*.sav (fe/savImport.ts)
   savImport: 'профіль з файлу…',
-  savImportHelp: 'завантажити профіль оригінальної гри (SaveData/*.sav): гараж, гроші, пройдені події, Factory Driver',
+  savImportHelp: 'завантажити профіль оригінальної гри (SaveData/*.sav): гараж, гроші, пройдені події, Factory Driver; разом із SaveData/nfs5.trk — рекорди трас',
   savImported: 'профіль завантажено',
   savReplaced: 'профіль оновлено з файлу',
   savBad: 'це не профіль Porsche Unleashed',
   gameFiles: 'імпорт файлів гри…',
   savExport: 'профіль у файл…',
-  savExportHelp: 'зберегти гравця профілем оригінальної гри (.sav) — покласти в SaveData й продовжити в Porsche.exe',
+  savExportHelp: 'зберегти гравця профілем оригінальної гри (.sav) і рекорди трас (nfs5.trk) — покласти в SaveData й продовжити в Porsche.exe',
+  trkImported: 'рекорди трас завантажено',
   savExported: 'профіль збережено',
   // Повтори заїздів (loadreplay.lay; запис — race/replay.ts)
   replayNone: 'повторів ще немає: кожна гонка записується сама',

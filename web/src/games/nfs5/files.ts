@@ -106,6 +106,8 @@ export const NFS5_LOOK_FILES: string[] = [
   // Табло (ui/hud.ts): шкали, стрілки, підкладка, шрифти.
   // radar — значок машин мінікарти (без нього — запасна стрілка).
   ...['tach', 'speedK', 'speedM', 'needle', 'needle2', 'circletach', 'car', 'radar'].map((f) => `DashHud/${f}.fsh`),
+  // Після фінішу: медаль табло підсумків (ui/billboards.ts) і панель повтору (ui/replayPanel.ts).
+  ...['circlefull', 'circleoutline', 'congrats1', 'congrats3', 'congrats4', 'replay'].map((f) => `DashHud/${f}.fsh`),
   ...['UniversC12b', 'unviers9b'].map((f) => `DashHud/${f}.ffn`),
   // Дальність огляду за зрізами (formats/viewKey.ts).
   ...VIEW_KEY_FILES,
