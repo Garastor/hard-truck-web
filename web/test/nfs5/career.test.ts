@@ -103,6 +103,35 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(careerYear(s, events)).toBe(2000);
   });
 
+  it('рік: бонусна подія теж зсуває рік на крок (0x503ad0), клубна — ні', () => {
+    const s = newCareer();
+    eraEvents(events, 0).forEach((e) => (s.completed[e.index] = 1));
+    expect(careerYear(s, events)).toBe(1970);
+    s.completed[events.find((e) => e.club)!.index] = 3;
+    expect(careerYear(s, events)).toBe(1970);
+    s.completed[events.find((e) => e.bonusEvent && e.era === 521)!.index] = 1; // 550 A Spyder
+    expect(careerYear(s, events)).toBe(1973);
+  });
+
+  it('салон — рік моделі ≤ рік кар\'єри ≤ останній рік продажу (+0x202), як DAT_00691a00', () => {
+    const at = (n: number) => {
+      const s = newCareer();
+      eraEvents(events, 0).concat(eraEvents(events, 1), eraEvents(events, 2)).slice(0, n).forEach((e) => (s.completed[e.index] = 1));
+      return dealerCars(s, events, cars).map((c) => c.name);
+    };
+    // 1956: '56 356 A (1956–1957/59), а '52 356 1500 (до 1955) уже не продається.
+    const y56 = at(1);
+    expect(y56.some((n) => n.startsWith("'56 356 A 1600 Coup"))).toBe(true);
+    expect(y56.some((n) => n.startsWith("'52"))).toBe(false);
+    // 1970: '70 914/4 1.7 і бонусна 550 A Spyder (продається 1970–1978); гоночних (група 2) немає.
+    const y70 = at(5);
+    expect(y70).toContain("'70 914/4 1.7");
+    expect(y70).toContain("'56 550 A Spyder");
+    expect(cars.filter((c) => y70.includes(c.name)).every((c) => c.group !== 2 && c.group !== 3)).toBe(true);
+    // 1973: '73 Carrera RS 2.7 продається аж до 1982.
+    expect(at(6).some((n) => n.startsWith("'73 911 Carrera RS 2.7"))).toBe(true);
+  });
+
   it('пошкодження заїзду (зони) додаються машині події, і після незавершеного заїзду теж', () => {
     const s = newCareer();
     const c = dealerCars(s, events, cars).find((x) => x.name.includes('356'))!;

@@ -43,7 +43,7 @@ import { mergeRecords, readTrackRecords, TRACK_RECORD, writeTrackRecords } from 
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
-  ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer, nextEvent,
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
 } from './career';
 import {
@@ -571,7 +571,9 @@ export async function runFrontEnd(
   const eventList = () => (cs ? visibleEvents(cs, events).filter((e) => (CLUBS.includes(e.era as 524) ? 1 : 0) === evType) : []);
   const selEvent = (): TrnEvent | null => {
     const list = eventList();
-    return list.find((e) => e.index === cs?.selected) ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
+    const next = cs ? nextEvent(cs, events) : null;
+    return list.find((e) => e.index === cs?.selected) ?? (next && list.includes(next) ? next : null)
+      ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
   };
   const carById = (id: number) => assets.cars.find((c) => c.id === id);
   /** «Клас» салону й ринку, як «Modern 3» / «Classic 2» оригіналу: ера (521…523) і номер класу (501…503 — 3…1). */
@@ -1632,10 +1634,10 @@ export async function runFrontEnd(
     car3dB.destroy();
     menuRoom.destroy();
     const oppCars = eventOpponentCars(e);
-    // Ера події для екрана завантаження (0x4a4a70: класична → 1, золота → 2, сучасна → 3; бонусні клуби — так само).
-    const eraIdx = Math.max(ERAS.indexOf(e.era as (typeof ERAS)[number]), CLUBS.indexOf(e.era as (typeof CLUBS)[number]));
     start({
-      era: 1 + (eraIdx >= 0 ? eraIdx : cs.era),
+      // Тло екрана завантаження — ера кар'єри `0x691e50` (0x4a4bc3: класична → era1, золота → era2, сучасна → era3),
+      // не ера події: подія минулої ери, переграна пізніше, вантажиться з картинкою поточної.
+      era: 1 + cs.era,
       track: t.file, car: c.crp.toLowerCase(), style: c.style, color: o.color, reverse: race.reverse, ...drivePaint(carPaint(c, o.color, o)),
       opponents: e.opponents, carId: c.id, transmission: s.transmission, abs: s.abs, traction: s.traction,
       // Складність — події, не гравця: в оригіналі кар'єра не має вибору складності (лише Tournament(DIFFICULTY) події).
@@ -3264,6 +3266,8 @@ export async function runFrontEnd(
   let eraShown = 0;
   let eraT0 = 0;
   const ERA_SPAN: [number, number][] = [[1950, 1989], [1970, 2000], [1950, 2000]];
+  /** Перші роки ер (`0x5049e0`): класична, золота, сучасна. */
+  const ERA_START = [1950, 1970, 1989];
   const eraFont = await assets.font('Univers20b.ffn').catch(() => listFont);
   const drawEndOfEra = (g: CanvasRenderingContext2D) => {
     view.animate();
@@ -3288,7 +3292,9 @@ export async function runFrontEnd(
       const y = 128 + ((h >>> 9) % 224);
       eraFont.draw(g, String(year), x, y, '#ffb400');
       cars.filter((c) => c.year === year).slice(0, 3).forEach((c, i) => smallFont.draw(g, c.name.replace(/^'/, ''), x, y + 22 + i * 11, '#ffffff'));
-      center(eraFont, strings.get(ERAS[Math.min(eraShown + (final ? 0 : 1), 2)]), 240, '#ffffff');
+      // Назва ери — на кадрі першого року кожної ери (0x4ffdb0; роки ер 0x5049e0: 1950, 1970, 1989).
+      const startOf = ERA_START.indexOf(year);
+      if (startOf >= 0) center(eraFont, strings.get(ERAS[startOf]), 240, '#ffffff');
     } else if (t < congratsEnd) {
       const u = (t - flipEnd) / (congratsEnd - flipEnd);
       const scale = u < 0.5 ? 1.8 - 0.8 * (u / 0.5) : 1 + (u - 0.5) * 2;

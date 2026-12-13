@@ -38,6 +38,8 @@ export interface CarRecord {
   style: number;
   engine: string;
   year: number;
+  /** u16 +0x202: останній рік продажу в салоні (салон кар'єри — рік моделі ≤ рік кар'єри ≤ цей, `0x4f3e40`). */
+  saleEnd: number;
   /** u32 +0x1AC: клас — рядок festrings 501 CLASS 3 … 504 RACE CLASS (заголовки випадного списку, сортування). */
   klass: number;
   /** u32 +0x1B0: ера — рядок festrings 521 CLASSIC / 522 GOLDEN / 523 MODERN ERA. */
@@ -107,6 +109,7 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
       style: d[o + 0x1c0],
       engine: str(d, o + 0x1c2, 16),
       year: v.getUint32(o + 0x1f8, true),
+      saleEnd: v.getUint16(o + 0x202, true),
       klass: v.getUint32(o + 0x1ac, true),
       era: v.getUint32(o + 0x1b0, true),
       group: v.getUint32(o + 0x204, true),

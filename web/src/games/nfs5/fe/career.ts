@@ -41,8 +41,6 @@ export const CAREER_YEARS = [1950, 1956, 1960, 1965, 1969, 1970, 1973, 1975, 197
 export const RACE_MILEAGE = 3000;
 /** Частка ціни купівлі при продажу (*гіпотеза*). */
 export const SELL_RATE = 0.7;
-/** Скільки років салон продає машину як нову (*гіпотеза*). */
-export const NEW_CAR_YEARS = 5;
 
 export interface OwnedCar {
   carId: number;
@@ -211,6 +209,14 @@ export function isOpen(s: CareerState, all: TrnEvent[], e: TrnEvent): boolean {
   return main.slice(0, k).every((m) => done(s, m));
 }
 
+/**
+ * Поточна подія після зарахування (`0x503ad0`): перша в поточній ері головна (не бонусна, +0xE4 ≠ 2), ще не пройдена.
+ * Усе пройдено — null (меню бере першу відкриту непройдену).
+ */
+export function nextEvent(s: CareerState, all: TrnEvent[]): TrnEvent | null {
+  return eraEvents(all, s.era).find((e) => !done(s, e)) ?? null;
+}
+
 /** Події, які видно в списку: відкриті ери (головні, бонус, клубні). */
 export function visibleEvents(s: CareerState, all: TrnEvent[]): TrnEvent[] {
   const out: TrnEvent[] = [];
@@ -224,19 +230,23 @@ export function visibleEvents(s: CareerState, all: TrnEvent[]): TrnEvent[] {
 }
 
 /**
- * Рік кар'єри (`0x5db764`): таблиця `CAREER_YEARS` за кількістю пройдених головних подій (оригінал переводить рік за
- * першого проходження кожної). `cars` — для сумісності викликів.
+ * Рік кар'єри (`0x5db764`): крок таблиці `CAREER_YEARS` за перше проходження кожної не клубної події (`0x503ad0`) —
+ * головної й бонусної (550 A, Moby Dick, GT1: в оригіналі бонусна теж зсуває рік на крок). `cars` — для сумісності.
  */
 export function careerYear(s: CareerState, all: TrnEvent[], cars?: CarRecord[]): number {
   void cars;
-  const n = all.filter((e) => !e.club && !e.bonusEvent && ERAS.includes(e.era as (typeof ERAS)[number]) && done(s, e)).length;
+  const n = all.filter((e) => !e.club && ERAS.includes(e.era as (typeof ERAS)[number]) && done(s, e)).length;
   return CAREER_YEARS[Math.min(n, CAREER_YEARS.length - 1)];
 }
 
-/** Машини салону: серійні (не гоночні) машини років [рік − NEW_CAR_YEARS, рік]. */
+/**
+ * Машини салону (`DealerCar.Car` = список `DAT_00691a00`, `0x4f3e40`): записи гравця (+0x1F4 = 0), не гоночні й не
+ * Factory Driver (група ≠ 2, 3), рік моделі ≤ рік кар'єри ≤ останній рік продажу (+0x202). Тож 550 A Spyder
+ * продається 1970–1978, «Moby Dick» — 1989–1993, GT1 — у 2000, як в оригіналі.
+ */
 export function dealerCars(s: CareerState, all: TrnEvent[], cars: CarRecord[]): CarRecord[] {
   const y = careerYear(s, all, cars);
-  return cars.filter((c) => c.group < 2 && c.price > 0 && c.year <= y && c.year >= y - NEW_CAR_YEARS);
+  return cars.filter((c) => (c.kind ?? 0) === 0 && c.group !== 2 && c.group !== 3 && c.price > 0 && c.year <= y && y <= c.saleEnd);
 }
 
 export function buyCar(s: CareerState, c: CarRecord, color: number, interior = 0): boolean {
