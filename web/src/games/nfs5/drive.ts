@@ -51,7 +51,10 @@ import { mixLevels, raceBuses } from './audio/mixer';
 import { startDirection } from './race/startDir';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
-import { addRecord } from './fe/records';
+import { addRecord, loadRecords } from './fe/records';
+import { POST_MAX, loadPostRace, postBoards, postRaceDue, predictTime, savePostRace, type PostRace } from './race/postRace';
+import { createBillboards, type Billboards } from './ui/billboards';
+import { createReplayPanel, type ReplayPanel } from './ui/replayPanel';
 import { RESULT_KEY, type RaceResult } from './fe/career';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
 import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
@@ -315,6 +318,7 @@ const HUD_CSS = `
   min-width: 140px; padding: 10px 24px; color: #fff; background: #b00c; border: 2px solid #fc3; border-radius: 6px;
   font: 700 18px system-ui, sans-serif; text-transform: uppercase; text-shadow: 0 1px 2px #000; cursor: pointer; }
 .nfs5-next[hidden] { display: none; }
+body.nfs5-replaying .nfs5-touch { display: none; }
 .nfs5-res .head { font-size: 13px; opacity: .8; text-transform: uppercase; }
 .nfs5-res p { max-width: min(80vw, 520px); margin: 6px auto 10px; font-size: 16px; font-weight: 500; }
 .nfs5-dbg { position: fixed; left: calc(8px + var(--sal, env(safe-area-inset-left))); top: calc(8px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
@@ -771,6 +775,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   // race/driver.ts з найбільшою швидкістю з `.ais`.
   interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number; rider: RiderState; skids: CarSkids | null }
   const opponents: Opponent[] = [];
+  /** Назви машин суперників (табло підсумків, race/postRace.ts) — без року. */
+  const oppCarLabels: string[] = [];
+  const carLabel = (name: string) => name.replace(/^'\d+\s*/, '').trim();
   const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
     : null;
@@ -833,6 +840,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         : opp.colors[(opp.firstColor + opp.used++) % opp.colors.length];
       // Зовнішність суперника (fe/paint.ts): з події кар'єри чи випадкова з палітри запису, як в оригіналі.
       const oppRec = oppIds.length ? db.find((c) => c.id === oppIds[i % oppIds.length]) : record;
+      oppCarLabels.push(carLabel(oppRec?.name ?? opp.name));
       const look = (opts.opponentPaints ?? urlPaints)?.[i] ?? (oppRec?.palette.length
         ? opponentPaint(oppRec, want !== undefined && Number.isFinite(want) ? seededRandom(want * 7919 + i * 104729 + 1) : Math.random)
         : null);
@@ -1278,9 +1286,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     playerSkids?.reset();
   };
   const exit = () => {
-    if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
+    if ((race || missionRun) && !resultWritten && !testDrive && !replay) writeResult(false);
     renderer.setAnimationLoop(null);
     pauseMenu.dispose();
+    boards?.dispose();
+    replayPanel?.dispose();
+    window.removeEventListener('keydown', postKey, true);
+    document.body.classList.remove('nfs5-replaying');
     playerFx.particles?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
@@ -1343,14 +1355,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (paused) pauseMenu.open();
     else pauseMenu.close();
   };
+  const nextCamera = () => {
+    // У повторі — ще телекамери траси (першими, як режим 20 оригіналу).
+    const list: CameraMode[] = tvCams && (replay || postLive) ? ['tv', ...CAMERAS] : CAMERAS;
+    camMode = list[(list.indexOf(camMode) + 1) % list.length];
+    camInit = false;
+  };
   input.onCommand = (c: DriveCommand) => {
+    // Повтор після гонки: Esc/P — вихід у меню (`0x415110`, підказка 18100), не пауза.
+    if (c === 'pause' && post) return exit();
     if (c === 'camera') {
       // Під час стартового прольоту клавіша камери не діє (`0x465a60`).
       if (flyover) return;
-      // У повторі — ще телекамери траси (першими, як режим 20 оригіналу).
-      const list: CameraMode[] = tvCams ? ['tv', ...CAMERAS] : CAMERAS;
-      camMode = list[(list.indexOf(camMode) + 1) % list.length];
-      camInit = false;
+      nextCamera();
     } else if (c === 'reset') resetCar();
     else if (c === 'exit') exit();
     else if (c === 'gearUp') {
@@ -1502,12 +1519,93 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const replay = replayId ? await loadReplay(replayId).catch((e) => (console.warn('Повтор не завантажено', e), null)) : null;
   const replayCars = () => [car, ...opponents.map((o) => o.car)];
   // Телекамери повтору (race/replayCameras.ts) — `Track/<траса>_cameras.scn`; у повторі — типова камера.
-  const camText = replay ? await tryText(`Track/${t}_cameras.scn`) : null;
+  // Живий заїзд — теж: після фінішу оригінал перемикає на них (режим 0x14, `0x416310`).
+  const camText = replay || (race && !opts.net && !missionRun && !testDrive) ? await tryText(`Track/${t}_cameras.scn`) : null;
   tvCams = camText ? new ReplayCameraDirector(parseReplayCameras(camText)) : null;
   if (tvCams && !tvCams.set.cameras.length) tvCams = null;
-  if (tvCams) camMode = 'tv';
+  if (tvCams && replay) camMode = 'tv';
   const recorder = race && !replay && !missionRun ? new ReplayRecorder(1 + opponents.length) : null;
   let replayTick = 0;
+  // Після фінішу як в оригіналі (race/postRace.ts, ui/billboards.ts, ui/replayPanel.ts): живий заїзд ще 5–10 с
+  // телекамерою, далі — повтор (`&post=1`), поверх нього табло підсумків, потім панель повтору.
+  const postFlow = !!recorder && !opts.net && !testDrive;
+  /** Живий заїзд після фінішу гравця (телекамера); перехід у повтор уже почато. */
+  let postLive = false;
+  let postGone = false;
+  const post: PostRace | null = replay && params.has('post') ? loadPostRace(replayId!) : null;
+  let postShown = false;
+  /** Програвання: швидкість і пауза (панель повтору). */
+  let replaySpeed = 1;
+  let replayHold = false;
+  let boards: Billboards | null = null;
+  let replayPanel: ReplayPanel | null = null;
+  const postKey = (e: KeyboardEvent) => {
+    if ((e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter') && boards?.active) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) boards.skip();
+    }
+  };
+  if (post) {
+    document.body.classList.add('nfs5-replaying');
+    const touchUi = coarsePointer() || params.has('touch');
+    boards = createBillboards(source, {
+      touch: () => touchUi,
+      hints: touchUi ? { exit: '', next: 'торкніться — далі' } : { exit: 'Esc — вихід', next: 'пробіл — продовжити' },
+      onEmpty: () => replayPanel?.show(),
+      sfxVolume: volumes().sound,
+    });
+    replayPanel = createReplayPanel(source, {
+      camera: nextCamera,
+      restart: () => {
+        replayTick = 0;
+        tvCams?.reset();
+        camInit = false;
+      },
+      pause: () => (replayHold = !replayHold),
+      speed: (v) => (replaySpeed = v),
+      summary: () => {
+        replayPanel?.hide();
+        boards?.show(postBoards(post, false));
+      },
+      // Повтор уже в «повторах заїздів» (race/replay.ts) — кнопка лише повідомляє.
+      save: () => undefined,
+      exit: () => exit(),
+    }, () => touchUi);
+    window.addEventListener('keydown', postKey, true);
+    // У повторі табло HUD не малюються (`0x425950`).
+    for (const el of [hud, raceHud, msg, lookHud?.element]) if (el) el.style.display = 'none';
+  }
+  /** Живий заїзд скінчився (`0x417010`): дані табло — у sessionStorage, далі сторінка повтору з `&post=1`. */
+  const goPostReplay = () => {
+    const r = race!;
+    const st = r.standings();
+    const me = r.racers.find((x) => x.player)!;
+    const total = r.laps * r.length;
+    const player = currentPlayerName() || 'Ви';
+    const rows = st.map((x) => {
+      const oi = opponents.findIndex((o) => o.car === x.car);
+      const time = x.finish ?? predictTime(r.raceTime, x.progress, total);
+      return {
+        name: x.player ? player : x.name,
+        car: x.player ? carLabel(record?.name ?? opts.car) : (oppCarLabels[oi] ?? ''),
+        best: r.path.loop ? x.best : null,
+        time,
+        ...(x.finish === null ? { predicted: true } : {}),
+      };
+    });
+    const records = loadRecords(t, !!opts.reverse);
+    const recordRow = me.finish === null ? -1 : records.findIndex((e) => Math.abs(e.time - me.finish!) < 1e-6 && e.player === currentPlayerName());
+    const p: PostRace = {
+      replay: replaySaved!, loop: r.path.loop, place: st.indexOf(me) + 1, rows,
+      mode: opts.grid !== undefined && !opts.era ? 'Виліт' : 'Одиночна гра', records, recordRow,
+    };
+    savePostRace(p);
+    const u = new URL(location.href);
+    u.searchParams.set('replay', replaySaved!);
+    u.searchParams.set('post', '1');
+    location.href = u.toString();
+  };
   /** Кроків запису після фінішу гравця (−1 — ще не фінішував). */
   let replayTail = -1;
   let replaySaved: string | null = null;
@@ -2090,8 +2188,25 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';
+    // Після фінішу як в оригіналі: телекамера, через 5–10 с — повтор із табло підсумків (goPostReplay). Повтор не
+    // збережено (за 3 с після межі) — запасний шлях: таблиця й «далі».
+    if (postFlow && me.finish !== null && !(r.raceTime - me.finish > POST_MAX + 3 && !replaySaved)) {
+      if (!postLive) {
+        postLive = true;
+        if (tvCams) {
+          camMode = 'tv';
+          tvCams.reset();
+          camInit = false;
+        }
+      }
+      if (!postGone && replaySaved && postRaceDue(me.finish, r.raceTime, r.done)) {
+        postGone = true;
+        goPostReplay();
+      }
+      return;
+    }
     // Тест-драйв: підсумків немає (0x426c90) — через 3 с після фінішу назад у меню (ГІПОТЕЗА: оригінал на фініші не розібрано).
-    // Після фінішу (race/finishFlow.ts): таблиця й кнопка «далі» в меню; тест-драйв — вихід.
+    // Мережа й запасний шлях (race/finishFlow.ts): таблиця й кнопка «далі» в меню; тест-драйв — вихід.
     const stage = finishStage({ testDrive: !!testDrive, finish: me.finish, raceTime: r.raceTime, allDone: r.done });
     if (stage === 'exit' && !shownResults) {
       shownResults = true;
@@ -2388,8 +2503,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     // Мережевий заїзд пауза не зупиняє: інакше своя машина перестала б іти в мережу (як HT2).
+    if (post && !postShown) {
+      postShown = true;
+      boards?.show(postBoards(post, true));
+    }
+    boards?.update(dt);
     if (!paused || opts.net) {
-      acc += dt;
+      acc += dt * (replay ? (replayHold ? 0 : replaySpeed) : 1);
       while (acc >= STEP) {
         tick();
         acc -= STEP;
