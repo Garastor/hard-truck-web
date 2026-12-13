@@ -2446,7 +2446,11 @@ export async function runFrontEnd(
       toggle: (acc) => {
         const g = acc.replace('QUICKFIX.', '') as Group | 'OVERALL';
         if (quickfix.has(g)) quickfix.delete(g);
-        else quickfix.add(g);
+        // Як 0x50f3f0: поки стоїть «ЗАГАЛОМ», прапорці груп зняті (ремонт усього й так їх охоплює).
+        else if (g === 'OVERALL') {
+          quickfix.clear();
+          quickfix.add(g);
+        } else if (!quickfix.has('OVERALL')) quickfix.add(g);
       },
       press,
       text: (it) => {
@@ -2497,7 +2501,9 @@ export async function runFrontEnd(
             // Нокаут: «нова серія» — лише коли серія триває.
             (it !== KO_NEW || (!!ko && !ko.outcome && ko.quick === (name === 'qknockout'))) &&
             // Гравці: «видалити» — коли є кого.
-            (it.name !== 'ID_REMOVEBUTTON' || !!profile()),
+            (it.name !== 'ID_REMOVEBUTTON' || !!profile()) &&
+            // Ремонт: червона смуга рядка `ID_BAR<ГРУПА>` — лише з прапорцем «ремонт» цього рядка (0x50f3f0 → 0x50d910).
+            (name !== 'repair' || !it.name?.startsWith('ID_BAR') || quickfix.has(it.name.slice(6) as Group | 'OVERALL')),
       enabled: (it) =>
         !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size) &&
         // Повтори: «дивитися» й «вилучити» — коли є що.
