@@ -961,6 +961,17 @@ interface PageCanvases {
 }
 
 /** Записати RGBA w×h у сторінку (x, y) — як putImageData (без змішування), з обрізанням. */
+/**
+ * Місце картинки FSH на сторінці машини. Поля позиції знакові: −1 у файлі — 0xFFFF (eas3 `fro` — задня стінка автобуса,
+ * `whe`), 0x0FFF (550), −6…−15 (928, 959, eas4/6/7, подряпини `*D.fsh`) — картинка трохи вилазить за край сторінки.
+ * `fsh.ts` лишає 10 молодших біт (у меню й трасах старші біти — інше), тож тут 512…1023 — від'ємні: сторінки машин не
+ * більші за 256. Без цього такі картинки лягали за межі сторінки, і на їхньому місці лишалась прозора пустка (скарга
+ * 2026-12-13: «автобус трафіку має прозорі панелі»).
+ */
+export function pagePos(v: number): number {
+  return v >= 0x200 ? v - 0x400 : v;
+}
+
 function putPixels(page: Uint8Array, pw: number, ph: number, px: ArrayLike<number>, w: number, h: number, x: number, y: number): void {
   for (let r = 0; r < h; r++) {
     const yy = y + r;
@@ -975,7 +986,12 @@ function putPixels(page: Uint8Array, pw: number, ph: number, px: ArrayLike<numbe
 /** Прочитати прямокутник сторінки. */
 function getPixels(page: Uint8Array, pw: number, x: number, y: number, w: number, h: number): Uint8ClampedArray {
   const out = new Uint8ClampedArray(w * h * 4);
-  for (let r = 0; r < h; r++) out.set(page.subarray(((y + r) * pw + x) * 4, ((y + r) * pw + x + w) * 4), r * w * 4);
+  for (let r = 0; r < h; r++) {
+    // Картинка може вилазити за край сторінки (pagePos): за краєм — прозоро.
+    const yy = y + r, x0 = Math.max(0, x), x1 = Math.min(pw, x + w);
+    if (yy < 0 || yy * pw * 4 >= page.length || x1 <= x0) continue;
+    out.set(page.subarray((yy * pw + x0) * 4, (yy * pw + x1) * 4), (r * w + x0 - x) * 4);
+  }
   return out;
 }
 
@@ -1060,7 +1076,7 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
       if (paintable) paintPixels(px, bands);
       // Номери (0x444880): номерний знак і гоночний номер — текстом по центру картинки.
       const sec = paint ? tpg.ini.get(`file${i + 1}.${im.name.trim().toLowerCase()}`) : undefined;
-      const at = { page: f.page, x: im.x, y: im.y, w: im.width, h: im.height };
+      const at = { page: f.page, x: pagePos(im.x), y: pagePos(im.y), w: im.width, h: im.height };
       const rect = { x: 0, y: 0, w: im.width, h: im.height };
       if (sec?.get('license') === '1' && paint?.license && kit?.license) {
         const [font, text] = [kit.license, paint.license];
@@ -1070,7 +1086,7 @@ function pageCanvases(crp: Crp, tpg: Tpg, shared: Map<string, Fsh>, style: TpgSt
         const [font, text, color] = [kit.raceDecal, raceNumberText(paint.raceNumber!), raceDecalColor(paint)];
         decals.push({ ...at, draw: (d, w) => drawFfnText(d, w, rect, font, text, color) });
       }
-      putPixels(page, pw, ph, px, im.width, im.height, im.x, im.y);
+      putPixels(page, pw, ph, px, im.width, im.height, at.x, at.y);
     }
     filled[f.page] = true;
   });
@@ -1134,7 +1150,7 @@ function scratchComposer(tpg: Tpg, pages: PageCanvases, fsh: Fsh, look: CarLook)
     const page = im.extra[0];
     if (!pages.data[page] || !pages.textures[page]) continue;
     const list = byPage.get(page) ?? [];
-    list.push({ im, x: im.x, y: im.y, zone, threshold: im.extra[1] });
+    list.push({ im, x: pagePos(im.x), y: pagePos(im.y), zone, threshold: im.extra[1] });
     byPage.set(page, list);
   }
   if (!byPage.size) return null;
