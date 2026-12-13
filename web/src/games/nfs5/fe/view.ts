@@ -4,6 +4,7 @@
  * в межах кількох пікселів). Випадний список ComboBox — під кнопкою, як в оригіналі (`dropList.ts`); модальний список —
  * лише для власних запитань порту.
  */
+import { isPanBackground, listPan, panOf } from './dragScroll';
 import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
 import { H, RAIL_BAR_EXTRA, RAIL_BAR_TOP, W, type DrawState, type Hit, type RailArea } from './screen';
@@ -52,6 +53,8 @@ const RAIL_MIN_W = 80;
 const SIDE_DROP_W = 420;
 /** Поріг кліку над 3D-сценою, css-пікселі: далі — перетягування камери гаража (ВІДСТУП, прохання користувача). */
 const TAP_SLOP = 12;
+/** Поріг тягнення списку, css-пікселі (fe/dragScroll.ts): менше — дотик, далі — прокрутка. */
+const PAN_SLOP_CSS = 8;
 
 export class FeView {
   readonly canvas: HTMLCanvasElement;
@@ -181,6 +184,7 @@ export class FeView {
     this.canvas.addEventListener('pointerup', this.onUp);
     this.canvas.addEventListener('pointercancel', () => {
       this.down = null;
+      listPan.cancel();
       if (this.down3d?.drag) this.scene3d?.release?.();
       this.down3d = null;
     });
@@ -220,7 +224,7 @@ export class FeView {
     const since = now - this.lastDraw;
     // −2 мс: rAF на 60 Гц приходить через 16,6 мс — кадр на 30 к/с через раз, а не через два.
     if (since < 1000 / fps - 2) return;
-    const wanted = this.animated || now < this.hotUntil || this.drop !== null;
+    const wanted = this.animated || now < this.hotUntil || this.drop !== null || listPan.gliding(now / 1000);
     if (!wanted && since < 1000 / (this.animatedSlow ? SLOW_FPS : IDLE_FPS) - 2) return;
     this.lastDraw = now;
     this.animated = false;
@@ -491,6 +495,12 @@ export class FeView {
       h.hit.drag(x, y, 0);
       return;
     }
+    // Список, що тягнеться пальцем (fe/dragScroll.ts): поки не зрушив за поріг — звичайний дотик.
+    if (listPan.down(panOf(h?.hit), y, e.timeStamp / 1000)) {
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {}
+    }
     this.down = h;
     this.hover = h?.hit.item ?? null;
     this.down3d = h ? null : { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, drag: false };
@@ -513,6 +523,10 @@ export class FeView {
     }
     if (this.drop) return this.drop.move(x, y, e.pointerType === 'mouse');
     if (this.dragHit) return this.dragHit.drag!(x, y, 1);
+    if (listPan.move(y, e.timeStamp / 1000, PAN_SLOP_CSS / this.rect.s)) {
+      this.down = null;
+      return;
+    }
     // Над сценою (не над кнопкою): рух далі за поріг кліку — перетягування камери, а не натискання.
     const d3 = this.down3d;
     if (d3 && this.scene3d?.drag && (d3.drag || Math.hypot(e.clientX - d3.x, e.clientY - d3.y) >= TAP_SLOP)) {
@@ -564,8 +578,10 @@ export class FeView {
       }
       return;
     }
+    if (listPan.up(y, e.timeStamp / 1000)) return;
     const d = this.down;
     this.down = null;
+    if (isPanBackground(d?.hit)) return;
     const d3 = this.down3d;
     this.down3d = null;
     if (d3?.drag) this.scene3d?.release?.();
