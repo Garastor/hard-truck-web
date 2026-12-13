@@ -2704,7 +2704,7 @@ export async function runFrontEnd(
         const [x, y] = name === 'compare' ? [left ? o.cx - o.rx : o.cx, o.cy - o.ry] : layPair(sl.item, 'pos') ?? [0, 0];
         const [w, h] = name === 'compare' ? [o.rx, o.ry] : layPair(sl.item, 'size') ?? [0, 0];
         sl.view3d.background = name === 'compare' ? COMPARE_BG : 0x000000;
-        sl.view3d.fill = name === 'used' ? 1.5 : 1;
+        sl.view3d.fill = 1;
         sl.view3d.rect = { x: r.x + x * r.s, y: r.y + y * r.s, w: w * r.s, h: h * r.s };
         showSlot(sl);
       }

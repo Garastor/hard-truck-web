@@ -127,9 +127,9 @@ export class Car3d {
       built.glares.joints = built.joints;
     }
     const car = built.group;
-    const box = new THREE.Box3().setFromObject(car);
-    const c = box.getCenter(new THREE.Vector3());
-    car.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));
+    // Центр і низ — за видимою геометрією (`seatOnFloor`): `Box3.setFromObject` бере й сховані вузли (рівні деталізації,
+    // кисті водія, відблиски) — у 356 центр зсувався на 4 м, і машина оберталась далеко збоку від свого місця.
+    const box = seatOnFloor(car);
     if (this.current) {
       this.current.removeFromParent();
       dispose(this.current);
