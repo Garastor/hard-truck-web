@@ -47,7 +47,7 @@ import {
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
 } from './career';
 import {
-  ACCESSOR_KEY, GEAR_ROWS, RANGE, driveTuning, fraction, gearText, gearValue, setFraction, step, stepGear, value, valueText,
+  ACCESSOR_KEY, GEAR_ROWS, driveTuning, fraction, gearText, gearValue, setFraction, step, stepGear, valueText,
   type Tuning,
 } from './tuning';
 import {
@@ -2786,12 +2786,10 @@ export async function runFrontEnd(
       if (r.kind === 'head') {
         g.fillStyle = '#b00000';
         g.fillRect(x, ry - 1, iw, row - 1);
-        g.fillStyle = '#ffbb00';
-        g.fillRect(x + 2, ry + 1, 9, 9);
-        g.fillStyle = '#b00000';
-        g.fillRect(x + 4, ry + 5, 5, 1);
-        if (!r.open) g.fillRect(x + 6, ry + 3, 1, 5);
-        smallFont.draw(g, r.text, x + 16, ry + 1, '#ffffff');
+        // Розгорнути/згорнути — `min4`/`pls4` (15×13, weeicons #11/#12; *гіпотеза*: їхнє місце в коді не знайдено).
+        const tog = wee(r.open ? WEE.treeOpen : WEE.treeClosed);
+        if (tog) g.drawImage(tog, x, ry - 1, 13, 12);
+        smallFont.draw(g, r.text, x + 17, ry + 1, '#ffffff');
         hits.push({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.toggle });
         return;
       }
@@ -2816,19 +2814,19 @@ export async function runFrontEnd(
     });
     if (scroll) {
       const h = vis * row;
-      const ax = x + bw - 12;
-      const tri = (ty: number, up: boolean, on: boolean) => {
-        g.fillStyle = on ? '#ffbb00' : 'rgba(0,0,0,0.25)';
-        g.beginPath();
-        if (up) {
-          g.moveTo(ax + 1, ty + 9); g.lineTo(ax + 10, ty + 9); g.lineTo(ax + 5.5, ty + 2);
-        } else {
-          g.moveTo(ax + 1, ty + 2); g.lineTo(ax + 10, ty + 2); g.lineTo(ax + 5.5, ty + 9);
-        }
-        g.fill();
+      const ax = x + bw - 14;
+      // Смуга прокрутки списків (0x4db530): жолоб 0x80FEDD81, стрілки `ARup`/`A2up` (16×13) з weeicons.
+      g.fillStyle = 'rgba(254,221,129,0.5)';
+      g.fillRect(ax, y, 14, h);
+      const arrowImg = (i: number, ay: number, on: boolean) => {
+        const img = wee(i);
+        if (!img) return;
+        g.globalAlpha = on ? 1 : 0.35;
+        g.drawImage(img, ax, ay, 14, 13);
+        g.globalAlpha = 1;
       };
-      tri(y, true, top > 0);
-      tri(y + h - 11, false, top + vis < rows.length);
+      arrowImg(WEE.up, y, top > 0);
+      arrowImg(WEE.down, y + h - 13, top + vis < rows.length);
       const page = Math.max(1, vis - 2);
       hits.push({ x: ax - 2, y, w: 14, h: h / 2, item: it, help: '', run: () => listTop.set(key, Math.max(0, top - page)) });
       hits.push({ x: ax - 2, y: y + h / 2, w: 14, h: h / 2, item: it, help: '', run: () => listTop.set(key, top + page) });
@@ -2924,17 +2922,15 @@ export async function runFrontEnd(
     else delete o.tuning;
     saveCareer(cs);
   };
-  const arrow = (g: CanvasRenderingContext2D, x: number, y: number, left: boolean) => {
-    g.fillStyle = '#ffbb00';
-    g.beginPath();
-    if (left) {
-      g.moveTo(x + 9, y + 2); g.lineTo(x + 3, y + 6.5); g.lineTo(x + 9, y + 11);
-    } else {
-      g.moveTo(x + 3, y + 2); g.lineTo(x + 9, y + 6.5); g.lineTo(x + 3, y + 11);
-    }
-    g.fill();
+  /** Картинка `weeicons.fsh` за номером (кнопки ± `min1…3`/`pls1…3`, бігунок `SLnr/SLhi/SLin`, `min4/pls4`, прокрутка). */
+  const wee = (i: number) => getShapes('weeicons.fsh')?.get(i)?.canvas ?? null;
+  const WEE = { minus: 0, plus: 3, knob: 8, knobHover: 34, treeOpen: 11, treeClosed: 12, up: 19, down: 22 };
+  /** Кнопка ± (`CarSettingButton.ctr`): `min1/pls1` звичайна, `min2/pls2` під курсором (номери — з макета). */
+  const plusMinus = (g: CanvasRenderingContext2D, x: number, y: number, plus: boolean, hot: boolean) => {
+    const img = wee((plus ? WEE.plus : WEE.minus) + (hot ? 1 : 0));
+    if (img) g.drawImage(img, x, y);
   };
-  const drawSetup = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
+  const drawSetup = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[], st: DrawState) => {
     const o = ownedCar();
     if (!o) return;
     const acc = it.props.get('accessor') ?? '';
@@ -2943,24 +2939,10 @@ export async function runFrontEnd(
       const key = ACCESSOR_KEY[acc];
       if (!key) return;
       const w = Number(it.props.get('width') ?? 90);
-      const r = RANGE[key];
-      const changed = Math.abs(value(o.tuning, key) - r.stock) > 1e-9;
-      g.fillStyle = 'rgba(0,0,0,0.6)';
-      g.fillRect(x, y + 5, w, 3);
-      // Риска — заводське значення.
-      g.fillStyle = '#888';
-      g.fillRect(Math.round(x + 3 + ((r.stock - r.min) / (r.max - r.min)) * (w - 6)) - 0.5, y + 2, 1, 9);
+      // Шкала — картинка макета (`bar`, weeicons #6, під повзунком); доріжка прозора; бігунок `SLnr`/`SLhi` 6×11.
       const kx = x + fraction(o.tuning, key) * (w - 6);
-      // Світла панель: повзунок і значення — темні, змінене — червоне.
-      g.fillStyle = changed ? '#c00000' : '#202020';
-      g.fillRect(Math.round(kx), y + 1, 6, 11);
-      // Значення — на плашці посередині повзунка (у макеті для нього місця немає).
-      const t = valueText(o.tuning, key);
-      const tw = smallFont.measure(t) + 6;
-      const tx = Math.round(kx + 3 < x + w / 2 ? x + w - tw : x);
-      g.fillStyle = 'rgba(235,235,235,0.9)';
-      g.fillRect(tx, y + 1, tw, 11);
-      smallFont.draw(g, t, tx + 3, y + 3, changed ? '#c00000' : '#101010');
+      const knob = wee(st.hover === it ? WEE.knobHover : WEE.knob);
+      if (knob) g.drawImage(knob, Math.round(kx), y + 1);
       hits.push({
         x, y: y - 3, w, h: 19, item: it, help: '',
         run: (fx) => setTuning((tt) => setFraction(tt, key, fx)),
@@ -2971,7 +2953,8 @@ export async function runFrontEnd(
       const key = ACCESSOR_KEY[acc];
       if (!key) return;
       const up = it.props.get('helptext') === '1032';
-      arrow(g, x, y, !up);
+      const img = wee(Number(it.props.get(st.hover === it ? 'selindex' : 'nonselindex') ?? (up ? WEE.plus : WEE.minus)));
+      if (img) g.drawImage(img, x, y);
       hits.push({ x: x - 3, y: y - 3, w: 18, h: 19, item: it, help: help(up ? 1032 : 1033), run: () => setTuning((t) => step(t, key, up ? 1 : -1)) });
       return;
     }
@@ -2981,8 +2964,9 @@ export async function runFrontEnd(
         const row = n;
         const ry = y + [84, 0, 14, 28, 42, 56, 70, 97][n];
         const v = gearValue(o.tuning, n);
-        arrow(g, x, ry, true);
-        arrow(g, x + 55, ry, false);
+        // Кнопки gearratio.lay: «−» у (0, рядок), «+» у (55, рядок; для Gear0/Gear7 — на 1 вище).
+        plusMinus(g, x, ry, false, false);
+        plusMinus(g, x + 55, n === 0 || n === 7 ? ry - 1 : ry, true, false);
         const t = gearText(v);
         smallFont.draw(g, t, Math.round(x + 35 - smallFont.measure(t) / 2), ry + 2, v ? '#c00000' : '#101010');
         for (const d of [-1, 1]) {
@@ -3050,7 +3034,7 @@ export async function runFrontEnd(
       case 'NFS5.CarSettingSlider':
       case 'NFS5.CARSETTINGBUTTON':
       case 'NFS5.PANEL':
-        drawSetup(g, it, x, y, hits);
+        drawSetup(g, it, x, y, hits, st);
         break;
       case 'NFS5.ShowcasePicture': {
         // Чверті світлини: 128×90 ліва верхня, 127×90 права, 128×91 ліва нижня, 127×91 права; дві світлини — по черзі.
