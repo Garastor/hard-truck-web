@@ -15,7 +15,7 @@ import { parseFsh, type FshImage } from '../formats/fsh';
 import { feePath } from '../fe/assets';
 import { FeFont } from '../fe/font';
 import { initSfx, playSfx } from '../fe/sfx';
-import { FONT_BUTTON, FONT_TITLE, HUD_H, HUD_W, OPEN_TIME, PANEL, SFX_OVERLAY, drawCorner, drawHudPanel, layoutHud, type HudView } from './hudPanel';
+import { CORNER_MARGIN, FONT_BUTTON, FONT_TITLE, HUD_H, HUD_W, OPEN_TIME, PANEL, SFX_BUTTON, SFX_OVERLAY, drawCorner, drawHudPanel, hudPoint, layoutHud, type HudView } from './hudPanel';
 
 export interface TableBoard {
   kind: 'table';
@@ -78,7 +78,7 @@ const imageCanvas = (im: FshImage, tint?: string): HTMLCanvasElement => {
 
 export function createBillboards(
   source: FileSource,
-  opts: { touch: () => boolean; hints: BillboardHints; onEmpty: () => void; sfxVolume?: number },
+  opts: { touch: () => boolean; hints: BillboardHints; onEmpty: () => void; onExit?: () => void; sfxVolume?: number },
 ): Billboards {
   const canvas = document.createElement('canvas');
   canvas.className = 'nfs5-boards';
@@ -122,6 +122,8 @@ export function createBillboards(
     .catch(() => undefined);
 
   let queue: Board[] = [];
+  /** Кнопки нижньої смуги (телефон), у кадрі 640×480. */
+  let buttons: { id: 'exit' | 'next'; x: number; y: number; w: number; h: number }[] = [];
   /** Час поточного табло, с; друге (після медалі) — накладається. */
   let t = 0;
   let view: HudView = { scale: 1, ox: 0, oy: 0 };
@@ -178,6 +180,23 @@ export function createBillboards(
     });
     // Підказки — у нижній смузі (18100 ліворуч, 18101 праворуч).
     if (fontTitle) {
+      // Телефон: куточки нижньої смуги — кнопки (червоні, як HButtonVisual меню): «меню» ліворуч, «далі» праворуч.
+      buttons = [];
+      if (opts.touch()) {
+        const by = y + h - PANEL.bandBottom + 2, bh = PANEL.bandBottom - 4;
+        const box = (text: string, side: 'left' | 'right', id: 'exit' | 'next') => {
+          if (!text) return;
+          const w = fontTitle!.measure(text) + 16;
+          const x = side === 'left' ? PANEL.x + CORNER_MARGIN - 8 : PANEL.x + PANEL.w - CORNER_MARGIN + 8 - w;
+          g.fillStyle = 'rgb(188,0,0)';
+          g.fillRect(x, by, w, bh);
+          g.fillStyle = 'rgba(255,255,255,0.35)';
+          g.fillRect(x, by, w, 1);
+          buttons.push({ id, x, y: by, w, h: bh });
+        };
+        box(opts.hints.exit, 'left', 'exit');
+        box(opts.hints.next, 'right', 'next');
+      }
       drawCorner(g, fontTitle, opts.hints.exit, 'bottom', 'left', y, h);
       drawCorner(g, fontTitle, opts.hints.next, 'bottom', 'right', y, h);
     }
@@ -231,6 +250,14 @@ export function createBillboards(
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // Кнопка «меню» (телефон) — вихід; решта табло (і «далі») — наступне табло.
+    const [px, py] = hudPoint(canvas, view, e.clientX, e.clientY);
+    const hit = buttons.find((b) => px >= b.x - 6 && px <= b.x + b.w + 6 && py >= b.y - 8 && py <= b.y + b.h + 8);
+    if (hit?.id === 'exit' && opts.onExit) {
+      playSfx(SFX_BUTTON);
+      opts.onExit();
+      return;
+    }
     api.skip();
   });
 

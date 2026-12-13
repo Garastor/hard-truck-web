@@ -1363,7 +1363,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   input.onCommand = (c: DriveCommand) => {
     // Повтор після гонки: Esc/P — вихід у меню (`0x415110`, підказка 18100), не пауза.
-    if (c === 'pause' && post) return exit();
+    if (c === 'pause' && (post || postLive)) return exit();
     if (c === 'camera') {
       // Під час стартового прольоту клавіша камери не діє (`0x465a60`).
       if (flyover) return;
@@ -1446,7 +1446,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     initMusic(source);
     // Музика в гонці — свій рівень (audio/mixer.ts), на виході — знову рівень меню.
     setMusicVolume(mixLevels().raceMusic);
-    void playMusic('race');
+    // Сторінка повтору після фінішу — музика перемоги чи поразки (як у живому заїзді на фініші).
+    const pp = params.has('post') && params.get('replay') ? loadPostRace(params.get('replay')!) : null;
+    void playMusic(pp ? (pp.place === 1 ? 'win' : 'lose') : 'race');
   }
   const endMusic = (won: boolean) => {
     if (musicOn) void playMusic(won ? 'win' : 'lose');
@@ -1551,8 +1553,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const touchUi = coarsePointer() || params.has('touch');
     boards = createBillboards(source, {
       touch: () => touchUi,
-      hints: touchUi ? { exit: '', next: 'торкніться — далі' } : { exit: 'Esc — вихід', next: 'пробіл — продовжити' },
+      hints: touchUi ? { exit: 'меню', next: 'далі' } : { exit: 'Esc — вихід', next: 'пробіл — продовжити' },
       onEmpty: () => replayPanel?.show(),
+      onExit: () => exit(),
       sfxVolume: volumes().sound,
     });
     replayPanel = createReplayPanel(source, {
@@ -2161,7 +2164,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       `<div>${fmt(me.finish ?? r.raceTime)}</div>` + (me.best !== null ? `<div>найкраще ${fmt(me.best)}</div>` : ''));
     // Коментатор (як оригінал): відлік; на перетині лінії кола (кільце, не фініш) — коло, місце/відрив, найкраще
     // коло, останнє коло; посеред кола — мовчить; після фінішу — підсумок місця.
-    if (commentator) {
+    if (commentator && !replay) {
       const cd = r.started ? 0 : Math.ceil(COUNTDOWN - r.time);
       if (cd !== said.count && cd <= 3 && !testDrive) commentator.countdown(cd);
       said.count = cd;
@@ -2171,7 +2174,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         said.best = me.best;
         commentator.lapLine({ done: me.lapsDone, laps: r.laps, cars: st.length, place, gap: raceGap(me, r.racers.filter((x) => x !== me)), speed: me.car.speed, bestLap: best });
       }
-      if (me.finish !== null && !said.finished) {
+      // Після фінішу як в оригіналі підсумок місця звучить на сторінці повтору разом із медаллю.
+      if (me.finish !== null && !said.finished && !postFlow) {
         said.finished = true;
         commentator.finish(place, st.length);
       }
@@ -2506,6 +2510,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (post && !postShown) {
       postShown = true;
       boards?.show(postBoards(post, true));
+    }
+    // Підсумок місця диктора — з медаллю (коментатор вантажиться асинхронно — коли буде готовий, у перші 3 с).
+    if (post && !said.finished && commentator && postShown) {
+      said.finished = true;
+      commentator.finish(post.place, post.rows.length);
     }
     boards?.update(dt);
     if (!paused || opts.net) {

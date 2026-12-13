@@ -37,10 +37,24 @@ export function layoutHud(canvas: HTMLCanvasElement, touch: boolean): HudView {
   const ch = window.innerHeight;
   canvas.width = Math.round(cw * dpr);
   canvas.height = Math.round(ch * dpr);
-  const s = touch ? Math.min(cw / (PANEL.w + 20), ch / (PANEL.h + 12)) : Math.min(cw / HUD_W, ch / HUD_H);
+  // Телефон: панель — на весь екран, але поза бровкою й заокругленими кутами (env(safe-area-inset-*)).
+  const [l, r, t, b] = touch ? safeInsets() : [0, 0, 0, 0];
+  const aw = cw - l - r, ah = ch - t - b;
+  const s = touch ? Math.min(aw / (PANEL.w + 20), ah / (PANEL.h + 12)) : Math.min(cw / HUD_W, ch / HUD_H);
   const cx = touch ? PANEL.x + PANEL.w / 2 : HUD_W / 2;
   const cy = touch ? PANEL.y + PANEL.h / 2 : HUD_H / 2;
-  return { scale: s * dpr, ox: (cw / 2 - cx * s) * dpr, oy: (ch / 2 - cy * s) * dpr };
+  return { scale: s * dpr, ox: (l + aw / 2 - cx * s) * dpr, oy: (t + ah / 2 - cy * s) * dpr };
+}
+
+/** Відступи безпечної зони екрана (бровка, кути) у CSS px: ліво, право, верх, низ. */
+function safeInsets(): [number, number, number, number] {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  document.body.append(probe);
+  const cs = getComputedStyle(probe);
+  const v = [cs.paddingLeft, cs.paddingRight, cs.paddingTop, cs.paddingBottom].map((x) => parseFloat(x) || 0) as [number, number, number, number];
+  probe.remove();
+  return v;
 }
 
 /** Точка екрана (CSS px) → кадр 640×480. */
@@ -87,7 +101,7 @@ export function drawHudPanel(g: CanvasRenderingContext2D, k: number, title: stri
 }
 
 /** Відступ напису від бокового краю рамки (заголовок оригіналу: правий край 561 = 570 − 9). */
-const CORNER_MARGIN = PANEL.x + PANEL.w - TITLE.right;
+export const CORNER_MARGIN = PANEL.x + PANEL.w - TITLE.right;
 
 /**
  * Напис у кутку рамки: верхня смуга — по центру заголовка оригіналу (y 89), нижня — по центру смуги; один відступ
