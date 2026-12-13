@@ -10,6 +10,7 @@
  */
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
+import { parsePer, pickPersonalities } from '../formats/per';
 import type { DriveOptions } from '../drive';
 import type { DrivePaint } from '../driveUrl';
 import type { Bindings, Choice, DrawState, Hit } from '../fe/screen';
@@ -232,6 +233,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     }
   };
 
+  /** Господар уже читає водіїв ботів (повторне «старт» тим часом — без дії). */
+  let starting = false;
   const startRace = () => {
     if (!session?.host) return;
     if (session.players.size < 2) return say(NET_OWN.needGuest);
@@ -243,7 +246,18 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     const list = session.setup.botCars;
     const carId = session.setup.botCar ?? session.me.car?.carId ?? 0;
     const bots: NetBot[] = Array.from({ length: n }, (_, k) => ({ carId: list?.length ? list[k % list.length] : carId, color: k }));
-    void begin(session.start(bots));
+    // Водії ботів (особистість і ім'я) — як у швидких перегонах: випадково без повторів з групи складності.
+    const host = session;
+    if (!n) return void begin(host.start(bots));
+    if (starting) return;
+    starting = true;
+    void source.read('FEData/Data/nfs5.per').then(parsePer).catch(() => []).then((per) => {
+      starting = false;
+      if (session !== host) return;
+      const group = Math.max(0, Math.min(2, host.setup.difficulty ?? 1));
+      pickPersonalities(per, group, n).forEach((p, k) => (bots[k].driver = p.id));
+      void begin(host.start(bots));
+    });
   };
 
   /** Заїзд мережевої гри: меню геть, їзда на цій сторінці; суперники — інші гравці в порядку номерів. */
@@ -298,6 +312,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
       // Без фарби — з палітри запису за кольором і місцем (зерно однакове в усіх), як у суперників одиночної гри.
       opponentPaints: others.map((p) => fallback(p).paint) as DrivePaint[],
       // Деталі машин гравців — їхній вигляд (боти — заводські, без деталей).
+      // Водії: гравці — без особистості (-1, ведуть себе самі), боти — від господаря (їхні імена в усіх однакові).
+      opponentDrivers: [...others.map(() => -1), ...bots.map((b) => (Number.isInteger(b.driver) ? b.driver! : -1))],
       opponentParts: [...others.map((p) => (Array.isArray(fallback(p).parts) ? fallback(p).parts!.filter(Number.isInteger).slice(0, 20) : [])), ...bots.map(() => [])],
       grid: mine + 1,
       // Складність — для водія ботів (веде їх лише господар).
