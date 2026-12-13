@@ -81,6 +81,8 @@ export interface NetBot {
   carId: number;
   /** Номер кольору (`opponentColors`): з ним фарба суперника однакова в усіх (зерно — номер і місце). */
   color: number;
+  /** Водій — `id` запису `nfs5.per` (особистість і ім'я, race/opponentNames.ts); роздає господар. */
+  driver?: number;
 }
 
 /** Номер першого бота в пакетах машин (гравці — 0…7). */

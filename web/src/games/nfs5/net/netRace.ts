@@ -72,7 +72,8 @@ export class NetRace implements DriveNet {
     private readonly bots: NetBot[] = [],
   ) {
     this.others = players.filter((p) => p.id !== session.myId);
-    this.names = [...this.others.map((p) => p.name), ...bots.map((_, k) => `Бот ${k + 1}`)];
+    // Боти — без імені тут: його дає особистість водія (race/opponentNames.ts, `NetBot.driver`), однакову в усіх.
+    this.names = [...this.others.map((p) => p.name), ...bots.map(() => '')];
     this.ownList[0].id = session.myId;
   }
 
@@ -95,7 +96,7 @@ export class NetRace implements DriveNet {
       if (!racer || !o) return;
       const id = BOT_ID + k;
       racer.ghost = ghost;
-      racer.name = this.names[i];
+      racer.name = this.names[i] || racer.name;
       if (this.session.host) {
         const s = emptyState();
         this.hostBots.push({ id, racer, car: o.car, s, finishSent: false });

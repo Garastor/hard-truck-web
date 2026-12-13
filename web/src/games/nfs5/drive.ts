@@ -49,6 +49,7 @@ import { opponentPaint, plateText, seededRandom } from './fe/paint';
 import { initMusic, pauseMusic, playMusic, resumeMusic, setMusicVolume, stopMusic, volumes } from './fe/music';
 import { mixLevels, raceBuses } from './audio/mixer';
 import { startDirection } from './race/startDir';
+import { opponentNames } from './race/opponentNames';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
@@ -769,7 +770,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Суперники (етап 3): машина з меню (`opponentCarId`) чи та сама, що в гравця, різні кольори фарби; водій —
   // race/driver.ts з найбільшою швидкістю з `.ais`.
-  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number; rider: RiderState; skids: CarSkids | null }
+  interface Opponent { car: Car; root: THREE.Group; wheelNodes: THREE.Object3D[]; light: CarLight; fx: CarFx; look: CarScene; dmgSum: number; rider: RiderState; skids: CarSkids | null;
+    /** Ім'я суперника (race/opponentNames.ts): водій `nfs5.per` → `festrings.loc`; у мережі — ім'я гравця. */
+    name: string }
   const opponents: Opponent[] = [];
   const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
@@ -861,7 +864,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       oc.human = false;
       // Суперники — на повній моделі гравця (опора на «липкий» елемент, вертикаль, кузов): в оригіналі щотік AI —
       // `0x40ca20` → `0x49fd30`/`0x49f160` і вертикаль `0x49bd40` → `0x499a70`, як у людини.
-      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc, opp.tpg.ini.get('header'), 0.5, oppLook.style ?? opp.style, nightTrack), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null });
+      opponents.push({ car: oc, root, wheelNodes: g.wheelNodes, light: sc.light, fx: makeFx(opp.crp, sc, opp.tpg.ini.get('header'), 0.5, oppLook.style ?? opp.style, nightTrack), look: sc, dmgSum: 0, rider: riderState(oc), skids: skidMarks?.car(opp.sim.tireWidth) ?? null, name: '' });
     }
   }
   // Трафік (race/traffic.ts): машини епохи гравця — до 1975 р. «Eden», далі «EAS» (ГІПОТЕЗА); не на skidpad.
@@ -1019,6 +1022,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const id = opts.opponentDrivers?.[i];
     return (id !== undefined ? perAll.find((p) => p.id === id) : undefined) ?? randomPers[i];
   });
+  const oppNames = await opponentNames(source, personalities);
+  opponents.forEach((o, i) => (o.name = opts.net?.names[i] || oppNames[i]));
   const perChosen = personalities.filter(Boolean);
   // Задані особистості — ділене за ними самими (група може бути будь-яка).
   const perNormUsed = opts.opponentDrivers?.length && perChosen.length ? perChosen.reduce((s, p) => s + p.skill[3], 0) / perChosen.length : perNorm;
@@ -1035,7 +1040,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const style = { lane: i % 2 ? 0.35 : -0.35, latAcc: o.car.p.grip * 9.8 * (0.5 + 0.08 * difficulty), pace: 0.92 + 0.04 * difficulty, vmax: oppAi[i]?.speed[0],
         // Сила події множить SKILL (не ділене): слабша подія — повільніші суперники.
         personality: personalities[i] && { skill: personalities[i].skill.map((v) => v * oppSkill), range: personalities[i].range, norm: perNormUsed } };
-      race.add(o.car, opts.net?.names[i] ?? `Суперник ${i + 1}`, false, new SliceDriver(opponentPath(i), style));
+      race.add(o.car, o.name, false, new SliceDriver(opponentPath(i), style));
     });
     const sp = spots[opponents.length];
     car.place(ground, sp.x, sp.y, sp.z, sp.dx, sp.dz);
