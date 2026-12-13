@@ -6,6 +6,7 @@
  */
 import { POINTS, standing, type ActiveEvent } from '../fe/career';
 import { formatTime, type RecordEntry } from '../fe/records';
+import { carName } from '../formats/trackRecords';
 import type { TrnEvent } from '../formats/trn';
 import type { Board, TableBoard } from '../ui/billboards';
 
@@ -160,10 +161,10 @@ export function postBoards(p: PostRace, withMedal: boolean): Board[] {
   if (p.records.length) {
     out.push({
       kind: 'table',
-      // Оригінал на кільці показує рекорди кола (18158); порт зберігає час усього заїзду — тож «Рекорд траси» (18133).
-      title: 'Рекорд траси',
+      // Кільце — рекорди кола (18158), спринт — траси (18133); список — один на трасу, як `nfs5.trk` оригіналу.
+      title: p.loop ? 'Рекорд кола' : 'Рекорд траси',
       columns: [{ label: '№', w: 40 }, { label: "ІМ'Я", w: 100 }, { label: 'АВТО', w: 120 }, { label: 'ЧАС', w: 100 }],
-      rows: p.records.slice(0, 8).map((r, i) => [PLACE(i), r.player, r.car.replace(/^'\d+\s*/, ''), formatTime(r.time)]),
+      rows: p.records.slice(0, 8).map((r, i) => [PLACE(i), r.player, carName(r.car), formatTime(r.time)]),
       ...(p.recordRow >= 0 ? { highlight: p.recordRow } : {}),
     });
   }

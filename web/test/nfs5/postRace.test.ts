@@ -58,7 +58,7 @@ describe('NFS5: табло підсумків', () => {
     expect(boards).toHaveLength(2);
     const rec = boards[1];
     if (rec.kind !== 'table') throw new Error('не таблиця');
-    expect(rec.title).toBe('Рекорд траси');
+    expect(rec.title).toBe('Рекорд кола');
     expect(rec.rows[0]).toEqual(['1-й', 'Гравець', '911', '3:12.00']);
     expect(rec.highlight).toBe(0);
   });

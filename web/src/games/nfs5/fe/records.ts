@@ -53,6 +53,27 @@ export function addRecord(track: string, reverse: boolean, entry: RecordEntry): 
   return place + 1;
 }
 
+/**
+ * Усі рекорди порту за трасою (обидва напрямки разом — оригінал тримає один список на трасу) — для `nfs5.trk`
+ * (formats/trackRecords.ts).
+ */
+export function recordsByTrack(): Map<string, RecordEntry[]> {
+  const out = new Map<string, RecordEntry[]>();
+  for (const [key, list] of Object.entries(readAll())) {
+    if (!Array.isArray(list)) continue;
+    const track = key.split(':')[0];
+    out.set(track, [...(out.get(track) ?? []), ...list]);
+  }
+  return out;
+}
+
+/** Підмінити рекорди траси (імпорт `nfs5.trk` оригіналу — у список «уперед»). */
+export function replaceRecords(track: string, reverse: boolean, list: RecordEntry[]): void {
+  const all = readAll();
+  all[recordKey(track, reverse)] = [...list].sort((a, b) => a.time - b.time).slice(0, MAX);
+  writeAll(all);
+}
+
 export function clearRecords(track: string, reverse: boolean): void {
   const all = readAll();
   delete all[recordKey(track, reverse)];

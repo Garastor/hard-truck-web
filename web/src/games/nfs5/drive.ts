@@ -57,6 +57,7 @@ import { createBillboards, type Billboards, type Board } from './ui/billboards';
 import { createReplayPanel, type ReplayPanel } from './ui/replayPanel';
 import { RESULT_KEY, loadCareer, type RaceResult } from './fe/career';
 import { parseTrn } from './formats/trn';
+import { carName, mergeRecords, readTrackRecords } from './formats/trackRecords';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
 import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
@@ -778,7 +779,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const opponents: Opponent[] = [];
   /** Назви машин суперників (табло підсумків, race/postRace.ts) — без року. */
   const oppCarLabels: string[] = [];
-  const carLabel = (name: string) => name.replace(/^'\d+\s*/, '').trim();
+  const carLabel = (name: string) => carName(name).trim();
   const race = (oppWanted > 0 || missionRace || testDrive) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
     : null;
@@ -1583,6 +1584,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     for (const el of [hud, raceHud, msg, lookHud?.element]) if (el) el.style.display = 'none';
   }
   /** Живий заїзд скінчився (`0x417010`): дані табло — у sessionStorage, далі сторінка повтору з `&post=1`. */
+  const trkDefaults = postFlow
+    ? await source.read('FEData/Data/nfs5.trk').then(readTrackRecords).catch(() => null)
+    : null;
   // Події кар'єри (`nfs5.trn`) — для табло заліку після заїзду.
   const careerEvents = opts.era && postFlow
     ? await source.read('FEData/Data/nfs5.trn').then(parseTrn).catch(() => null)
@@ -1610,8 +1614,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const total = r.laps * r.length;
     const player = currentPlayerName() || 'Ви';
     const rows = postRows(r);
-    const records = loadRecords(t, !!opts.reverse);
-    const recordRow = me.finish === null ? -1 : records.findIndex((e) => Math.abs(e.time - me.finish!) < 1e-6 && e.player === currentPlayerName());
+    // Рекорди: порту + заводські оригіналу (`FEData/Data/nfs5.trk`) — 8 найкращих, як список траси в оригіналі.
+    const records = mergeRecords(loadRecords(t, !!opts.reverse), trkDefaults?.get(t.toLowerCase()) ?? []);
+    const mine = r.path.loop ? me.best : me.finish;
+    const recordRow = mine === null || usedAutopilot ? -1 : records.findIndex((e) => Math.abs(e.time - mine) < 1e-6 && e.player === currentPlayerName());
     const p: PostRace = {
       replay: replaySaved!, loop: r.path.loop, place: st.indexOf(me) + 1, rows,
       mode: opts.grid !== undefined && !opts.era ? 'Виліт' : 'Одиночна гра', records, recordRow,
@@ -1746,7 +1752,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         recorded = true;
         // Рекорд траси (fe/records.ts) — лише якщо гравець їхав сам, без автопілота.
         if (!testDrive) writeResult(true);
-        if (!usedAutopilot) addRecord(t, opts.reverse, { player: currentPlayerName(), car: record?.name.replace(/^'/, '') ?? opts.car, time: me.finish, date: Date.now() });
+        // Кільце — найкраще коло (рекорд кола оригіналу, 18158), спринт — час заїзду (formats/trackRecords.ts).
+        const recTime = race.path.loop ? me.best : me.finish;
+        if (!usedAutopilot && recTime !== null) addRecord(t, opts.reverse, { player: currentPlayerName(), car: record?.name.replace(/^'/, '') ?? opts.car, time: recTime, date: Date.now() });
       }
       for (const r of race.racers) {
         if (r.remote) continue;
