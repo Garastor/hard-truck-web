@@ -897,6 +897,16 @@ export class Car {
     const up = [0, 1, 0];
     const road = n ? this.plane(up) : -Infinity;
     this.vertical(n, road, up);
+    // Трафік кінематичний і малюється на дорозі (висота з `race/traffic.ts`), тож кузов не злітає: на гребені
+    // вертикаль `0x49a900` зберігала набрану швидкість угору, кузов відривався, кути в польоті застигали (машина
+    // «стояла горизонтально» на схилі), а після приземлення ніс бив униз. Притискаємо кузов до дороги.
+    if (n && this.clearance > 0.005) {
+      this.pos[1] -= this.clearance;
+      this.vel[1] = Math.min(this.vel[1], 0);
+      this.clearance = 0;
+      this.onGround = true;
+      this.rearAir = false;
+    }
     this.lastLong = (speed - this.carrySpeed) / STEP;
     this.lastLat = 0;
     this.carrySpeed = speed;

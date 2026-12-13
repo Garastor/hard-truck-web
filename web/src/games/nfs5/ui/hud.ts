@@ -3,6 +3,7 @@ import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
 import { parseFfn } from '../formats/ffn';
 import { FeFont } from '../fe/font';
 import type { CarGauges, DialSpec } from '../formats/carGauges';
+import { mapRoads } from './minimapRoads';
 
 /**
  * Табло заїзду з `GameData/DashHud` за оригіналом (re/notes/nfs5/look.md §6ж, §6и, §6х; реверс 0x41e170, 0x41c740,
@@ -249,7 +250,8 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     tach: { face: pick(tach, opts.gauges.tach.style), under, needle: pick(needleT, opts.gauges.tach.needle), cap: pick(needleT, 5), spec: opts.gauges.tach },
     speed: { face: pick(speed, sSpec.style), under, needle: pick(needleS, sSpec.needle), cap: pick(needleS, 5), spec: sSpec },
   };
-  const map = opts.slices && opts.slices.length >= 6 ? simplify(opts.slices) : null;
+  // Дороги — окремими частинами, без прямих між кінцями сегментів (ui/minimapRoads.ts).
+  const map = opts.slices && opts.slices.length >= 6 ? mapRoads(opts.slices) : null;
 
   const canvas = document.createElement('canvas');
   canvas.className = 'nfs5-dash';
@@ -325,7 +327,7 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 1 / k;
     ctx.beginPath();
-    for (let i = 0; i < map.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, map[i], map[i + 1]);
+    for (const road of map) for (let i = 0; i < road.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, road[i], road[i + 1]);
     ctx.stroke();
     const icon = (c: HudCar) => {
       // Центр ± пів-габарит ×20 (0x433110) — тобто повні габарити ×20 у масштабі карти (≈12×29 пікс на 120² карті);
@@ -773,11 +775,3 @@ export async function createHud(source: FileSource, opts: HudOptions): Promise<H
   };
 }
 
-/** Ламана траси для мінікарти (≤ ~400 точок, як 0x432230): координати порту (x, z = −z гри). */
-function simplify(slices: Float32Array): Float32Array {
-  const n = slices.length / 3;
-  const step = Math.max(1, Math.floor(n / 400));
-  const out: number[] = [];
-  for (let k = 0; k < n; k += step) out.push(slices[k * 3], -slices[k * 3 + 2]);
-  return new Float32Array(out);
-}
