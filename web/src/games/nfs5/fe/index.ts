@@ -615,6 +615,11 @@ export async function runFrontEnd(
     const c = ownedRec();
     return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
   };
+  /** Деталі машини гаража для вартості (`0x4f8e50`): встановлені й заводські. */
+  const carPartsOf = (o: OwnedCar) => {
+    const c = carById(o.carId);
+    return c ? { installed: installedParts(c, o.parts, assets.parts, stock), stock: installedParts(c, undefined, assets.parts, stock) } : undefined;
+  };
   // Покращення (parts.lay, fe/upgrades.ts): дерево «деталі для машини» / «склад деталей» (як в оригіналі — групи
   // двигун … кузов, гілки згортаються), вибрана деталь, список угод (купівля — мінус, продаж зі складу — плюс).
   type Deal = { p: PartRecord; sell: boolean };
@@ -1318,7 +1323,7 @@ export async function runFrontEnd(
     if (acc === 'UsedCar.Car' && current === 'tdused') return usedRec()?.name ?? '';
     if (acc === 'DealerCar.Car' && current === 'tdnew') return dealerCar()?.name ?? '';
     if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
-    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!, ownedRec(), repairYear())) : '';
+    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!, ownedRec(), repairYear(), carPartsOf(ownedCar()!))) : '';
     const dw = damageWatch(acc);
     if (dw) return acc.endsWith('COST)') ? money(dw.cost) : String(Math.round(dw.cond));
     if (acc === 'UsedCar.Car(CLASSLISTING)') return usedRec() ? classListing(usedRec()!) : '';
@@ -2206,6 +2211,8 @@ export async function runFrontEnd(
       if (cs.cash < cost) return void say(OWN.repairNoCash, 2400);
       cs.cash -= cost;
       o.wear = repaired(o.wear, quickfix);
+      // Ремонт кузова чи всього обнуляє й зони вигляду (0x50f110).
+      if (quickfix.has('COSMETIC') || quickfix.has('OVERALL')) delete o.zones;
       quickfix.clear();
       saveCareer(cs);
       return void say(cost ? `${OWN.repairDone}: ${money(cost)}` : OWN.repairDone);
@@ -2238,7 +2245,7 @@ export async function runFrontEnd(
     }
     if (cb === 'SELLCAR' && cs) {
       const so = cs.garage[cs.current];
-      if (!sellCar(cs, cs.current, so ? sellValue(so, carById(so.carId), repairYear()) : 0)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
+      if (!sellCar(cs, cs.current, so ? sellValue(so, carById(so.carId), repairYear(), carPartsOf(so)) : 0)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
       playSfx(SFX.sell);
       saveCareer(cs);
       return void say(OWN.careerSold);
@@ -2671,7 +2678,7 @@ export async function runFrontEnd(
         const c = ownedRec();
         if (!o || !c) return sl.view3d.hide();
         // Деталі тюнінгу на машині (render/carParts.ts): бампери, спойлери, диски — одразу після встановлення.
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts());
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts(), o.zones ?? null);
       }
       if (acc === 'UsedCar.Car') {
         const u = usedCar();

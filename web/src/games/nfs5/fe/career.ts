@@ -24,7 +24,7 @@ import type { TrnEvent, TrnRace } from '../formats/trn';
 import type { PartRecord } from '../formats/prt';
 import { addRaceWear, stockParts, type Wear } from './repair';
 import { installedParts } from './upgrades';
-import { updateMarket, usedValue, type UsedCar } from './usedCars';
+import { updateMarket, usedValue, type CarParts, type UsedCar } from './usedCars';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -50,6 +50,11 @@ export interface OwnedCar {
   paid: number;
   /** Пошкодження груп вузлів 0…100 (fe/repair.ts); немає — машина ціла. */
   wear?: Wear;
+  /**
+   * 10 зон пошкодження вигляду 0…99 (`car+0x6a8`) — для моделі в гаражі (`NFS5.3DCAR` з `damage=1`). Переходять з
+   * вживаної при купівлі; ремонт кузова («зовнішній вигляд») чи всього — обнуляє. Немає — ціла.
+   */
+  zones?: number[];
   /** Пробіг (оригінал: +3000 за заїзд кар'єри, `+0x698`); немає — 0. */
   miles?: number;
   /** Перемоги машини (`+0x69c`); немає — 0. */
@@ -263,8 +268,8 @@ export function buyCar(s: CareerState, c: CarRecord, color: number, interior = 0
  * відремонтована, продається дорожче (знос −26 % → −1 %), а старі моделі з роками дорожчають. Оригінал продає через
  * ринок (пропозиція — вартість ±3 % після заїзду, `0x4f91c0`); порт продає одразу за вартістю (відступ).
  */
-export const sellValue = (o: OwnedCar, car: CarRecord | undefined, year: number) =>
-  car ? usedValue(car, o.wear, year, o.miles ?? 0, o.wins ?? 0) : 0;
+export const sellValue = (o: OwnedCar, car: CarRecord | undefined, year: number, parts?: CarParts) =>
+  car ? usedValue(car, o.wear, year, o.miles ?? 0, o.wins ?? 0, parts) : 0;
 
 /** Купити вживану машину `k` з ринку: знос переходить у гараж як є. */
 export function buyUsed(s: CareerState, k: number): boolean {
@@ -274,6 +279,7 @@ export function buyUsed(s: CareerState, k: number): boolean {
   // Машина переходить як є (0x4f72d0): знос, пробіг, перемоги.
   s.garage.push({
     carId: u.carId, color: u.color, paid: u.asking, ...(u.wear ? { wear: u.wear } : {}),
+    ...(u.zones?.some((z) => z > 0) ? { zones: [...u.zones] } : {}),
     ...(u.mileage ? { miles: u.mileage } : {}), ...(u.wins ? { wins: u.wins } : {}),
   });
   s.market!.splice(k, 1);
@@ -360,7 +366,9 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
     own.wear = addRaceWear(own.wear, installedParts(rec, own.parts, parts, stockParts(all)), r.damageZones, r.damageNodes);
   }
   // Ринок вживаних машин оновлюється після кожного заїзду кар'єри (реверс: обробник після заїзду).
-  s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars));
+  const stock = parts ? stockParts(all) : undefined;
+  s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars), Math.random,
+    parts ? (c) => installedParts(c, undefined, parts, stock) : undefined);
   const n = a.points.length;
   if (!r.finished) {
     s.news.push(`${trackName(r.track)}: заїзд не завершено — спробуйте ще раз`);
