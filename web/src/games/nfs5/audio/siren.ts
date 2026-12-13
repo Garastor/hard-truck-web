@@ -46,6 +46,13 @@ export class Siren {
   }
 
   stop(): void {
-    for (const v of this.voices) v.src.stop();
+    // Мікрорампа до нуля, потім зупинка — без клацання посеред хвилі.
+    for (const v of this.voices) {
+      const t = v.src.context.currentTime;
+      v.gain.gain.cancelScheduledValues(t);
+      v.gain.gain.setValueAtTime(v.gain.gain.value, t);
+      v.gain.gain.linearRampToValueAtTime(0, t + 0.01);
+      v.src.stop(t + 0.015);
+    }
   }
 }

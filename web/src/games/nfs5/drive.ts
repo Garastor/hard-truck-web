@@ -94,6 +94,7 @@ import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
 import { branchRoute, buildJunctions, type BranchChoice } from './race/junctions';
 import { parseJnc } from './formats/jnc';
+import { leavePage } from './audio/unlock';
 
 export interface DriveOptions {
   /** Ера кар'єри «Еволюція» 1…3 (екран завантаження `era<N>.fsh`, рестарт з паузи не діє); немає — одиночна гра. */
@@ -1352,7 +1353,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const pauseMenu = createPauseMenu(source, {
     resume: () => setPaused(false),
     // В «Еволюції» й нокауті кнопка є, але не діє (як в оригіналі).
-    restart: opts.era || opts.grid !== undefined ? null : () => location.reload(),
+    restart: opts.era || opts.grid !== undefined ? null : () => leavePage(),
     // «Перегляд повтору»: заїзд закінчується (як вихід), запис зберігається, далі — та сама адреса з `&replay=`.
     // У мережі — ні: перехід на іншу адресу рве з'єднання.
     replay: race && !missionRun && !opts.net ? () => void viewReplay() : null,
@@ -1375,7 +1376,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (!replaySaved) return exit();
     const u = new URL(location.href);
     u.searchParams.set('replay', replaySaved);
-    location.href = u.toString();
+    leavePage(u.toString());
   };
   const setPaused = (p: boolean) => {
     if (p === paused) return;
@@ -1667,7 +1668,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const u = new URL(location.href);
     u.searchParams.set('replay', replaySaved!);
     u.searchParams.set('post', '1');
-    location.href = u.toString();
+    leavePage(u.toString());
   };
   /** Кроків запису після фінішу гравця (−1 — ще не фінішував). */
   let replayTail = -1;

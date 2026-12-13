@@ -30,6 +30,7 @@ import { createHud } from './hud';
 import { gameUrl } from '../driveUrl';
 import { parsePrt } from '../formats/prt';
 import { partLooks, partsStyle } from '../render/carParts';
+import { leavePage } from '../audio/unlock';
 
 const STYLE = `
 .nfs5-hud { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px;
@@ -83,7 +84,7 @@ export async function runViewer(ctx: GameContext, source: FileSource): Promise<v
   back.textContent = '← Вихід';
   // Вихід — у меню гри (`/nfs5/` без параметрів), як з їзди.
   back.addEventListener('click', () => {
-    location.href = gameUrl('?nointro');
+    leavePage(gameUrl('?nointro'));
   });
   const pick = document.createElement('select');
   const tracks = document.createElement('optgroup');
