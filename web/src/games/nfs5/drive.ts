@@ -27,6 +27,7 @@ import { useScreenColors } from './render/screenColors';
 import { articleMeshes, articleTransform, parseCrp, type Crp, type CrpArticle } from './formats/crp';
 import { parseAnimDefs, type AnimDef } from './formats/animdefs';
 import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
+import { PropColliders, collectProps } from './physics/propColliders';
 import { CollisionSound, ITEM_SLOTS } from './audio/collisionSound';
 import type { DriveNet } from './net/hooks';
 import { parseFsh, type Fsh } from './formats/fsh';
@@ -1193,6 +1194,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if (hc || Math.hypot(it.pos.x - car.pos[0], it.pos.z - car.pos[2]) < 60) collSound?.hit(ITEM_SLOTS[it.audio] ?? 112, h.player ? h.force : h.force * 0.5);
     }
   };
+  // Тверді предмети (`animdefs` kCylinder/kBox: дерева, колони, камені) — нерухомі перешкоди (physics/propColliders.ts).
+  const props = params.get('props') !== '0' ? new PropColliders(collectProps(crp, animDefs)) : null;
+  const stepProps = () => {
+    for (const c of race ? race.racers.filter((r) => !r.remote).map((r) => r.car) : [car])
+      for (const h of props!.collide(c)) if (c === car || Math.hypot(h.prop.x - car.pos[0], h.prop.z - car.pos[2]) < 60) collSound?.hit(ITEM_SLOTS[h.prop.audio] ?? 112, c === car ? h.force : h.force * 0.5);
+  };
   const smackCam = new THREE.Vector3();
   /** Щокадру: модель за тілом; далі за дальність огляду (як предмети траси) — не малюється. */
   const updateSmack = (viewDistance = Infinity) => {
@@ -1729,6 +1736,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const tick = () => {
     tickCore();
     if (!replay) stepSmack();
+    if (!replay && props?.props.length) stepProps();
   };
   const tickCore = () => {
     if (replay) {
@@ -2629,6 +2637,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     car,
     ground,
     walls,
+    /** Тверді предмети траси (physics/propColliders.ts). */
+    props,
     /** Збивані предмети (physics/smack.ts) і їхні моделі. */
     smack,
     smackViews,
