@@ -15,7 +15,7 @@ import { parseFsh, type FshImage } from '../formats/fsh';
 import { feePath } from '../fe/assets';
 import { FeFont } from '../fe/font';
 import { initSfx, playSfx } from '../fe/sfx';
-import { FONT_BUTTON, FONT_TITLE, OPEN_TIME, PANEL, SFX_OVERLAY, drawHudPanel, layoutHud, type HudView } from './hudPanel';
+import { FONT_BUTTON, FONT_TITLE, OPEN_TIME, PANEL, SFX_OVERLAY, drawCorner, drawHudPanel, layoutHud, type HudView } from './hudPanel';
 
 export interface TableBoard {
   kind: 'table';
@@ -137,12 +137,15 @@ export function createBillboards(
   const drawTable = (b: TableBoard, k: number) => {
     const { y, h } = drawHudPanel(g, k, b.title, fontTitle);
     if (k < 1 || !fontBtn) return;
-    if (b.subtitle) fontBtn.draw(g, b.subtitle, PANEL.x + 12, y + 8, 'rgba(255,255,255,0.85)');
+    // Усі чотири кути рамки — одним шрифтом заголовка, на одному відступі (drawCorner).
+    if (b.subtitle && fontTitle) drawCorner(g, fontTitle, b.subtitle, 'top', 'left', y, h);
     const total = b.columns.reduce((s, c) => s + c.w, 0);
     const x0 = Math.round(PANEL.x + (PANEL.w - total) / 2);
     const y0 = y + PANEL.bandTop + 10;
     const cell = (text: string, x: number, w: number, yy: number, color: string, shadow: boolean) => {
+      // Не влазить — відкидаємо цілі слова з кінця (не обрізаємо посеред слова); одне слово — по літерах.
       let s = text;
+      while (s.includes(' ') && fontBtn!.measure(s) > w - 6) s = s.slice(0, s.lastIndexOf(' '));
       while (s.length > 1 && fontBtn!.measure(s) > w - 6) s = s.slice(0, -1);
       if (shadow) fontBtn!.draw(g, s, x + 4, yy + 1, 'rgba(0,0,0,0.6)');
       fontBtn!.draw(g, s, x + 3, yy, color);
@@ -168,10 +171,10 @@ export function createBillboards(
       });
     });
     // Підказки — у нижній смузі (18100 ліворуч, 18101 праворуч).
-    const hy = y + h - PANEL.bandBottom + Math.round((PANEL.bandBottom - fontBtn.height) / 2);
-    fontBtn.draw(g, opts.hints.exit, PANEL.x + 12, hy, '#ffffff');
-    const nw = fontBtn.measure(opts.hints.next);
-    fontBtn.draw(g, opts.hints.next, PANEL.x + PANEL.w - 12 - nw, hy, '#ffffff');
+    if (fontTitle) {
+      drawCorner(g, fontTitle, opts.hints.exit, 'bottom', 'left', y, h);
+      drawCorner(g, fontTitle, opts.hints.next, 'bottom', 'right', y, h);
+    }
   };
 
   const drawMedal = (b: MedalBoard, time: number) => {

@@ -82,9 +82,20 @@ export function drawHudPanel(g: CanvasRenderingContext2D, k: number, title: stri
   g.fillStyle = 'rgba(20,14,16,0.8)';
   g.fillRect(x - 1, y, 1, h);
   g.fillRect(x + w, y, 1, h);
-  if (fontTitle && title) {
-    const tw = fontTitle.measure(title);
-    fontTitle.draw(g, title, TITLE.right - tw, y + (TITLE.y - PANEL.y) - Math.round(fontTitle.height / 2), '#ffffff');
-  }
+  if (fontTitle && title) drawCorner(g, fontTitle, title, 'top', 'right', y, h);
   return { y, h };
+}
+
+/** Відступ напису від бокового краю рамки (заголовок оригіналу: правий край 561 = 570 − 9). */
+const CORNER_MARGIN = PANEL.x + PANEL.w - TITLE.right;
+
+/**
+ * Напис у кутку рамки: верхня смуга — по центру заголовка оригіналу (y 89), нижня — по центру смуги; один відступ
+ * від краю для всіх чотирьох кутів, щоб написи стояли однаково.
+ */
+export function drawCorner(g: CanvasRenderingContext2D, font: FeFont, text: string, band: 'top' | 'bottom', side: 'left' | 'right', y: number, h: number): void {
+  if (!text) return;
+  const cy = band === 'top' ? y + (TITLE.y - PANEL.y) : y + h - PANEL.bandBottom / 2;
+  const x = side === 'left' ? PANEL.x + CORNER_MARGIN : PANEL.x + PANEL.w - CORNER_MARGIN - font.measure(text);
+  font.draw(g, text, x, Math.round(cy - font.height / 2), '#ffffff');
 }
