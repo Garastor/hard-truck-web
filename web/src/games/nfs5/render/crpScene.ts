@@ -1791,7 +1791,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${look.room ? `${def.blendMode}|${def.lightMul?.join('/')}` : ''}`
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${def.cull === 0}|${look.room ? `${def.blendMode}|${def.lightMul?.join('/')}` : ''}`
         : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
@@ -1824,14 +1824,16 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       // Скло (`CarWindow`) пише глибину: блок стану оригіналу запису глибини не вимикає, а без нього всі вікна (одна злита
       // сітка) змішувались у довільному порядку — непрозора рамка дальнього вікна лягала поверх ближнього скла (кадр 75).
       depthWrite: def?.name === 'CarWindow' || (!glass && !additive),
-      side: THREE.FrontSide,
+      // Обидва боки — за блоком стану матеріалу (`cull` = 0): скло, рамки й салон кабріолета видно й зсередини, зокрема
+      // з опущеним дахом (скарга 2026-12-13, 356 Speedster).
+      side: def?.cull === 0 ? THREE.DoubleSide : THREE.FrontSide,
       ...(additive ? { blending: THREE.AdditiveBlending } : {}),
     });
     // Наліпки й деталі на кузові (зсув глибини < 0: фари, ліхтарі, хром, ручки) — без mip, як оригінал: інакше збоку
     // видно весь квад картинки (сіре тло сторінки під альфа-тестом), а краї рвуться сходинками.
     litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex, (look.room && def?.lightMul) || [1, 1], def?.name === 'CarWindow');
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${additive}|${look.room ? def?.lightMul?.join('/') : ''}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${def?.cull === 0}|${additive}|${look.room ? def?.lightMul?.join('/') : ''}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
     basic.userData.bias = bias;
