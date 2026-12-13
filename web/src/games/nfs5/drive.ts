@@ -60,6 +60,7 @@ import { buildPrecipitation } from './render/precipitation';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
+import { splitOneSided } from './render/crpScene';
 import { parseParticleIni } from './formats/particles';
 import { COP_POOL, Traffic } from './race/traffic';
 import { parseCop } from './formats/cop';
@@ -1082,8 +1083,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !mats.has(m.name)) mats.set(m.name, m);
       if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
     });
+    // Знаки: лице й окремий зворот (той самий квад навпаки) у двобічному матеріалі билися глибиною — знак мерехтів;
+    // такі трикутники — однобічною копією матеріалу (render/crpScene.ts splitOneSided).
+    const doubleSided = (mi: number) => { const mat = crp.materials[mi]; return !!mat && mats.get(`${mat.name} ${mat.texture}`)?.side === THREE.DoubleSide; };
+    const frontCopies = new Map<THREE.Material, THREE.Material>();
     for (const { a, def, tr } of smackArts) {
-      const meshes = articleMeshes(crp, a, 0);
+      const oneSided = new Set<ReturnType<typeof articleMeshes>[number]>();
+      const meshes = splitOneSided(articleMeshes(crp, a, 0), doubleSided, oneSided);
       const body = smackBody(meshes, tr);
       if (!body) continue;
       const M = new THREE.Matrix4().fromArray(tr);
@@ -1092,13 +1098,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const it = smack.add(def.tag, def.audio, def.mass, center, body.quat, body.half);
       // Сітки — у світі порту відносно центру: модель = позиція·(обертання відносно старту).
       const byMat = new Map<number, typeof meshes>();
-      for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
+      for (const m of meshes) { const key = oneSided.has(m) ? -1 - m.material : m.material; byMat.set(key, [...(byMat.get(key) ?? []), m]); }
       const root = new THREE.Group();
       root.position.copy(it.pos);
-      for (const [mi, list] of byMat) {
-        const mat = crp.materials[mi];
-        const material = mat ? mats.get(`${mat.name} ${mat.texture}`) : undefined;
+      for (const [key, list] of byMat) {
+        const mat = crp.materials[key < 0 ? -1 - key : key];
+        let material = mat ? mats.get(`${mat.name} ${mat.texture}`) : undefined;
         if (!material) continue;
+        if (key < 0) {
+          const base = material;
+          material = frontCopies.get(base) ?? base.clone();
+          material.side = THREE.FrontSide;
+          frontCopies.set(base, material);
+        }
         const n = list.reduce((k, m) => k + m.positions.length / 3, 0);
         const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2);
         const withN = list.every((m) => m.normals), withC = list.every((m) => m.colors);
