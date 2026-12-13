@@ -555,12 +555,15 @@ export async function runFrontEnd(
     return list.find((e) => e.index === cs?.selected) ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
   };
   const carById = (id: number) => assets.cars.find((c) => c.id === id);
-  /** Гараж профілю за ерою, класом і роком (`i` — номер у `garage`; невідомі машини — наприкінці). */
-  const garageOrder = () => {
-    const all = (cs?.garage ?? []).map((o, i) => ({ i, o, c: carById(o.carId) }));
-    const known = all.filter((x): x is typeof x & { c: CarRecord } => !!x.c);
-    return [...byEraClass(known, (x) => x.c), ...all.filter((x) => !x.c)];
-  };
+  /** Гараж профілю за ерою, класом і роком (`i` — номер у `garage`; машин, яких немає в nfs5.car, у списку немає). */
+  const garageOrder = () =>
+    byEraClass(
+      (cs?.garage ?? []).flatMap((o, i) => {
+        const c = carById(o.carId);
+        return c ? [{ i, o, c }] : [];
+      }),
+      (x) => x.c,
+    );
   const ownedCar = () => (cs && cs.current >= 0 ? cs.garage[cs.current] : undefined);
   const ownedRec = () => {
     const o = ownedCar();
@@ -932,11 +935,15 @@ export async function runFrontEnd(
         };
       }
       case 'OwnedCars.Car': {
-        // Список гаража — за ерою, класом і роком (не за порядком купівлі); вибір — номер у `garage`.
+        // Список гаража — як «машина» одиночної гри (carsChoice): за ерою, класом і роком, заголовки ер і класів,
+        // квадратик кольору (ВІДСТУП на прохання користувача — однаково з одиночною грою; чи групує гараж оригіналу,
+        // не звірено). Вибір — номер у `garage`.
         const l = garageOrder();
-        return l.length
-          ? { labels: l.map((x) => x.c?.name ?? '?'), index: Math.max(0, l.findIndex((x) => x.i === cs!.current)) }
-          : { labels: [OWN.careerEmptyGarage], index: 0 };
+        if (!l.length) return { labels: [OWN.careerEmptyGarage], index: 0 };
+        return carsChoice(
+          [{ cars: l.map((x) => x.c), marks: l.map((x) => ownedBody(x.o, x.c)) }],
+          Math.max(0, l.findIndex((x) => x.i === cs!.current)),
+        );
       }
       case 'UsedCar.Car': {
         const l = usedList();
