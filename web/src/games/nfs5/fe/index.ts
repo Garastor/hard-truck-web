@@ -2542,7 +2542,8 @@ export async function runFrontEnd(
         // Переїзд між боксами — коли нова машина вже завантажена (як 0x4e93b0: спершу машина, потім переліт); номер
         // запам'ятовується разом із машиною, інакше під час завантаження він уже новий і напрям виходив 0.
         const fresh = !!cs3 && cs3 !== roomDealerCar;
-        const dir = fresh && name === 'dealer' && roomDealerIdx >= 0 ? (Math.sign(di - roomDealerIdx) as -1 | 0 | 1) : 0;
+        // Анімується лише крок ±1 (0x4e8c70): стрибок у списку на кілька машин — миттєво, як в оригіналі.
+        const dir = fresh && name === 'dealer' && roomDealerIdx >= 0 && Math.abs(di - roomDealerIdx) === 1 ? ((di - roomDealerIdx) as -1 | 1) : 0;
         menuRoom.setCar(cs3, cs3, { index: di, dir });
         if (fresh) {
           roomDealerIdx = name === 'dealer' ? di : -1;
