@@ -31,7 +31,8 @@ import { parseLoc, type Loc } from '../formats/loc';
 import { layNum, layPair, type LayItem, type Layout } from '../formats/lay';
 import type { TrackRecord } from '../formats/trackDb';
 import { FeAssets, type FeShapes } from './assets';
-import { Car3d } from './car3d';
+import { fieldBackdrop, Car3d } from './car3d';
+import { usedZones } from './usedCars';
 import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
@@ -2669,7 +2670,7 @@ export async function runFrontEnd(
         const u = usedCar();
         const c = usedRec();
         if (!u || !c || usedView !== 'damage') return sl.view3d.hide();
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, u.color));
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, u.color), [], usedZones(u));
       }
       if (acc === 'DealerCar.Car') {
         const c = dealerCar();
@@ -2706,7 +2707,8 @@ export async function runFrontEnd(
         const [x, y] = name === 'compare' ? [left ? o.cx - o.rx : o.cx, o.cy - o.ry] : layPair(sl.item, 'pos') ?? [0, 0];
         const [w, h] = name === 'compare' ? [o.rx, o.ry] : layPair(sl.item, 'size') ?? [0, 0];
         sl.view3d.background = name === 'compare' ? COMPARE_BG : 0x000000;
-        sl.view3d.fill = name === 'used' ? 1.5 : 1;
+        sl.view3d.fill = 1;
+        sl.view3d.backdrop = fieldBackdrop(layout.items, sl.item);
         sl.view3d.rect = { x: r.x + x * r.s, y: r.y + y * r.s, w: w * r.s, h: h * r.s };
         showSlot(sl);
       }
