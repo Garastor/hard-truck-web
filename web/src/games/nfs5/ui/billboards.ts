@@ -15,7 +15,7 @@ import { parseFsh, type FshImage } from '../formats/fsh';
 import { feePath } from '../fe/assets';
 import { FeFont } from '../fe/font';
 import { initSfx, playSfx } from '../fe/sfx';
-import { FONT_BUTTON, FONT_TITLE, OPEN_TIME, PANEL, SFX_OVERLAY, drawCorner, drawHudPanel, layoutHud, type HudView } from './hudPanel';
+import { FONT_BUTTON, FONT_TITLE, HUD_H, HUD_W, OPEN_TIME, PANEL, SFX_OVERLAY, drawCorner, drawHudPanel, layoutHud, type HudView } from './hudPanel';
 
 export interface TableBoard {
   kind: 'table';
@@ -98,16 +98,22 @@ export function createBillboards(
     source.read(feePath('Art', FONT_BUTTON)).then((b) => (fontBtn = new FeFont(parseFfn(b)))),
     source.read(feePath('Art', FONT_TITLE)).then((b) => (fontTitle = new FeFont(parseFfn(b)))),
   ]).catch(() => undefined);
-  // Медаль: картинки DashHud (позиція — від'ємне поле extra FSH, у кадрі 640×480).
-  type Sprite = { c: HTMLCanvasElement; x: number; y: number };
+  // Медаль: картинки DashHud (лівий верхній кут — від'ємне поле extra FSH, у кадрі 640×480). Усі текстури кіл —
+  // 128×128, але контур і дуга мають кут (246,168), а заливка — (256,176): прямокутник, симетричний щодо центру
+  // кадру (320,240), — 148×144 і 128×128. Тож кожен спрайт розтягуємо на свій симетричний прямокутник — центри
+  // збігаються (ГІПОТЕЗА: функцію малювання медалі не розбирали; з рідним розміром контур з'їжджав на 10×8 пікс).
+  type Sprite = { c: HTMLCanvasElement; x: number; y: number; w: number; h: number };
   const medal: { full?: Sprite; outline?: Sprite; arc?: Sprite; digits: Sprite[] } = { digits: [] };
-  const sprite = (im: FshImage, tint?: string): Sprite => ({ c: imageCanvas(im, tint), x: -im.extra[0], y: -im.extra[1] });
+  const sprite = (im: FshImage, tint?: string, fit = false): Sprite => {
+    const x = -im.extra[0], y = -im.extra[1];
+    return { c: imageCanvas(im, tint), x, y, w: fit ? HUD_W - 2 * x : im.width, h: fit ? HUD_H - 2 * y : im.height };
+  };
   const fsh = (name: string) => source.read(`DashHud/${name}.fsh`).then(parseFsh).then((f) => f.images);
   void Promise.all([fsh('circlefull'), fsh('circleoutline'), fsh('congrats1'), fsh('congrats3'), fsh('congrats4')])
     .then(([full, outline, arc, c3, c4]) => {
-      medal.full = full[0] && sprite(full[0]);
-      medal.outline = outline[0] && sprite(outline[0]);
-      medal.arc = arc[0] && sprite(arc[0]);
+      medal.full = full[0] && sprite(full[0], undefined, true);
+      medal.outline = outline[0] && sprite(outline[0], undefined, true);
+      medal.arc = arc[0] && sprite(arc[0], undefined, true);
       const one = c3.find((i) => i.name.startsWith('1'));
       const two = c4.find((i) => i.name.startsWith('2'));
       const three = c4.find((i) => i.name.startsWith('3'));
@@ -181,7 +187,7 @@ export function createBillboards(
     const a = Math.max(0, Math.min(1, time / MEDAL_FADE, (MEDAL_END - time) / 0.25));
     if (a <= 0) return;
     g.globalAlpha = a;
-    const put = (s?: Sprite) => s && g.drawImage(s.c, s.x, s.y);
+    const put = (s?: Sprite) => s && g.drawImage(s.c, s.x, s.y, s.w, s.h);
     if (medal.full) {
       g.globalAlpha = a * 0.55;
       put(medal.full);
@@ -191,11 +197,11 @@ export function createBillboards(
     if (medal.arc) {
       // Дуга обертається навколо центру кола (ГІПОТЕЗА: у 0x41d050 кут не розбирали).
       const s = medal.arc;
-      const cx = s.x + s.c.width / 2, cy = s.y + s.c.height / 2;
+      const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
       g.save();
       g.translate(cx, cy);
       g.rotate(time * 2.5);
-      g.drawImage(s.c, -s.c.width / 2, -s.c.height / 2);
+      g.drawImage(s.c, -s.w / 2, -s.h / 2, s.w, s.h);
       g.restore();
     }
     put(medal.digits[b.place - 1]);
