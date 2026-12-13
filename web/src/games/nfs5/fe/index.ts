@@ -24,7 +24,7 @@ import type { DriveOptions } from '../drive';
 import type { TestDriveKind } from '../driveUrl';
 import { NFS5_CARS, NFS5_CHRON } from '../files';
 import { parseClr, type ClrColor, type ClrSection } from '../formats/clr';
-import { playerCars, quickRaceCars, type CarRecord } from '../formats/carDb';
+import { byEraClass, playerCars, quickRaceCars, type CarRecord } from '../formats/carDb';
 import { OPPONENT_RULES, OPPONENT_RULE_LABELS, OPPONENT_SLOTS, opponentPool, pickOpponentCars } from '../race/opponentPick';
 import { carSpecs, type CarSpecs } from '../formats/carSpecs';
 import { parseLoc, type Loc } from '../formats/loc';
@@ -455,12 +455,15 @@ export async function runFrontEnd(
   // (zMergedList, «OWNED») — ще ні.
   const quickCars: CarRecord[] = quickRaceCars(assets.cars).filter((c) => models.has(c.crp.toLowerCase()));
   const carIndex = () => Math.max(0, quickCars.findIndex((c) => c.id === s.car));
-  /** Машини гаража профілю з моделями порту: номер у `garage`, запис, машина. */
+  /** Машини гаража профілю з моделями порту: номер у `garage`, запис, машина — за ерою й класом, як заводські. */
   const ownedList = () =>
-    (cs?.garage ?? []).flatMap((o, i) => {
-      const c = assets.cars.find((r) => r.id === o.carId);
-      return c && models.has(c.crp.toLowerCase()) ? [{ i, o, c }] : [];
-    });
+    byEraClass(
+      (cs?.garage ?? []).flatMap((o, i) => {
+        const c = assets.cars.find((r) => r.id === o.carId);
+        return c && models.has(c.crp.toLowerCase()) ? [{ i, o, c }] : [];
+      }),
+      (x) => x.c,
+    );
   /** Вибрана в швидких перегонах машина з гаража (немає — заводська). */
   const pickedOwned = () => (s.owned !== undefined && s.owned !== null ? ownedList().find((x) => x.i === s.owned) : undefined);
   const car = () => pickedOwned()?.c ?? quickCars[carIndex()];
@@ -551,6 +554,12 @@ export async function runFrontEnd(
     return list.find((e) => e.index === cs?.selected) ?? list.find((e) => cs && isOpen(cs, events, e) && !(cs.completed[e.index] > 0)) ?? list[0] ?? null;
   };
   const carById = (id: number) => assets.cars.find((c) => c.id === id);
+  /** Гараж профілю за ерою, класом і роком (`i` — номер у `garage`; невідомі машини — наприкінці). */
+  const garageOrder = () => {
+    const all = (cs?.garage ?? []).map((o, i) => ({ i, o, c: carById(o.carId) }));
+    const known = all.filter((x): x is typeof x & { c: CarRecord } => !!x.c);
+    return [...byEraClass(known, (x) => x.c), ...all.filter((x) => !x.c)];
+  };
   const ownedCar = () => (cs && cs.current >= 0 ? cs.garage[cs.current] : undefined);
   const ownedRec = () => {
     const o = ownedCar();
@@ -921,10 +930,13 @@ export async function runFrontEnd(
           index: Math.max(0, e ? l.indexOf(e) : 0),
         };
       }
-      case 'OwnedCars.Car':
-        return cs?.garage.length
-          ? { labels: cs.garage.map((o) => carById(o.carId)?.name ?? '?'), index: Math.max(0, cs.current) }
+      case 'OwnedCars.Car': {
+        // Список гаража — за ерою, класом і роком (не за порядком купівлі); вибір — номер у `garage`.
+        const l = garageOrder();
+        return l.length
+          ? { labels: l.map((x) => x.c?.name ?? '?'), index: Math.max(0, l.findIndex((x) => x.i === cs!.current)) }
           : { labels: [OWN.careerEmptyGarage], index: 0 };
+      }
       case 'UsedCar.Car': {
         const l = usedList();
         if (!l.length) return null;
@@ -1107,9 +1119,11 @@ export async function runFrontEnd(
       case 'Tournament.Tournament':
         if (cs) cs.selected = eventList()[i]?.index ?? cs.selected;
         break;
-      case 'OwnedCars.Car':
-        if (cs?.garage[i]) cs.current = i;
+      case 'OwnedCars.Car': {
+        const x = garageOrder()[i];
+        if (cs && x) cs.current = x.i;
         break;
+      }
       case 'UsedCar.Car':
         usedIdx = i;
         break;

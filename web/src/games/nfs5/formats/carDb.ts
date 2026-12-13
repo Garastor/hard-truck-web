@@ -128,11 +128,22 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
  * класом і роком (0x4f0f50 / 0x4f1d40). Варіанти моделі не зводяться — кожен запис окремо.
  */
 export function quickRaceCars(cars: CarRecord[]): CarRecord[] {
-  return cars
-    .filter((c) => c.kind === 0 && (c.group === 0 || c.group === 2) && c.name.startsWith("'"))
-    .map((c, i) => ({ c, i }))
+  return byEraClass(
+    cars.filter((c) => c.kind === 0 && (c.group === 0 || c.group === 2) && c.name.startsWith("'")),
+    (c) => c,
+  );
+}
+
+/**
+ * Упорядкувати за ерою, класом і роком машини (рівні — у вихідному порядку). Список меню ставить заголовки ери й
+ * класу щоразу, коли вони змінюються між сусідніми рядками, тож неупорядковані машини (гараж — у порядку купівлі)
+ * давали другу групу «клас 2».
+ */
+export function byEraClass<T>(items: readonly T[], car: (t: T) => CarRecord): T[] {
+  return items
+    .map((t, i) => ({ t, c: car(t), i }))
     .sort((a, b) => a.c.era - b.c.era || a.c.klass - b.c.klass || a.c.year - b.c.year || a.i - b.i)
-    .map((x) => x.c);
+    .map((x) => x.t);
 }
 
 /** Машини, які гравець вибирає в меню: з роком у назві, не копії Factory Driver і не міліція. */
