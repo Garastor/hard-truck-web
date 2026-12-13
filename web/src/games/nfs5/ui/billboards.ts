@@ -159,8 +159,11 @@ export function createBillboards(
       fontBtn!.draw(g, s, x + 3, yy, color);
     };
     let x = x0;
-    g.fillStyle = 'rgba(30,20,22,0.55)';
-    g.fillRect(x0, y0 - 3, total, ROW_H - 2);
+    // Без підписів колонок (повідомлення HInfo) — без смуги заголовка.
+    if (b.columns.some((c) => c.label)) {
+      g.fillStyle = 'rgba(30,20,22,0.55)';
+      g.fillRect(x0, y0 - 3, total, ROW_H - 2);
+    }
     for (const c of b.columns) {
       cell(c.label, x, c.w, y0, 'rgb(250,180,0)', false);
       x += c.w;
@@ -277,7 +280,8 @@ export function createBillboards(
     },
     skip() {
       const b = cur();
-      if (!b) return;
+      // Табло, що не зникає (мережа), пробілом не закривається.
+      if (!b || (b.kind === 'table' && b.sticky)) return;
       // Медаль, під якою вже з'явилась таблиця, — закриває обидві сходинки: спершу медаль.
       if (b.kind === 'medal' && queue[1] && t >= MEDAL_NEXT) {
         queue.shift();
