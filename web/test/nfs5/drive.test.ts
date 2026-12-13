@@ -346,10 +346,20 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     }
     const me = race.racers.find((x) => x.player)!;
     let due: number | null = null;
+    let vFinish = -1;
+    const speeds: number[] = [];
     for (let i = 0; i < 400 / STEP && due === null; i++) {
       race.step(ground, walls, true);
+      if (me.finish !== null) {
+        if (vFinish < 0) vFinish = me.car.forwardSpeed;
+        speeds.push(me.car.forwardSpeed);
+        // Після фінішу газу немає, лише гальма (керування в гравця забрано).
+        if (speeds.length > 1) expect(me.car.controls.throttle).toBe(0);
+      }
       if (postRaceDue(me.finish, race.raceTime, race.done)) due = race.raceTime;
     }
+    expect(vFinish).toBeGreaterThan(15);
+    expect(speeds[speeds.length - 1]).toBeLessThan(vFinish * 0.5);
     expect(me.finish).not.toBeNull();
     expect(race.done).toBe(false);
     expect(due! - me.finish!).toBeGreaterThanOrEqual(POST_MIN);
