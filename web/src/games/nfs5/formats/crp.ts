@@ -60,6 +60,11 @@ export interface CrpMaterial {
    * 1 — SRCALPHA/ONE (адитивне: плями й смуги світла гаража), 2 — ZERO/INVSRCALPHA, 3 — DESTCOLOR/ZERO.
    */
   blendMode?: number;
+  /**
+   * Відсікання блоку стану EAGL (`mt`+0x110, re/notes/nfs5/look.md §6щ): 1 — відсікати зворотні грані,
+   * 0 — малювати обидва боки (скло, рамки й обідки кабріолетів, частина кузова й салону).
+   */
+  cull?: number;
   /** Множники фону й сонця вершинного освітлення `R3DLightLayer` (`mt`+0x12C/+0x130; трубки ламп гаража — 20). */
   lightMul?: [number, number];
 }
@@ -141,6 +146,7 @@ export function parseCrp(raw: Uint8Array): Crp {
           ? {
               specular: v.getFloat32(m.offset + 0x120, true),
               blendMode: v.getInt32(m.offset + 0x10c, true),
+              cull: v.getInt32(m.offset + 0x110, true),
               lightMul: [v.getFloat32(m.offset + 0x12c, true), v.getFloat32(m.offset + 0x130, true)] as [number, number],
             }
           : {}),

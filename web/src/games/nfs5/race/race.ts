@@ -187,10 +187,12 @@ export class Race {
         c.prevQ = c.q;
         continue;
       }
-      if (r.finish !== null && !r.player) {
-        // Після фінішу суперник пригальмовує.
+      if (r.finish !== null) {
+        // Після фінішу машину веде водій (кермо), газу немає — котиться по інерції на гальмах; і гравець: керування в
+        // нього забрано (як в оригіналі — телекамера, за 5–10 с повтор).
         c.controls.throttle = 0;
         c.controls.brake = Math.min(1, c.forwardSpeed / 30);
+        c.controls.handbrake = false;
       }
       c.step(ground, walls);
     }

@@ -38,7 +38,8 @@ import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindin
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import type { FeNet, FeNetFactory } from '../net/hooks';
-import { clearRecords, formatTime, loadRecords } from './records';
+import { clearRecords, formatTime, loadRecords, recordsByTrack, replaceRecords } from './records';
+import { mergeRecords, readTrackRecords, TRACK_RECORD, writeTrackRecords } from '../formats/trackRecords';
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
@@ -1338,9 +1339,24 @@ export async function runFrontEnd(
     // перевіряє розбір (`parseSav`), не розширення. Поле — у документі: iOS Safari інакше може не дати `change`.
     input.style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px;opacity:0';
     document.body.append(input);
+    // Можна вибрати й `nfs5.trk` (рекорди трас оригіналу, formats/trackRecords.ts) — разом із профілем чи окремо.
+    input.multiple = true;
     input.onchange = async () => {
-      const f = input.files?.[0];
+      const files = [...(input.files ?? [])];
       input.remove();
+      const trk = files.find((x) => /\.trk$/i.test(x.name));
+      if (trk) {
+        try {
+          const bytes = new Uint8Array(await trk.arrayBuffer());
+          if (bytes.length % TRACK_RECORD) throw new Error('nfs5.trk: розмір');
+          for (const [track, list] of readTrackRecords(bytes)) replaceRecords(track, false, list);
+          say(OWN.trkImported, 2600);
+        } catch (e) {
+          console.warn('nfs5: рекорди nfs5.trk', e);
+          say(OWN.savBad);
+        }
+      }
+      const f = files.find((x) => x !== trk);
       if (!f) return;
       try {
         const prof = importSav(parseSav(new Uint8Array(await f.arrayBuffer())), { cars: assets.cars, parts: assets.parts, events, missions });
@@ -1371,7 +1387,16 @@ export async function runFrontEnd(
     a.download = savFileName(prof);
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    say(`${OWN.savExported}: ${a.download}`, 2600);
+    // Рекорди трас — окремим `nfs5.trk` (як SaveData оригіналу): заводський файл + рекорди порту, 8 найкращих на трасу.
+    const base = await assets.read('Data', 'nfs5.trk');
+    const mine = recordsByTrack();
+    const lists = new Map([...readTrackRecords(base)].map(([k, v]) => [k, mergeRecords(mine.get(k) ?? [], v)]));
+    const t = document.createElement('a');
+    t.href = URL.createObjectURL(new Blob([writeTrackRecords(base, lists).slice().buffer as ArrayBuffer], { type: 'application/octet-stream' }));
+    t.download = 'nfs5.trk';
+    setTimeout(() => t.click(), 300);
+    setTimeout(() => URL.revokeObjectURL(t.href), 10_000);
+    say(`${OWN.savExported}: ${a.download}, nfs5.trk`, 2600);
   };
   const soon = () => say(OWN.soon, 1400);
 

@@ -186,6 +186,11 @@ export class Car {
   private ticks = 0;
   airTime = 0;
   onGround = true;
+  /**
+   * Задня вісь у повітрі (`DAT_00628f98 = 0` у `0x49f160`: обидва задні колеса з прапорцем `+0x83c` і просвіт > 0,05) —
+   * двигун крутиться вільно, як на нейтралі (`0x49e440`): на трампліні з газом оберти ростуть до обмежувача.
+   */
+  rearAir = false;
   readonly controls: CarControls = { steer: 0, throttle: 0, brake: 0, handbrake: false };
   /** Сумарні сили минулого тіку (бічна, поздовжня), м/с² — для перенесення ваги й кузова. */
   private lastLat = 0;
@@ -415,6 +420,7 @@ export class Car {
     for (const c of this.surf) c.elem = -1;
     for (const b of this.bumps) b.prev = b.next = b.phase = 0;
     this.onGround = true;
+    this.rearAir = false;
     this.gear = 1;
     this.rpm = 0;
     this.shiftTicks = 0;
@@ -451,13 +457,16 @@ export class Car {
       // Записи 114308, 134936: гравець на нейтралі — 2–3 тіки (раніше порт давав людині 10–29 — так оригінал робить
       // лише до 416-го тіку заїзду машинам без прапорця `0x52c & 4`, ГІПОТЕЗА: не гравцю), GT1 на 1-й — 6.
       this.rpm = red + 50;
-      const n = this.gear === 0 || !this.onGround ? 2 + Math.floor(this.random() * 2) : Math.floor(this.random() * 2) + (this.gear + 1) * 3;
+      const n = this.gear === 0 || this.rearAir ? 2 + Math.floor(this.random() * 2) : Math.floor(this.random() * 2) + (this.gear + 1) * 3;
       this.cut = n - 1;
       cutting = true;
       throttle = 0;
     }
     const gi = this.gear + 1;
-    const free = this.gear === 0 || this.shiftTicks > 0;
+    // Вільно (`0x49e440`): нейтраль, перемикання або задня вісь у повітрі (`DAT_00628f98`) — тоді тяги немає, оберти
+    // +250 за тік до газ·(червона + 250), спад −200; після приземлення різницю з колесами знімає зчеплення, що ковзає
+    // (повний момент — поштовх). Задня вісь — і в повнопривідних (оригінал перевіряє лише її).
+    const free = this.gear === 0 || this.shiftTicks > 0 || this.rearAir;
     const target = throttle * (red + (free ? 250 : 100));
     if (free) {
       // Двигун від'єднано: вільні оберти до цілі (+250/тік, спад −200/тік); при перемиканні між передачами —
@@ -598,9 +607,13 @@ export class Car {
         if (vn < 0) for (let k = 0; k < 3; k++) this.vel[k] -= up[k] * vn;
       }
       this.onGround = true;
+      this.rearAir = false;
       this.pos[1] = target;
       this.up.splice(0, 3, ...up);
-    } else this.onGround = false;
+    } else {
+      this.onGround = false;
+      this.rearAir = true;
+    }
 
     const s = Math.sin(this.yaw), co = Math.cos(this.yaw);
     // Осі в площині дороги: уперед — горизонтальне «уперед», спроєктоване на площину; ліво = up × уперед.
@@ -1007,6 +1020,7 @@ export class Car {
       this.roadPrev = null;
       this.clearance = 1;
       this.onGround = false;
+      this.rearAir = true;
       return;
     }
     this.roadPrev = road;
@@ -1032,6 +1046,7 @@ export class Car {
     this.up.splice(0, 3, ...nrm);
     const upn = this.bodyUpDot(nrm);
     this.onGround = wheelTouch >= 2 && upn >= 0.5;
+    this.rearAir = !this.onGround;
     this.wheelAir.fill(false);
     if (cnt) {
       const r = [P[0] / cnt, P[1] / cnt, P[2] / cnt];
@@ -1184,6 +1199,7 @@ export class Car {
       this.roadPrev = null;
       this.clearance = 1;
       this.onGround = false;
+      this.rearAir = true;
       return;
     }
     const vg = this.roadPrev === null ? 0 : (road - this.roadPrev) * 32;
@@ -1230,6 +1246,7 @@ export class Car {
     const air = this.wheelAir;
     const frontAir = air[0] && air[1] && c > 0.05, rearAir = air[2] && air[3] && c > 0.05;
     this.onGround = !(frontAir && rearAir);
+    this.rearAir = rearAir;
   }
 
   /** Орієнтація: площина дороги + рискання, далі тангаж (навколо осі «ліво») і крен (навколо «уперед»). */
