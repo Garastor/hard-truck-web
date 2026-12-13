@@ -673,7 +673,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     // Фари-«віка» (стаття `HeadLight`, суглоб 0x11) — окремим вузлом, щоб їх піднімав PopupLamps.
     extraJoints: POPUP_JOINTS,
     scratches: await loadScratches(opts.car, paint, menuPaint?.colors),
-    lod: carLod,
+    // Машина гравця — завжди ближня модель (рівень 1: двірники, прилади, дзеркало), на прохання користувача: в оригіналі
+    // салон гравця ззовні детальний (двірники видно), правило вибору рівня для гравця не з'ясовано. Суперники й трафік —
+    // за розміром на екрані (render/carLod.ts).
+    lod: false,
     // Без профілю (портрет 8) оригінал садить водія в шоломі в будь-якому режимі; у порту шолом — лише в Factory Driver
     // (прохання користувача), тож поза ним — цивільний водій M01.
     driver: currentProfile()?.picture ?? (driverMode === 'factory' ? 8 : 0),
