@@ -43,7 +43,7 @@ import { mergeRecords, readTrackRecords, TRACK_RECORD, writeTrackRecords } from 
 import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
-  ERAS, SELL_RATE, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
+  ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer,
   buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
 } from './career';
 import {
@@ -52,7 +52,7 @@ import {
 } from './tuning';
 import {
   applyDeal, driveParts, GROUP_TITLE, groupRows, installedParts, installSpare, isRequired, partGroup,
-  partSellPrice, partTitle, shopParts, slotOf, uninstallPart, type PartStock,
+  fitsCar, partSellPrice, partTitle, shopParts, slotOf, uninstallPart, type PartStock,
 } from './upgrades';
 import { inflatedPrice } from './repair';
 import type { PartRecord } from '../formats/prt';
@@ -611,9 +611,13 @@ export async function runFrontEnd(
   let partMapC: Map<number, PartRecord> | null = null;
   const partMap = () => (partMapC ??= new Map(assets.parts.map((p) => [p.id, p])));
   const sget = (id: number) => strings.get(id);
-  const spareParts = () => (ownedCar()?.spare ?? []).map((id) => partMap().get(id)).filter((p): p is PartRecord => !!p);
-  const pstock = (): PartStock => ({ installed: ownedParts().map((p) => p.id), spare: ownedCar()?.spare ?? [] });
-  const isSpare = (id: number) => (ownedCar()?.spare ?? []).includes(id);
+  /** Склад гравця — деталі, сумісні з вибраною машиною. */
+  const spareParts = () => {
+    const c = ownedRec();
+    return c ? (cs?.parts ?? []).map((id) => partMap().get(id)).filter((p): p is PartRecord => !!p && fitsCar(c, p)) : [];
+  };
+  const pstock = (): PartStock => ({ installed: ownedParts().map((p) => p.id), spare: cs?.parts ?? [] });
+  const isSpare = (id: number) => spareParts().some((p) => p.id === id);
   const ownsPart = (id: number) => isSpare(id) || ownedParts().some((p) => p.id === id);
   const selPart = () => (partSel ? partMap().get(partSel.id) ?? null : null);
   const setupPart = () => (setupSel !== null && ownsPart(setupSel) ? partMap().get(setupSel) ?? null : null);
@@ -621,15 +625,16 @@ export async function runFrontEnd(
     const o = ownedCar();
     if (!o) return;
     o.parts = st.installed;
-    if (st.spare.length) o.spare = st.spare;
-    else delete o.spare;
+    if (!cs) return;
+    if (st.spare.length) cs.parts = st.spare;
+    else delete cs.parts;
   };
   const partShop = () => {
     const c = ownedRec();
     return c ? shopParts(c, assets.parts, repairYear()).sort((a, b) => a.price - b.price || a.id - b.id) : [];
   };
   const partPrice = (p: PartRecord) => inflatedPrice(p, repairYear());
-  const partSell = (p: PartRecord) => partSellPrice(partPrice(p), SELL_RATE);
+  const partSell = (p: PartRecord) => partSellPrice(partPrice(p));
   const dealPrice = (d: Deal) => (d.sell ? partSell(d.p) : -partPrice(d.p));
   const cartTotal = () => cart.reduce((t, d) => t + dealPrice(d), 0);
   const signed = (v: number) => (v < 0 ? `-${money(-v)}` : money(v));
@@ -1296,7 +1301,7 @@ export async function runFrontEnd(
     if (acc === 'UsedCar.Car' && current === 'tdused') return usedRec()?.name ?? '';
     if (acc === 'DealerCar.Car' && current === 'tdnew') return dealerCar()?.name ?? '';
     if (acc === 'OwnedCars.Car(PURCHASEPRICE)') return ownedCar() ? money(ownedCar()!.paid) : '';
-    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!)) : '';
+    if (acc === 'OwnedCars.Car(CURRENTVALUE)') return ownedCar() ? money(sellValue(ownedCar()!, ownedRec(), repairYear())) : '';
     const dw = damageWatch(acc);
     if (dw) return acc.endsWith('COST)') ? money(dw.cost) : String(Math.round(dw.cond));
     if (acc === 'UsedCar.Car(CLASSLISTING)') return usedRec() ? classListing(usedRec()!) : '';
@@ -1465,8 +1470,8 @@ export async function runFrontEnd(
   const saveSav = async () => {
     const prof = currentProfile();
     if (!prof) return void say(OWN.playerNeed);
-    const [fac, trn, car] = await Promise.all(['nfs5.fac', 'nfs5.trn', 'nfs5.car'].map((f) => assets.read('Data', f)));
-    const bytes = exportSav(prof, { cars: assets.cars, parts: assets.parts, events, missions, fac, trn, car });
+    const [fac, trn, car, prt] = await Promise.all(['nfs5.fac', 'nfs5.trn', 'nfs5.car', 'nfs5.prt'].map((f) => assets.read('Data', f)));
+    const bytes = exportSav(prof, { cars: assets.cars, parts: assets.parts, events, missions, fac, trn, car, prt });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/octet-stream' }));
     a.download = savFileName(prof);
@@ -2137,12 +2142,13 @@ export async function runFrontEnd(
       const total = cartTotal();
       if (cs.cash + total < 0) return void say(OWN.careerNoCash, 2400);
       cs.cash += total;
-      setStock(applyDeal(pstock(), partMap(), cart.filter((d) => !d.sell).map((d) => d.p), cart.filter((d) => d.sell).map((d) => d.p.id)));
+      const bought = cart.some((d) => !d.sell);
+      setStock(applyDeal(pstock(), cart.filter((d) => !d.sell).map((d) => d.p), cart.filter((d) => d.sell).map((d) => d.p.id)));
       cart = [];
       cartSel = -1;
       partSel = null;
       saveCareer(cs);
-      return void say(`${OWN.partsDeal}: ${signed(total)}`);
+      return void say(`${OWN.partsDeal}: ${signed(total)}${bought ? ` — ${OWN.partsToStock}` : ''}`, bought ? 3200 : 1800);
     }
     if (cb === 'SHOWPARTS' || cb === 'SHOWDAMAGE') return void (usedView = cb === 'SHOWPARTS' ? 'parts' : 'damage');
     if ((cb === 'INSTALLPART' || cb === 'UNINSTALLPART') && cs) {
@@ -2212,7 +2218,8 @@ export async function runFrontEnd(
       return;
     }
     if (cb === 'SELLCAR' && cs) {
-      if (!sellCar(cs, cs.current)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
+      const so = cs.garage[cs.current];
+      if (!sellCar(cs, cs.current, so ? sellValue(so, carById(so.carId), repairYear()) : 0)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
       playSfx(SFX.sell);
       saveCareer(cs);
       return void say(OWN.careerSold);
@@ -2860,7 +2867,7 @@ export async function runFrontEnd(
     rows.push({ kind: 'head', text: strings.get(2550).replace('%s', ownedRec()?.name ?? ''), open: shopOpen, toggle: () => (shopOpen = !shopOpen) });
     if (shopOpen) focus = Math.max(focus, treeItems(rows, partShop(), (p) => p, item('shop', partPrice)));
     rows.push({ kind: 'head', text: strings.get(2551), open: invOpen, toggle: () => (invOpen = !invOpen) });
-    if (invOpen) focus = Math.max(focus, treeItems(rows, [...ownedParts(), ...spareParts()], (p) => p, item('inv', partSell)));
+    if (invOpen) focus = Math.max(focus, treeItems(rows, spareParts(), (p) => p, item('inv', partSell)));
     drawTree(g, it, x, y, hits, 'shop', rows, focus);
   };
   /** Список угод (`Parts.ShoppingList`): купівля — мінус, продаж — плюс, за групами. */

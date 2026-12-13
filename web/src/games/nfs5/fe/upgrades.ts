@@ -129,33 +129,39 @@ export function partTitle(p: PartRecord, str: (id: number) => string): string {
 const REQUIRED_TYPES = new Set([1, 2, 3, 4, 5, 9]);
 export const isRequired = (p: PartRecord) => REQUIRED_TYPES.has(p.type) && (p.type !== 1 || p.name.startsWith('Engine'));
 
-/** Ціна продажу деталі зі складу: частка поточної ціни, як у машин (*гіпотеза*: ціну викупу оригіналу не розібрано). */
-export const partSellPrice = (price: number, rate: number) => Math.round(price * rate);
+/** Ціна продажу зі складу (`0x5182c0`): (100 − пошкодження)% ціни з інфляцією. */
+export const partSellPrice = (pinf: number, damage = 0) => Math.trunc((pinf * (100 - damage)) / 100);
 
-/** Склад машини: встановлені (`installed`) і зняті (`spare`) номери деталей. */
+/** Чи підходить деталь машині (оригінал — список сумісних у записі машини `+0x332`; порт — модель, як крамниця). */
+export const fitsCar = (car: CarRecord, p: PartRecord) => p.model === modelOf(car);
+
+/** Деталі машини (`installed`) і склад гравця (`spare`, спільний для всіх машин). */
 export interface PartStock {
   installed: number[];
   spare: number[];
 }
 
-/**
- * Угода кошика: продані деталі йдуть зі складу, куплені — ставляться на машину, а деталь, яку вони заміняють, іде на
- * склад (*гіпотеза*: в оригіналі куплене лягає на склад і ставиться в налаштуваннях; порт ставить одразу, щоб покупка
- * діяла без зайвого кроку — «встановити» на налаштуваннях повертає зняту).
- */
-export function applyDeal(st: PartStock, byId: Map<number, PartRecord>, bought: PartRecord[], sold: number[]): PartStock {
-  const spare = st.spare.filter((id) => !sold.includes(id));
-  const before = st.installed.map((id) => byId.get(id)).filter((p): p is PartRecord => !!p);
-  const installed = install(before, bought);
-  for (const p of before) if (!installed.includes(p.id) && !spare.includes(p.id)) spare.push(p.id);
-  return { installed, spare };
+/** Без одного входження `id`. */
+const withoutOne = (l: number[], id: number) => {
+  const i = l.indexOf(id);
+  return i < 0 ? l : [...l.slice(0, i), ...l.slice(i + 1)];
+};
+
+/** Угода списку, як в оригіналі: куплене лягає на склад (`0x5183c0`), продане зі складу зникає (`0x5182c0`). */
+export function applyDeal(st: PartStock, bought: PartRecord[], sold: number[]): PartStock {
+  let spare = st.spare;
+  for (const id of sold) spare = withoutOne(spare, id);
+  return { installed: st.installed, spare: [...spare, ...bought.map((p) => p.id)] };
 }
 
 /** Поставити деталь зі складу: заміняє деталь того ж слоту, та йде на склад. */
 export function installSpare(st: PartStock, byId: Map<number, PartRecord>, p: PartRecord): PartStock {
   if (!st.spare.includes(p.id)) return st;
-  const r = applyDeal({ installed: st.installed, spare: st.spare.filter((id) => id !== p.id) }, byId, [p], []);
-  return r;
+  const before = st.installed.map((id) => byId.get(id)).filter((q): q is PartRecord => !!q);
+  const installed = install(before, [p]);
+  const spare = withoutOne(st.spare, p.id);
+  for (const q of before) if (!installed.includes(q.id)) spare.push(q.id);
+  return { installed, spare };
 }
 
 /** Зняти деталь на склад (обов'язкові — ні). */

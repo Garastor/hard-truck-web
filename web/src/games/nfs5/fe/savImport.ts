@@ -118,6 +118,9 @@ function importCareer(s: Sav, d: SavGameData, cars: Map<number, CarRecord>, part
     market.push({ carId: own.carId, color: own.color, asking: i.asking, mileage: i.mileage, wins: i.wins, ...(own.wear ? { wear: own.wear } : {}) });
   }
   c.market = market;
+  // Склад деталей гравця (`PartsMarket`): номер — u32 @0 запису (пошкодження +0x164 порт не зберігає — *відступ*).
+  const stockIds = s.parts.map((r) => new DataView(r.buffer, r.byteOffset, r.byteLength).getUint32(0, true)).filter((id) => parts.has(id));
+  if (stockIds.length) c.parts = stockIds;
   return c;
 }
 

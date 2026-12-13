@@ -270,6 +270,7 @@ export const OWN = {
   partsOwnedTag: 'є',
   partsSellInstalled: 'продати можна лише зняту деталь — зніміть її в налаштуваннях',
   partsDeal: 'угоду виконано',
+  partsToStock: 'куплене — на складі, встановіть у «тюнінгу»',
   partsRemoved: 'деталь знято на склад',
   partsRequired: 'цю деталь не можна зняти — лише замінити іншою',
   setupSaved: 'налаштування збережено',

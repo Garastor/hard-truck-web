@@ -12,6 +12,7 @@ import {
   addRaceWear, carParts, driveWear, stockParts, inflatedPrice, overallDamage, repairCost, repaired, totalCost, valueFactor, GROUPS,
 } from '@nfs5/fe/repair';
 import { sellValue } from '@nfs5/fe/career';
+import type { CarRecord } from '@nfs5/formats/carDb';
 import { NFS5_DIR } from '../gameDirs';
 
 const has = existsSync(join(NFS5_DIR, 'FEData'));
@@ -90,7 +91,10 @@ describe.skipIf(!has)('NFS5 знос і ремонт', () => {
     expect(valueFactor(undefined)).toBe(1);
     expect(valueFactor({ ENGINE: 9 })).toBe(0.99); // загальне 1 → −1 %
     expect(valueFactor(w)).toBe(0.74); // 30 → −26 %
-    expect(sellValue({ carId: 76, color: 0, paid: 10000 })).toBe(7000);
-    expect(sellValue({ carId: 76, color: 0, paid: 10000, wear: w })).toBe(5180);
+    // Продаж — вартість 0x4f8e50 (ціна × коеф[рік], знос −26 % за загальних 30), не ціна купівлі.
+    const car = { price: 10000, valueByYear: undefined } as unknown as CarRecord;
+    expect(sellValue({ carId: 76, color: 0, paid: 1 }, car, 1950)).toBe(9900);
+    expect(sellValue({ carId: 76, color: 0, paid: 1, wear: w }, car, 1950)).toBe(7400);
+    expect(sellValue({ carId: 76, color: 0, paid: 1, miles: 12000, wins: 3 }, car, 1950)).toBe(10000 - 100 - 1500 + 300);
   });
 });

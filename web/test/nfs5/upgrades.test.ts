@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { parsePrt } from '@nfs5/formats/prt';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import {
-  applyDeal, driveParts, groupRows, install, installedParts, installSpare, isRequired, partLabel, partTitle, shopParts, slotOf,
+  applyDeal, driveParts, fitsCar, groupRows, install, installedParts, installSpare, isRequired, partLabel, partSellPrice, partTitle, shopParts, slotOf,
   uninstallPart,
 } from '@nfs5/fe/upgrades';
 import { PART_UK } from '@nfs5/fe/partStrings';
@@ -71,25 +71,28 @@ describe.skipIf(!has)('NFS5 покращення', () => {
     expect(partTitle(p, (id) => PART_UK[id])).toBe('356 Стандартний маховик');
   });
 
-  it('склад: купівля ставить деталь, замінена — на склад; продаж зі складу; встановити й зняти', () => {
+  it('склад гравця, як в оригіналі: куплене — на склад, «встановити» міняє слот, продаж зі складу; зняти', () => {
     const byId = new Map(parts.map((p) => [p.id, p]));
     const car = cars.find((c) => c.id === 97)!;
     const own = installedParts(car, undefined, parts);
     const engine = own.find((p) => slotOf(p) === '1|Engine')!;
     const better = shopParts(car, parts, 1960).find((p) => slotOf(p) === '1|Engine' && p.id !== engine.id)!;
-    let st = applyDeal({ installed: own.map((p) => p.id), spare: [] }, byId, [better], []);
-    expect(st.installed).toContain(better.id);
-    expect(st.spare).toEqual([engine.id]);
-    // Повернути стару — нова йде на склад.
-    st = installSpare(st, byId, engine);
-    expect(st.installed).toContain(engine.id);
+    let st = applyDeal({ installed: own.map((p) => p.id), spare: [] }, [better], []);
+    expect(st.installed).not.toContain(better.id);
     expect(st.spare).toEqual([better.id]);
-    // Продаж зі складу.
-    st = applyDeal(st, byId, [], [better.id]);
+    st = installSpare(st, byId, better);
+    expect(st.installed).toContain(better.id);
+    expect(st.installed).not.toContain(engine.id);
+    expect(st.spare).toEqual([engine.id]);
+    // Продаж зі складу — (100 − пошкодження)% ціни з інфляцією.
+    st = applyDeal(st, [], [engine.id]);
     expect(st.spare).toEqual([]);
+    expect(partSellPrice(1000)).toBe(1000);
+    expect(partSellPrice(1000, 25)).toBe(750);
+    expect(fitsCar(car, better)).toBe(true);
     // Обов'язкове не знімається, необов'язкове — на склад.
-    expect(isRequired(engine)).toBe(true);
-    expect(uninstallPart(st, engine)).toBe(st);
+    expect(isRequired(better)).toBe(true);
+    expect(uninstallPart(st, better)).toBe(st);
     const extra = own.find((p) => !isRequired(p))!;
     const off = uninstallPart(st, extra);
     expect(off.installed).not.toContain(extra.id);

@@ -23,6 +23,7 @@ import type { Profile } from './profiles';
 import { carParts, groupDamage, GROUP_TYPES, GROUPS, stockParts } from './repair';
 import { gearValue, GEAR_ROWS, value as tuningValue, type TuningKey } from './tuning';
 import { installedParts } from './upgrades';
+import { PRT_RECORD } from '../formats/prt';
 import type { SavGameData } from './savImport';
 
 /** Сирі файли гри, з яких збирається профіль. */
@@ -30,6 +31,8 @@ export interface SavRawData extends SavGameData {
   fac: Uint8Array;
   trn: Uint8Array;
   car: Uint8Array;
+  /** `nfs5.prt` — записи складу деталей (`PartsMarket`) копіюються з нього; немає — склад порожній. */
+  prt?: Uint8Array;
 }
 
 const ERA0 = 521;
@@ -103,6 +106,21 @@ function carImage(
   };
 }
 
+/** Склад деталей гравця → записи `PartsMarket`: копії записів `nfs5.prt` (0x168 Б), пошкодження +0x164 — 0. */
+function stockImage(ids: number[], prt: Uint8Array | undefined): Uint8Array[] {
+  if (!prt) return [];
+  const at = new Map<number, number>();
+  const v = new DataView(prt.buffer, prt.byteOffset, prt.byteLength);
+  for (let o = 0; o + PRT_RECORD <= prt.length; o += PRT_RECORD) at.set(v.getUint32(o, true), o);
+  return ids.flatMap((id) => {
+    const o = at.get(id);
+    if (o === undefined) return [];
+    const r = prt.slice(o, o + PRT_RECORD);
+    new DataView(r.buffer).setFloat32(0x164, 0, true);
+    return [r];
+  });
+}
+
 /** Гравець порту → байти `.sav` оригіналу. */
 export function exportSav(p: Profile, d: SavRawData): Uint8Array {
   const recs = new Map(d.cars.map((c) => [c.id, c]));
@@ -139,7 +157,7 @@ export function exportSav(p: Profile, d: SavRawData): Uint8Array {
   const s: Sav = {
     order: ['Missions', 'PartsMarket', 'Tournament', 'PlayerInfo', 'TrackRecords', 'UsedCarMarket', 'Personalities', 'Knockout', 'CDPlayer', 'accessor'],
     missions,
-    parts: [],
+    parts: stockImage(cs?.parts ?? [], d.prt),
     tournament: {
       year, race: 0, event: cs?.selected ?? 0, era: ERA0 + (cs?.era ?? 0), raceNow: -1, eventNow: -1, finished: mainDone ? 1 : 0,
       image: trn,

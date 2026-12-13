@@ -106,6 +106,7 @@ describe.skipIf(!has)('NFS5: експорт гравця порту в проф�
     fac: read('FEData/Data/nfs5.fac'),
     trn: read('FEData/Data/nfs5.trn'),
     car: read('FEData/Data/nfs5.car'),
+    prt: read('FEData/Data/nfs5.prt'),
   });
 
   it('новий гравець — ті самі блоки, що в шаблоні оригіналу (крім імені й налаштувань меню)', () => {
@@ -129,6 +130,16 @@ describe.skipIf(!has)('NFS5: експорт гравця порту в проф�
       const a = importSav(parseSav(read(join('SaveData', f))), d);
       const b = importSav(parseSav(exportSav(a, d)), d);
       expect({ ...b, name: a.name }).toEqual(a);
+    }
+  });
+
+  it.skipIf(!others.length)('склад деталей (PartsMarket): імпорт → експорт дає ті самі записи', () => {
+    const d = raw();
+    for (const f of others) {
+      const src = parseSav(read(join('SaveData', f)));
+      const a = importSav(src, d);
+      expect(a.career?.parts?.length ?? 0).toBe(src.parts.length);
+      expect(parseSav(exportSav(a, d)).parts).toEqual(src.parts);
     }
   });
 

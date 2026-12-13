@@ -22,9 +22,9 @@ import { currentProfile, updateProfile } from './profiles';
 import type { CarRecord } from '../formats/carDb';
 import type { TrnEvent, TrnRace } from '../formats/trn';
 import type { PartRecord } from '../formats/prt';
-import { addRaceWear, stockParts, valueFactor, type Wear } from './repair';
+import { addRaceWear, stockParts, type Wear } from './repair';
 import { installedParts } from './upgrades';
-import { updateMarket, type UsedCar } from './usedCars';
+import { updateMarket, usedValue, type UsedCar } from './usedCars';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -58,8 +58,6 @@ export interface OwnedCar {
   wins?: number;
   /** Встановлені деталі (номери `nfs5.prt`, fe/upgrades.ts); немає — заводський набір. */
   parts?: number[];
-  /** Склад деталей машини — зняті з неї (заміна покупкою, «зняти» в налаштуваннях); немає — порожній. */
-  spare?: number[];
   /** Збережений набір налаштувань («зберегти» / «завантажити» в налаштуваннях). */
   savedTuning?: import('./tuning').Tuning;
   /** Налаштування гаража (fe/tuning.ts); немає — заводські. */
@@ -117,6 +115,11 @@ export interface CareerState {
   selected: number;
   /** Ринок вживаних машин (fe/usedCars.ts); оновлюється після кожного заїзду. */
   market?: UsedCar[];
+  /**
+   * Склад деталей гравця (`PartsMarket` оригіналу, вектор `DAT_0069a0ec`): номери `nfs5.prt`, повтори можливі. Купівля
+   * кладе сюди, «встановити» бере звідси, «зняти» й замінена деталь — сюди; машині показуються сумісні (модель).
+   */
+  parts?: number[];
   /**
    * Щойно закрита ера 0…2 (усі її події пройдено цим заїздом) — меню один раз показує `endofera` (ролик
    * `er<N+2>pc-av.mad`) і стирає поле. Як в оригіналі (0x503ad0 → 0x4d3420): лише після заїзду, що закрив еру.
@@ -244,24 +247,35 @@ export function buyCar(s: CareerState, c: CarRecord, color: number, interior = 0
   return true;
 }
 
-/** Ціна продажу: частка ціни купівлі, зменшена за пошкодженням (як вартість машини в оригіналі). */
-export const sellValue = (o: OwnedCar) => Math.round(o.paid * SELL_RATE * valueFactor(o.wear));
+/**
+ * Ціна продажу — поточна вартість машини, як в оригіналі (`0x4f8e50`, та сама формула, що й ціна вживаної на
+ * ринку): ціна × коеф[рік кар'єри] + поправки за пробіг, знос і перемоги. Тож вживана, куплена побитою й
+ * відремонтована, продається дорожче (знос −26 % → −1 %), а старі моделі з роками дорожчають. Оригінал продає через
+ * ринок (пропозиція — вартість ±3 % після заїзду, `0x4f91c0`); порт продає одразу за вартістю (відступ).
+ */
+export const sellValue = (o: OwnedCar, car: CarRecord | undefined, year: number) =>
+  car ? usedValue(car, o.wear, year, o.miles ?? 0, o.wins ?? 0) : 0;
 
 /** Купити вживану машину `k` з ринку: знос переходить у гараж як є. */
 export function buyUsed(s: CareerState, k: number): boolean {
   const u = s.market?.[k];
   if (!u || s.cash < u.asking) return false;
   s.cash -= u.asking;
-  s.garage.push({ carId: u.carId, color: u.color, paid: u.asking, ...(u.wear ? { wear: u.wear } : {}) });
+  // Машина переходить як є (0x4f72d0): знос, пробіг, перемоги.
+  s.garage.push({
+    carId: u.carId, color: u.color, paid: u.asking, ...(u.wear ? { wear: u.wear } : {}),
+    ...(u.mileage ? { miles: u.mileage } : {}), ...(u.wins ? { wins: u.wins } : {}),
+  });
   s.market!.splice(k, 1);
   s.current = s.garage.length - 1;
   return true;
 }
 
-export function sellCar(s: CareerState, k: number): boolean {
+/** Продати машину `k` за ціною `value` (`sellValue`). */
+export function sellCar(s: CareerState, k: number, value: number): boolean {
   const o = s.garage[k];
   if (!o || s.active?.car === k) return false;
-  s.cash += sellValue(o);
+  s.cash += value;
   s.garage.splice(k, 1);
   if (s.active && s.active.car > k) s.active.car--;
   s.current = s.garage.length ? Math.min(Math.max(0, s.current > k ? s.current - 1 : s.current), s.garage.length - 1) : -1;
