@@ -100,6 +100,8 @@ interface Saved {
   reverse: boolean;
   traffic: number;
   opponents: number;
+  /** Останній вибір суперників (1…7) до «вільної їзди», яка ставить 0, — його повертає вхід у швидкі перегони. */
+  lastOpponents?: number;
   opponentCar: number;
   difficulty: number;
   transmission: number;
@@ -142,7 +144,7 @@ interface Saved {
 }
 
 const DEFAULT: Saved = {
-  car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 3, opponentCar: 0, difficulty: 1,
+  car: 76, color: 0, track: 'alps', reverse: false, traffic: 1, opponents: 7, opponentCar: 0, difficulty: 1,
   transmission: 0, abs: 1, traction: 1, roof: 0, damage: 1,
   pedalsRight: false, steerMode: 'buttons', steerSensitivity: 1, buttonScale: 1, musicVolume: 0.6, soundVolume: 1, camera: 0,
   speedUnits: 'kmh', hudMap: true, hudLayout: 'auto', hudDamage: true, viewDistance: 3, compareCar: 0, koOpponents: 3,
@@ -1852,6 +1854,7 @@ export async function runFrontEnd(
     if (it.name === 'ID_OWN_GAMEFILES') return void reimportGameFiles(ctx);
     if (it === SAV_EXPORT) return void saveSav();
     if (it === FREE) {
+      if (s.opponents > 0) s.lastOpponents = s.opponents;
       s.opponents = 0;
       save(s);
       void show('quick');
@@ -2186,7 +2189,8 @@ export async function runFrontEnd(
       return;
     }
     if (cb === 'SETTYPEQUICKRACE' && s.opponents === 0) {
-      s.opponents = 3;
+      // Після «вільної їзди» — останній вибір гравця, а не типові 3 (користувач: «гра не пам'ятає вибору суперників»).
+      s.opponents = s.lastOpponents || 7;
       save(s);
     }
     const target: Record<string, ScreenName> = {
