@@ -22,21 +22,10 @@ import { parseFfn } from '../formats/ffn';
 import { feePath } from '../fe/assets';
 import { FeFont } from '../fe/font';
 import { initSfx, playSfx } from '../fe/sfx';
+import { FONT_BUTTON, FONT_TITLE, HUD_W, OPEN_TIME, SFX_BUTTON, SFX_OVERLAY, drawHudPanel, hudPoint, layoutHud } from './hudPanel';
 
-const W = 640;
-const H = 480;
-/** Панель і її смуги (знімок: тонована частина з y 101, нижня смуга з 360). */
-const PANEL = { x: 69, y: 74, w: 501, h: 307, bandTop: 27, bandBottom: 21 };
-/** Висота, з якої панель розгортається, і час розгортання (≈5 кадрів оригіналу), с. */
-const OPEN_FROM = 40;
-const OPEN_TIME = 0.09;
-const TITLE = { right: 561, y: 89 };
+const W = HUD_W;
 const BTN = { x: 249, w: 142, h: 19, main: 'rgb(188,0,0)', hover: 'rgb(250,180,0)' };
-const FONT_BUTTON = 'Univers11b.ffn';
-const FONT_TITLE = 'Univers14b.ffn';
-/** Слоти `fesfx.bnk`: поява/зникнення накладки заїзду й кнопки `HButtonVisual`. */
-const SFX_OVERLAY = 4;
-const SFX_BUTTON = 9;
 
 export interface PauseActions {
   resume(): void;
@@ -139,20 +128,9 @@ export function createPauseMenu(source: FileSource, actions: PauseActions, sfxVo
   let page: Page = main;
 
   const layout = () => {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const cw = window.innerWidth;
-    const ch = window.innerHeight;
-    canvas.width = Math.round(cw * dpr);
-    canvas.height = Math.round(ch * dpr);
     // Телефон (є сенсорні кнопки): масштаб — за самою панеллю, на всю висоту екрана, щоб кнопки були під палець
     // (у кадрі 640×480 на 375 px заввишки вони лише 14 px). Інакше — як оригінал: увесь кадр 640×480.
-    const touch = !!document.querySelector('.nfs5-touch');
-    const s = touch ? Math.min(cw / (PANEL.w + 20), ch / (PANEL.h + 12)) : Math.min(cw / W, ch / H);
-    const cx = touch ? PANEL.x + PANEL.w / 2 : W / 2;
-    const cy = touch ? PANEL.y + PANEL.h / 2 : H / 2;
-    scale = s * dpr;
-    ox = (cw / 2 - cx * s) * dpr;
-    oy = (ch / 2 - cy * s) * dpr;
+    ({ scale, ox, oy } = layoutHud(canvas, !!document.querySelector('.nfs5-touch')));
   };
 
   function unfold(): void {
@@ -175,40 +153,8 @@ export function createPauseMenu(source: FileSource, actions: PauseActions, sfxVo
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.setTransform(scale, 0, 0, scale, ox, oy);
     g.imageSmoothingEnabled = true;
-    const { x, w, bandTop, bandBottom } = PANEL;
     const k = Math.min(1, openT / OPEN_TIME);
-    const h = Math.round(OPEN_FROM + (PANEL.h - OPEN_FROM) * k);
-    const y = Math.round(PANEL.y + (PANEL.h - h) / 2);
-    // Тіло: золотаво-кремове (α 0,7) → сіро-блакитне (α 0,5) — реверс; стопи підібрано за знімком (ГІПОТЕЗА).
-    const body = g.createLinearGradient(0, y + bandTop, 0, y + h - bandBottom);
-    body.addColorStop(0, 'rgba(250,215,140,0.62)');
-    body.addColorStop(0.55, 'rgba(205,195,140,0.55)');
-    body.addColorStop(1, 'rgba(150,160,175,0.5)');
-    g.fillStyle = body;
-    g.fillRect(x, y + bandTop, w, Math.max(0, h - bandTop - bandBottom));
-    // Смуги: білий полиск на краю, далі темні (знімок: 243 → 33 згори, 133 → 22 знизу).
-    const top = g.createLinearGradient(0, y, 0, y + bandTop);
-    top.addColorStop(0, 'rgba(235,225,225,0.9)');
-    top.addColorStop(0.15, 'rgba(140,128,128,0.92)');
-    top.addColorStop(0.55, 'rgba(52,36,36,0.95)');
-    top.addColorStop(1, 'rgba(30,20,22,0.97)');
-    g.fillStyle = top;
-    g.fillRect(x, y, w, bandTop);
-    const by = y + h - bandBottom;
-    const bot = g.createLinearGradient(0, by, 0, by + bandBottom);
-    bot.addColorStop(0, 'rgba(133,127,131,0.9)');
-    bot.addColorStop(0.4, 'rgba(60,48,54,0.95)');
-    bot.addColorStop(1, 'rgba(22,16,20,0.97)');
-    g.fillStyle = bot;
-    g.fillRect(x, by, w, bandBottom);
-    // М'яка рамка по боках.
-    g.fillStyle = 'rgba(20,14,16,0.8)';
-    g.fillRect(x - 1, y, 1, h);
-    g.fillRect(x + w, y, 1, h);
-    if (fontTitle) {
-      const tw = fontTitle.measure(page.title);
-      fontTitle.draw(g, page.title, TITLE.right - tw, y + (TITLE.y - PANEL.y) - Math.round(fontTitle.height / 2), '#ffffff');
-    }
+    drawHudPanel(g, k, page.title, fontTitle);
     if (k < 1) return;
     if (page.text && fontBtn) {
       const tw = fontBtn.measure(page.text);
@@ -241,9 +187,7 @@ export function createPauseMenu(source: FileSource, actions: PauseActions, sfxVo
   }
 
   const itemAt = (e: PointerEvent): number => {
-    const dpr = canvas.width / Math.max(1, window.innerWidth);
-    const px = (e.clientX * dpr - ox) / scale;
-    const py = (e.clientY * dpr - oy) / scale;
+    const [px, py] = hudPoint(canvas, { scale, ox, oy }, e.clientX, e.clientY);
     if (px < BTN.x || px > BTN.x + BTN.w) return -1;
     // Зона дотику — увесь крок між кнопками (≈30).
     const pad = 5;
