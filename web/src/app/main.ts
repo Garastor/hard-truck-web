@@ -168,9 +168,9 @@ async function availableGames(): Promise<GameId[]> {
   return GAME_IDS.filter((_, i) => ok[i]);
 }
 
-/** Вихід до вибору гри: головна адреса порту (без теки-входу /ht1/, /ht2/ і параметрів) — з перезавантаженням. */
+/** Вихід до вибору гри: головна адреса порту (без теки-входу /ht1/, /ht2/, /nfs5/ і параметрів) — з перезавантаженням. */
 function exitToGameSelect(): void {
-  location.assign(location.pathname.replace(/ht[12]\/(index\.html)?$/i, ''));
+  location.assign(location.pathname.replace(/(ht[12]|nfs5)\/(index\.html)?$/i, ''));
 }
 
 /**

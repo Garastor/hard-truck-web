@@ -71,7 +71,7 @@ const CSS = `
 .nfs5-touch.mirror .right { left: auto; right: calc(14px * var(--s, 1) + env(safe-area-inset-right)); }
 .nfs5-touch.mirror .gas { right: auto; left: calc(110px * var(--s, 1) + env(safe-area-inset-left)); }
 .nfs5-touch.mirror .brake, .nfs5-touch.mirror .hand { right: auto; left: calc(14px * var(--s, 1) + env(safe-area-inset-left)); }
-.nfs5-touch .top { top: calc(6px + env(safe-area-inset-top)); width: 40px; height: 34px; font-size: 18px; border-radius: 4px; }
+.nfs5-touch .top { width: 40px; height: 40px; padding: 0; font-size: 18px; border-radius: 4px; }
 `;
 
 const ICON = {
@@ -80,12 +80,15 @@ const ICON = {
   gas: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 17l8-11 8 11z"/></svg>',
   brake: '<svg viewBox="0 0 24 24" width="34" height="34" fill="currentColor"><path d="M4 7l8 11 8-11z"/></svg>',
   // Верхні кнопки — SVG кольору тексту (емодзі ⏸/🎥 на телефонах кольорові й не перефарбовуються в жовтий).
-  pause: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
-  camera: '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
-  reset: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
+  // viewBox обрізано по самому значку (без порожніх полів 24×24). Розмір: ×1,75 до початкового виявилось завелико
+  // (користувач) — на 30 % менше: спільний масштаб ×1,225 до початкових розмірів для всіх чотирьох (однаковий, щоб
+  // значки були узгоджені; найбільший — фари 24,5×19,6 — уміщається в кнопку 40×40, усередині 36×36).
+  pause: '<svg viewBox="6 5 12 14" width="12.3" height="14.3" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
+  camera: '<svg viewBox="3 7 18 10" width="20.2" height="11.2" fill="currentColor"><path d="M3 7h12v10H3zM16 10l5-3v10l-5-3z"/></svg>',
+  reset: '<svg viewBox="2.8 2.8 17.4 17.4" width="19.6" height="19.6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12a7 7 0 1 0 2.1-5"/><path d="M4 4v5h5" fill="currentColor" stroke-linejoin="round"/></svg>',
   // Фари — власний значок (знак фар на щитку): у ресурсах оригіналу (DashHud/hud.psh, FEData/Art/hud.fsh,
   // weeicons.fsh, replay.fsh) значка фар немає — оригінал вмикав їх лише клавішею.
-  lights: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
+  lights: '<svg viewBox="2 4 20 16" width="24.5" height="19.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 5c4 0 7 3 7 7s-3 7-7 7c-1.2 0-2-.6-2-2V7c0-1.4.8-2 2-2z" fill="currentColor"/><path d="M3 8h6M3 12h6M3 16h6"/></svg>',
 };
 
 export interface DriveAxes {
@@ -221,8 +224,8 @@ export class DriveInput {
     hold('gas', 'gas', ICON.gas);
     hold('brake', 'brake', ICON.brake);
     hold('hand', 'handbrake', 'Ручне');
-    const cmd = (label: string, title: string, c: DriveCommand, left: number) => {
-      // `left` — відступ від правого краю (від безпечної зони), пікс; кнопки 40 пікс із кроком 44.
+    const cmd = (label: string, title: string, c: DriveCommand, left: number, top: number) => {
+      // `left` — відступ від правого краю (від безпечної зони), `top` — від верху, пікс.
       const b = document.createElement('button');
       b.className = 'top';
       b.innerHTML = label;
@@ -230,6 +233,7 @@ export class DriveInput {
       // Безпечна зона оболонки (app/platform/notch.ts): з боку «бровки» — виріз, з протилежного — 0. Кнопки руху
       // лишаються на `env(safe-area-inset-*)` з обох боків — симетрично, як у HT2.
       b.style.right = `calc(${left}px + var(--sar, env(safe-area-inset-right)))`;
+      b.style.top = `calc(${top}px + env(safe-area-inset-top))`;
       b.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         this.onCommand?.(c);
@@ -237,11 +241,13 @@ export class DriveInput {
       root.append(b);
       this.cmdButtons.set(c, b);
     };
-    // Чотири кнопки 40×34 з кроком 44 (було три 48×40 з кроком 56): ряд ширший лише на 8 пікс.
-    cmd(ICON.pause, 'Пауза', 'pause', 8);
-    cmd(ICON.camera, 'Камера', 'camera', 52);
-    cmd(ICON.reset, 'На дорогу', 'reset', 96);
-    cmd(ICON.lights, 'Фари', 'lights', 140);
+    // Один ряд справа наліво: кнопки 40×40 з кроком 44 (розмір кнопок користувачеві підходить; більшими — лише значки).
+    // 40×40, а не 34 у висоту: так їх і бачили — загальний стиль оболонки дає кнопкам min-height 40 і поля 12 пікс
+    // з боків (через них значки стискалися); тут поля 0.
+    cmd(ICON.pause, 'Пауза', 'pause', 8, 6);
+    cmd(ICON.camera, 'Камера', 'camera', 52, 6);
+    cmd(ICON.reset, 'На дорогу', 'reset', 96, 6);
+    cmd(ICON.lights, 'Фари', 'lights', 140, 6);
     parent.append(root);
     this.touch = root;
   }

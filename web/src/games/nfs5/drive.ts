@@ -46,7 +46,9 @@ import { createPauseMenu } from './ui/pauseMenu';
 import { cockpitNeedles, parseCarGauges } from './formats/carGauges';
 import { currentPlayerName, currentProfile } from './fe/profiles';
 import { opponentPaint, plateText, seededRandom } from './fe/paint';
-import { initMusic, pauseMusic, playMusic, resumeMusic, stopMusic, volumes } from './fe/music';
+import { initMusic, pauseMusic, playMusic, resumeMusic, setMusicVolume, stopMusic, volumes } from './fe/music';
+import { mixLevels, raceBuses } from './audio/mixer';
+import { startDirection } from './race/startDir';
 import { parseCarLightMap } from './formats/carLightMap';
 import { sunDirection, trackCarLight, type CarLight } from './render/carLight';
 import { addRecord } from './fe/records';
@@ -64,6 +66,7 @@ import { parseCop } from './formats/cop';
 import { Damage } from './physics/damage';
 import { hudText } from './race/hudText';
 import { Commentator, SPEECH_FILE, raceGap } from './audio/commentator';
+import { finishStage } from './race/finishFlow';
 import { SIREN_FILE, Siren } from './audio/siren';
 import { MissionRun, courseRoute, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
@@ -308,6 +311,10 @@ const HUD_CSS = `
 .nfs5-res { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 16; pointer-events: none;
   color: #fff; background: #000a; padding: 10px 16px; border-radius: 6px; font: 600 15px system-ui, sans-serif; }
 .nfs5-res td { padding: 2px 8px; }
+.nfs5-next { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 17;
+  min-width: 140px; padding: 10px 24px; color: #fff; background: #b00c; border: 2px solid #fc3; border-radius: 6px;
+  font: 700 18px system-ui, sans-serif; text-transform: uppercase; text-shadow: 0 1px 2px #000; cursor: pointer; }
+.nfs5-next[hidden] { display: none; }
 .nfs5-res .head { font-size: 13px; opacity: .8; text-transform: uppercase; }
 .nfs5-res p { max-width: min(80vw, 520px); margin: 6px auto 10px; font-size: 16px; font-weight: 500; }
 .nfs5-dbg { position: fixed; left: calc(8px + var(--sal, env(safe-area-inset-left))); top: calc(8px + env(safe-area-inset-top)); z-index: 15; pointer-events: none;
@@ -570,10 +577,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const { slices, branches } = parseSlices(crp);
   const start = startText ? parseStart(startText) : { start: null, finish: null };
   // Маршрут заїзду: від старту до фінішу (у `_bstart` матриця та сама, що в прямому, — рух проти рядка 0), кола — від 0-го зрізу.
-  const rev = opts.reverse ? -1 : 1;
-  const startDir: Vec3 | null = start.start
-    ? { x: start.start.forward.x * rev, y: start.start.forward.y * rev, z: start.start.forward.z * rev }
-    : slices.length ? { x: slices[0].forward.x * rev, y: slices[0].forward.y * rev, z: slices[0].forward.z * rev } : null;
+  // Напрям старту — уздовж дороги, знак з тригера (race/startDir.ts).
+  const startDir: Vec3 | null = startDirection(start.start, slices, !!opts.reverse);
   const route = slices.length && startDir
     ? withRunUp(buildRoute(slices, branches, start.start?.pos ?? slices[0].pos, startDir, start.finish?.pos ?? null), slices, branches)
     : { slices: [], loop: false, finished: false, start: 0 };
@@ -1188,10 +1193,27 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const results = document.createElement('div');
   results.className = 'nfs5-res';
   results.hidden = true;
+  // «Далі» після фінішу чи кінця випробування — вихід у меню з результатом (Enter/пробіл на ПК).
+  const nextBtn = document.createElement('button');
+  nextBtn.className = 'nfs5-next';
+  nextBtn.textContent = 'далі';
+  nextBtn.hidden = true;
+  nextBtn.addEventListener('click', () => exit());
+  const nextKey = (e: KeyboardEvent) => {
+    if (!nextBtn.hidden && (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space')) {
+      e.preventDefault();
+      exit();
+    }
+  };
+  const showNext = () => {
+    if (!nextBtn.hidden) return;
+    nextBtn.hidden = false;
+    window.addEventListener('keydown', nextKey);
+  };
   const dbg = document.createElement('div');
   dbg.className = 'nfs5-dbg';
   dbg.hidden = !params.has('debug');
-  document.body.append(style, hud, raceHud, msg, results, dbg);
+  document.body.append(style, hud, raceHud, msg, results, nextBtn, dbg);
   // Табло «Вигляду» (ui/hud.ts, DashHud): шкали, передача, місце, коло, час, мінікарта. Не вдалося — HTML-табло.
   let lookHud: Hud | null = null;
   /** Схема пошкоджень на табло (`nfs5.fe.v1.hudDamage`). */
@@ -1272,6 +1294,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     raceHud.remove();
     msg.remove();
     results.remove();
+    nextBtn.remove();
+    window.removeEventListener('keydown', nextKey);
     dbg.remove();
     style.remove();
     window.removeEventListener('resize', resize);
@@ -1403,6 +1427,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const musicOn = !params.has('mute');
   if (musicOn) {
     initMusic(source);
+    // Музика в гонці — свій рівень (audio/mixer.ts), на виході — знову рівень меню.
+    setMusicVolume(mixLevels().raceMusic);
     void playMusic('race');
   }
   const endMusic = (won: boolean) => {
@@ -1679,7 +1705,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (ev.includes('done')) say(r.failed ? `Не встигли: ${fmt(r.total)}` : `Пройдено: ${fmt(r.total)}`);
     if (ev.includes('timeout')) say('Час вийшов');
     if (ev.includes('damaged')) say('Машину пошкоджено');
-    if (r.finished || r.failed) writeResult(true);
+    if (r.finished || r.failed) {
+      writeResult(true);
+      showNext();
+    }
   };
   const updateCones = (dt: number) => {
     for (const v of coneViews) {
@@ -2062,18 +2091,19 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';
     // Тест-драйв: підсумків немає (0x426c90) — через 3 с після фінішу назад у меню (ГІПОТЕЗА: оригінал на фініші не розібрано).
-    if (testDrive && me.finish !== null && r.raceTime - me.finish > 3 && !shownResults) {
+    // Після фінішу (race/finishFlow.ts): таблиця й кнопка «далі» в меню; тест-драйв — вихід.
+    const stage = finishStage({ testDrive: !!testDrive, finish: me.finish, raceTime: r.raceTime, allDone: r.done });
+    if (stage === 'exit' && !shownResults) {
       shownResults = true;
       exit();
       return;
     }
-    if (!testDrive && me.finish !== null && (r.done || r.raceTime - me.finish > 3)) {
-      if (!shownResults || r.done) {
-        results.innerHTML = missionNote + '<table>' + st.map((x, i) =>
-          `<tr><td>${i + 1}</td><td>${x.name}</td><td>${x.finish !== null ? fmt(x.finish) : '—'}</td></tr>`).join('') + '</table>';
-        results.hidden = false;
-        shownResults = true;
-      }
+    if (stage === 'results' && (!shownResults || r.done)) {
+      results.innerHTML = missionNote + '<table>' + st.map((x, i) =>
+        `<tr><td>${i + 1}</td><td>${x.name}</td><td>${x.finish !== null ? fmt(x.finish) : '—'}</td></tr>`).join('') + '</table>';
+      results.hidden = false;
+      shownResults = true;
+      showNext();
     }
   };
 
@@ -2114,24 +2144,23 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const elt = find('.elt');
       if (!bnk || !ect || !elt) return;
       audio = new AudioContext();
-      // Гучність звуків — «Звук» налаштувань меню (`nfs5.fe.v1.soundVolume`).
-      const out = audio.createGain();
-      out.gain.value = volumes().sound;
-      out.connect(audio.destination);
+      // Шини гучності (audio/mixer.ts): мотор, ефекти (удари, сирена), коментатор — рівні з налаштувань меню.
+      const buses = raceBuses(audio);
+      (window as unknown as { nfs5mix?: unknown }).nfs5mix = buses;
       // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду.
       // Коментатор (audio/commentator.ts): гонка; у вільній їзді — лише відлік.
       if (speechRaw) {
         const sp = await speechRaw;
-        if (sp) commentator = new Commentator(audio, out, parseViv(sp));
+        if (sp) commentator = new Commentator(audio, buses.speech, parseViv(sp));
       }
       // Сирена міліції (audio/siren.ts) — лише якщо в трафіку є міліція.
       if (sirenRaw) {
         const sr = await sirenRaw;
-        if (sr) siren = new Siren(audio, out, parseBnk(sr));
+        if (sr) siren = new Siren(audio, buses.effects, parseBnk(sr));
       }
       engineSound = new EngineSound(
         audio,
-        out,
+        buses.engine,
         parseBnk(viv.get(bnk.name)!),
         parseCrd(viv.get(ect.name)!),
         parseCrd(viv.get(elt.name)!),
@@ -2140,7 +2169,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       );
       // Удари (audio/collisionSound.ts) — банк SND_coll.
       const coll = await source.read('Sounds/SND_coll.bnk').catch(() => null);
-      if (coll) collSound = new CollisionSound(audio, out, parseBnk(coll));
+      if (coll) collSound = new CollisionSound(audio, buses.effects, parseBnk(coll));
       await audio.resume();
     } catch (e) {
       console.warn('Звук двигуна не запущено', e);
@@ -2151,6 +2180,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     window.removeEventListener('keydown', startSound);
     document.removeEventListener('visibilitychange', onVisibility);
     engineSound?.dispose();
+    setMusicVolume(mixLevels().menuMusic);
     siren?.stop();
     siren = null;
     void audio?.close();
