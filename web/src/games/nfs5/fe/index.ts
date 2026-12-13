@@ -2094,7 +2094,13 @@ export async function runFrontEnd(
       return void show('credits');
     }
     if (dest === 'chronicle') return void show('chronicle');
-    if (dest === 'garage') return void show('garage');
+    if (dest === 'garage') {
+      // «гараж...» швидких перегонів і нокаутів (ID_MERGEDLISTCARSETUP, destination=garage): гараж кар'єри з вибраною
+      // власною машиною; «назад» повертає на той самий екран з нею ж.
+      const po = pickedOwned();
+      if (po && cs) cs.current = po.i;
+      return void show('garage');
+    }
     if (dest === 'repair') {
       if (!ownedCar()) return void say(OWN.careerEmptyGarage);
       quickfix.clear();
