@@ -9,6 +9,7 @@
  * `dealership`, заїзди події `prerace`. Factory Driver, мережа, хроніка — «скоро».
  * Останній вибір — localStorage `nfs5.fe.v1`. Налагодження: `&screen=quick|single|location|settings`.
  */
+import { listPan, withPan, type PanTarget } from './dragScroll';
 import { needsTapToStart, tapToStart } from '../ui/tapToStart';
 import type { GameContext } from '@shared/gameContext';
 import type { FileSource } from '@shared/source';
@@ -2787,6 +2788,9 @@ export async function runFrontEnd(
     const bw = layNum(it, 'width', 438);
     const row = 13;
     const vis = Math.max(1, Math.floor(layNum(it, 'selectionboxmaxheight', 100) / row));
+    // Тягнення пальцем (fe/dragScroll.ts): інерція — до розрахунку вершини.
+    const pan: PanTarget = { key, rowH: row, get: () => listTop.get(key) ?? 0, set: (v) => listTop.set(key, v), max: () => rows.length - vis };
+    listPan.step(key, performance.now() / 1000);
     let top = listTop.get(key) ?? 0;
     if (focus !== (listFocus.get(key) ?? -1)) {
       listFocus.set(key, focus);
@@ -2805,7 +2809,7 @@ export async function runFrontEnd(
         const tog = wee(r.open ? WEE.treeOpen : WEE.treeClosed);
         if (tog) g.drawImage(tog, x, ry - 1, 13, 12);
         smallFont.draw(g, r.text, x + 17, ry + 1, '#ffffff');
-        hits.push({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.toggle });
+        hits.push(withPan({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.toggle }, pan));
         return;
       }
       if (r.kind === 'group') {
@@ -2825,7 +2829,7 @@ export async function runFrontEnd(
       g.fillRect(x + 10, ry + 8, 4, 1);
       smallFont.draw(g, r.text, x + 18, ry + 1, color);
       smallFont.draw(g, r.value, Math.round(x + iw - 6 - smallFont.measure(r.value)), ry + 1, color);
-      if (r.pick) hits.push({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.pick });
+      if (r.pick) hits.push(withPan({ x, y: ry - 1, w: iw, h: row, item: it, help: '', run: r.pick }, pan));
     });
     if (scroll) {
       const h = vis * row;
@@ -2845,6 +2849,8 @@ export async function runFrontEnd(
       const page = Math.max(1, vis - 2);
       hits.push({ x: ax - 2, y, w: 14, h: h / 2, item: it, help: '', run: () => listTop.set(key, Math.max(0, top - page)) });
       hits.push({ x: ax - 2, y: y + h / 2, w: 14, h: h / 2, item: it, help: '', run: () => listTop.set(key, top + page) });
+      // Порожнє місце списку (заголовки груп) — теж тягнеться; рядки, додані раніше, виграють дотик.
+      hits.push(withPan({ x, y, w: iw, h, item: it, help: '', run: () => {} }, pan, true));
     }
   };
   /** Рядки груп і деталей (`groupRows`); `on` — вибрана, її індекс стає фокусом вікна. */
