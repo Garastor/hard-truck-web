@@ -83,7 +83,7 @@ describe.skipIf(!has)('NFS5: деталі у фізиці', () => {
     expect(of('959').length).toBeGreaterThan(40);
     expect(of('959').every((p) => raw.find((q) => q.id === sourcePartId(p.id))?.model === '911 (964)' && p.name !== 'Supercharger')).toBe(true);
     expect(of('959').find((p) => p.name === 'Turbo')!.year).toBe(1987);
-    expect(of('928').every((p) => raw.find((q) => q.id === sourcePartId(p.id))?.model === '944')).toBe(true);
+    expect(of('928').every((p) => raw.find((q) => q.id === sourcePartId(p.id))?.model === '944' && p.name !== 'Turbo')).toBe(true);
     expect(new Set(prt.map((p) => p.id)).size).toBe(prt.length);
     for (const id of [213, 214]) {
       const c = cars.find((x) => x.id === id)!;
