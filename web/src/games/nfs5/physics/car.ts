@@ -191,6 +191,12 @@ export class Car {
    * двигун крутиться вільно, як на нейтралі (`0x49e440`): на трампліні з газом оберти ростуть до обмежувача.
    */
   rearAir = false;
+  /**
+   * Гравець перетнув фініш (`0x49dd20`: людина, `car+0xb50 > 1`): газ 0, гальмо до упору (`d80 = 0xff`), кермо
+   * застигає там, де було на лінії (`d94` більше не наздоганяє введення), коробка не перемикається й задня не
+   * вмикається (`d98 = 0` — педалі не міняються місцями). Знімає `place`.
+   */
+  finished = false;
   readonly controls: CarControls = { steer: 0, throttle: 0, brake: 0, handbrake: false };
   /** Сумарні сили минулого тіку (бічна, поздовжня), м/с² — для перенесення ваги й кузова. */
   private lastLat = 0;
@@ -321,6 +327,7 @@ export class Car {
   }
 
   shift(gear: number): void {
+    if (this.finished) return;
     const g = Math.max(-1, Math.min(this.gearCount, gear));
     if (g === this.gear) return;
     this.shiftDir = g > this.gear ? 1 : -1;
@@ -421,6 +428,7 @@ export class Car {
     for (const b of this.bumps) b.prev = b.next = b.phase = 0;
     this.onGround = true;
     this.rearAir = false;
+    this.finished = false;
     this.gear = 1;
     this.rpm = 0;
     this.shiftTicks = 0;
@@ -634,17 +642,22 @@ export class Car {
     const slip = vf > 5 ? vl / vf : 0;
 
     // Керування (`0x49dd20`): задня на стоянці з гальмом, у задній педалі міняються.
+    if (this.finished) {
+      c.throttle = 0;
+      c.brake = 1;
+      c.handbrake = false;
+    }
     let throttle = c.throttle, brake = c.brake;
-    if (this.automatic && !this.held) {
+    if (this.automatic && !this.held && !this.finished) {
       if (this.gear >= 0 && v < 0.2 && brake > 128 / 255 && throttle < 0.01) this.shift(-1);
       else if (this.gear < 0 && v < 0.2 && throttle > 0.5 && brake < 0.01) this.shift(1);
       else if (this.gear === 0 && throttle > 0) this.shift(1);
     }
     if (this.gear < 0) [throttle, brake] = [brake, throttle];
-    if (this.automatic && !this.held) this.autoShift(v, throttle, slip);
+    if (this.automatic && !this.held && !this.finished) this.autoShift(v, throttle, slip);
 
-    // Кермо (`0x49dd20`, `car+0xd94`): наздоганяє введення ≤12 од./тік.
-    this.steerUnits += Math.max(-12, Math.min(12, -c.steer * 127 - this.steerUnits));
+    // Кермо (`0x49dd20`, `car+0xd94`): наздоганяє введення ≤12 од./тік; після фінішу — застигле.
+    if (!this.finished) this.steerUnits += Math.max(-12, Math.min(12, -c.steer * 127 - this.steerUnits));
     // Уже після обмеження швидкості (`0x49f160`): ухил дороги round(g_бік·8), ±64 — бічна складова тяжіння в площині
     // дороги (запис 114308: кут колеса оригіналу при нульовому кермі = цей доданок·17/127, кореляція 0,82), тяга вбік
     // від різниці передніх кутів і смикання від підвіски раз на 4 тіки (`0x493bc0`); сума обрізається до ±127. Раніше

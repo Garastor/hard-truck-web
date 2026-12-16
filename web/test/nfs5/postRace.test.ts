@@ -18,14 +18,12 @@ const base: PostRace = {
 };
 
 describe('NFS5: кінець заїзду після фінішу (0x417010)', () => {
-  it('щонайменше 5 с, далі — коли всі доїхали або 10 с', () => {
+  it('рівно 5 с після фінішу гравця, суперників не чекає', () => {
     expect(POST_MIN).toBe(5);
     expect(POST_MAX).toBe(10);
-    expect(postRaceDue(null, 100, true)).toBe(false);
-    expect(postRaceDue(100, 104.9, true)).toBe(false);
-    expect(postRaceDue(100, 105, true)).toBe(true);
-    expect(postRaceDue(100, 107, false)).toBe(false);
-    expect(postRaceDue(100, 110, false)).toBe(true);
+    expect(postRaceDue(null, 100)).toBe(false);
+    expect(postRaceDue(100, 104.9)).toBe(false);
+    expect(postRaceDue(100, 105)).toBe(true);
   });
 
   it('прогноз часу недоїхалого — за середньою швидкістю', () => {
@@ -101,8 +99,8 @@ describe('NFS5: заїзд без суперників', () => {
     if (res.kind !== 'table') throw new Error('не таблиця');
     expect(res.rows).toEqual([['1-й', 'Гравець', '911', '1:02.00', '3:12.00']]);
     expect(res.highlight).toBe(0);
-    // Усі доїхали одразу — кінець заїзду через 5 с після фінішу.
-    expect(postRaceDue(100, 104, true)).toBe(false);
-    expect(postRaceDue(100, 105, true)).toBe(true);
+    // Кінець заїзду через 5 с після фінішу.
+    expect(postRaceDue(100, 104)).toBe(false);
+    expect(postRaceDue(100, 105)).toBe(true);
   });
 });

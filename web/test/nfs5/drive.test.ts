@@ -322,10 +322,10 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     expect(me.finish).not.toBeNull();
     expect(race.done).toBe(true);
     expect(race.standings()).toEqual([me]);
-    expect(postRaceDue(me.finish, me.finish! + POST_MIN, race.done)).toBe(true);
+    expect(postRaceDue(me.finish, me.finish! + POST_MIN)).toBe(true);
   }, 60_000);
 
-  it('гравець фінішує з великим відривом — перехід до повтору ≤ 10 с, суперника не чекаємо (0x417010)', () => {
+  it('після фінішу: кермо застигає, гальма до упору без задньої, через 5 с — підсумки, суперника не чекаємо (0x49dd20, 0x417010)', () => {
     const crp = parseCrp(read('Track/monaco1.crp'));
     const ground = new Ground(crp);
     const walls = new Walls(parseEdges(read('Track/monaco1.edg')));
@@ -347,23 +347,36 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     const me = race.racers.find((x) => x.player)!;
     let due: number | null = null;
     let vFinish = -1;
+    let steerFinish = 0;
     const speeds: number[] = [];
-    for (let i = 0; i < 400 / STEP && due === null; i++) {
+    // Ще 5 с після переходу — машина стоїть на гальмах і назад не їде.
+    let after = 5 / STEP;
+    for (let i = 0; i < 400 / STEP && after > 0; i++) {
+      // Гравець кермує й тисне газ — після фінішу це не діє.
+      if (me.finish !== null) Object.assign(me.car.controls, { steer: 1, throttle: 1 });
       race.step(ground, walls, true);
       if (me.finish !== null) {
-        if (vFinish < 0) vFinish = me.car.forwardSpeed;
+        if (vFinish < 0) {
+          vFinish = me.car.forwardSpeed;
+          steerFinish = me.car.steerUnits;
+        }
         speeds.push(me.car.forwardSpeed);
-        // Після фінішу газу немає, лише гальма (керування в гравця забрано).
-        if (speeds.length > 1) expect(me.car.controls.throttle).toBe(0);
+        // Фініш помічено після кроку фізики — керування забрано з наступного тіку.
+        if (speeds.length > 1) {
+          expect(me.car.controls.throttle).toBe(0);
+          expect(me.car.controls.brake).toBe(1);
+          expect(me.car.steerUnits).toBe(steerFinish);
+          expect(me.car.gear).toBeGreaterThanOrEqual(0);
+          expect(me.car.forwardSpeed).toBeGreaterThan(-0.05);
+        }
       }
-      if (postRaceDue(me.finish, race.raceTime, race.done)) due = race.raceTime;
+      if (due === null && postRaceDue(me.finish, race.raceTime)) due = race.raceTime;
+      if (due !== null) after--;
     }
     expect(vFinish).toBeGreaterThan(15);
-    expect(speeds[speeds.length - 1]).toBeLessThan(vFinish * 0.5);
-    expect(me.finish).not.toBeNull();
+    expect(Math.abs(speeds[speeds.length - 1])).toBeLessThan(0.3);
     expect(race.done).toBe(false);
-    expect(due! - me.finish!).toBeGreaterThanOrEqual(POST_MIN);
-    expect(due! - me.finish!).toBeLessThanOrEqual(10 + 1e-6);
+    expect(due! - me.finish!).toBeCloseTo(POST_MIN, 1);
   }, 60_000);
 
   it('звук двигуна: банки sd*.viv — BNK, таблиці .ect/.elt, EA-XA v2 декодується гладко', () => {

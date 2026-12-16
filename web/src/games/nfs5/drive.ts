@@ -1561,7 +1561,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   if (tvCams && replay) camMode = 'tv';
   const recorder = race && !replay && !missionRun ? new ReplayRecorder(1 + opponents.length) : null;
   let replayTick = 0;
-  // Після фінішу як в оригіналі (race/postRace.ts, ui/billboards.ts, ui/replayPanel.ts): живий заїзд ще 5–10 с
+  // Після фінішу як в оригіналі (race/postRace.ts, ui/billboards.ts, ui/replayPanel.ts): живий заїзд ще 5 с
   // телекамерою, далі — повтор (`&post=1`), поверх нього табло підсумків, потім панель повтору.
   const postFlow = !!recorder && !opts.net && !testDrive && !mission;
   /** Живий заїзд після фінішу гравця (телекамера); перехід у повтор уже почато. */
@@ -2256,7 +2256,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
     else msg.textContent = '';
-    // Після фінішу як в оригіналі: телекамера, через 5–10 с — повтор із табло підсумків (goPostReplay). Повтор не
+    // Після фінішу як в оригіналі: телекамера, через 5 с — повтор із табло підсумків (goPostReplay). Повтор не
     // збережено (за 3 с після межі) — запасний шлях: таблиця й «далі».
     if (postFlow && me.finish !== null && !(r.raceTime - me.finish > POST_MAX + 3 && !replaySaved)) {
       if (!postLive) {
@@ -2267,7 +2267,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
           camInit = false;
         }
       }
-      if (!postGone && replaySaved && postRaceDue(me.finish, r.raceTime, r.done)) {
+      if (!postGone && replaySaved && postRaceDue(me.finish, r.raceTime)) {
         postGone = true;
         goPostReplay();
       }

@@ -1,5 +1,5 @@
 /**
- * Після фінішу як в оригіналі (re/notes/nfs5/fe.md «Після фінішу»): гонка йде ще 5–10 с (телекамери траси), далі
+ * Після фінішу як в оригіналі (re/notes/nfs5/fe.md «Після фінішу»): гонка йде ще 5 с (телекамери траси), далі
  * заїзд закінчується й сам запускається повтор — поверх нього черга табло: медаль (місця 1–3), «Підсумок заїзду»
  * (`0x42bcd0`), рекорди траси (`0x433830`); потім — панель повтору. Тут — дані для табло (живий заїзд пише їх у
  * sessionStorage, сторінка повтору читає) і умова переходу.
@@ -13,7 +13,11 @@ import type { Board, TableBoard } from '../ui/billboards';
 export const POST_KEY = 'nfs5.post.v1';
 /** Тіків оригіналу на секунду (ГІПОТЕЗА 64 Гц). */
 const TICK = 1 / 64;
-/** Кінець заїзду після фінішу людини: щонайменше 320 тіків, і всі доїхали чи минуло 640 (`0x417010`). */
+/**
+ * Кінець заїзду після фінішу людини (`0x417010`): 320 тіків, і черга коментатора порожня (`0x656ae4 == 0x657300`,
+ * потоки `0x6573a8/ac` = −1) чи минуло 640. Суперників не чекає. У порту фраза фінішу звучить уже на сторінці
+ * повтору, тож — рівно 5 с (короткі звуки дограє `leavePage`); POST_MAX — межа запасного шляху.
+ */
 export const POST_MIN = 320 * TICK;
 export const POST_MAX = 640 * TICK;
 
@@ -93,11 +97,9 @@ export function careerStandings(e: TrnEvent, a: ActiveEvent, order: number[], ti
   };
 }
 
-/** Чи закінчувати живий заїзд (перехід у повтор): фініш гравця ≥ 5 с тому, і всі доїхали чи ≥ 10 с. */
-export function postRaceDue(finish: number | null, raceTime: number, allDone: boolean): boolean {
-  if (finish === null) return false;
-  const since = raceTime - finish;
-  return since >= POST_MIN && (allDone || since >= POST_MAX);
+/** Чи закінчувати живий заїзд (перехід у повтор із табло підсумків): фініш гравця ≥ 5 с тому. */
+export function postRaceDue(finish: number | null, raceTime: number): boolean {
+  return finish !== null && raceTime - finish >= POST_MIN;
 }
 
 /**

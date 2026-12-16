@@ -172,7 +172,8 @@ export class Race {
       const c = r.car;
       if (r.remote) continue;
       if (!r.player) r.driver.rubber = this.rubber(r);
-      if (!r.player || autopilot || r.finish !== null) r.driver.drive(c, c.controls);
+      // Гравець після фінішу не кермує й водія не має: машина гальмує з застиглим кермом (`Car.finished`).
+      if (!r.player || (autopilot && r.finish === null)) r.driver.drive(c, c.controls);
       if (!go && r.player && !autopilot) {
         // Відлік: гравець стоїть на нейтралі — газ крутить оберти, кермо повертає колеса (`Car.held`).
         c.held = true;
@@ -187,9 +188,8 @@ export class Race {
         c.prevQ = c.q;
         continue;
       }
-      if (r.finish !== null) {
-        // Після фінішу машину веде водій (кермо), газу немає — котиться по інерції на гальмах; і гравець: керування в
-        // нього забрано (як в оригіналі — телекамера, за 5–10 с повтор).
+      if (r.finish !== null && !r.player) {
+        // Суперник після фінішу: кермо водія, газу немає — котиться по інерції на гальмах (ГІПОТЕЗА v/30).
         c.controls.throttle = 0;
         c.controls.brake = Math.min(1, c.forwardSpeed / 30);
         c.controls.handbrake = false;
@@ -208,7 +208,10 @@ export class Race {
         r.lapStart = this.raceTime;
       }
       if (lapNo > r.lapsDone) r.lapsDone = lapNo;
-      if (r.progress >= this.laps * this.length - (this.path.loop ? 0 : 5)) r.finish = this.raceTime;
+      if (r.progress >= this.laps * this.length - (this.path.loop ? 0 : 5)) {
+        r.finish = this.raceTime;
+        if (r.player) r.car.finished = true;
+      }
     }
   }
 
