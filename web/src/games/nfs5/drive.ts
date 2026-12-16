@@ -20,7 +20,7 @@ import { clampSkill, type DrivePaint, parseIdList, parsePaint, parseTuning, type
 import { loadReplay, packReplay, ReplayRecorder, saveReplay, type ReplayFrame } from './race/replay';
 import { parseReplayCameras, ReplayCameraDirector } from './race/replayCameras';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
-import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartPhysics } from './physics/parts';
+import { applyParts, applyTuning, parsePartPhysics, sourcePartId, type DriveTuning, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -700,7 +700,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     ? await source.read('FEData/Data/nfs5.prt').then(parsePartPhysics).catch(() => null)
     : null;
   const withParts = (s: typeof sim, ids: number[] | undefined, ai: string) =>
-    partDb && ids?.length ? applyParts(s, ids.map((i) => partDb.get(i)).filter((p): p is PartPhysics => !!p), ai) : s;
+    partDb && ids?.length ? applyParts(s, ids.map((i) => partDb.get(sourcePartId(i))).filter((p): p is PartPhysics => !!p), ai) : s;
   const aiName = (p: string) => p.replace(/^.*\//, '').replace(/\.ais$/i, '');
   const tuning: DriveTuning | undefined = opts.tuning ?? (parseTuning(params.get('tuning')) as DriveTuning | undefined);
   const playerSim = withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family)));

@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { parseSim } from '@nfs5/formats/sim';
 import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
 import { parseTrn } from '@nfs5/formats/trn';
-import { carParts, stockParts } from '@nfs5/fe/repair';
+import { carParts, stockParts, withDonorParts } from '@nfs5/fe/repair';
 import { parsePrt } from '@nfs5/formats/prt';
-import { driveParts, install, shopParts } from '@nfs5/fe/upgrades';
-import { applyParts, parsePartPhysics, type PartPhysics } from '@nfs5/physics/parts';
+import { driveParts, install, partTitle, shopParts } from '@nfs5/fe/upgrades';
+import { applyParts, parsePartPhysics, sourcePartId, type PartPhysics } from '@nfs5/physics/parts';
 import { simPath } from '@nfs5/physics/carSpecs';
 import { Car, STEP } from '@nfs5/physics/car';
 import { carSpec, type CarGeometry } from '@nfs5/physics/params';
@@ -74,25 +74,36 @@ describe.skipIf(!has)('NFS5: деталі у фізиці', () => {
     expect(applyParts(sim, [part({ type: 1, name: 'Engine', torque: curve })], '959').torqueLbFt).toEqual(sim.torqueLbFt);
   });
 
-  it('959 і 928 GTS: деталі 944 (відступ) — заводські нейтральні, куплені турбо, пружини й шини кращають', () => {
+  it('959 і 928 GTS: копії деталей 964 Turbo і 944 (відступ) — заводські нейтральні, куплені турбо, пружини й шини кращають', () => {
     const cars = parseCarDb(read('FEData/Data/nfs5.car'));
-    const prt = parsePrt(read('FEData/Data/nfs5.prt'));
+    const raw = parsePrt(read('FEData/Data/nfs5.prt'));
+    const prt = withDonorParts(raw);
+    // Копії: своя модель і номери, 959 — з 964 Turbo без компресорів (роки −4), 928 — з 944.
+    const of = (m: string) => prt.filter((p) => p.model === m);
+    expect(of('959').length).toBeGreaterThan(40);
+    expect(of('959').every((p) => raw.find((q) => q.id === sourcePartId(p.id))?.model === '911 (964)' && p.name !== 'Supercharger')).toBe(true);
+    expect(of('959').find((p) => p.name === 'Turbo')!.year).toBe(1987);
+    expect(of('928').every((p) => raw.find((q) => q.id === sourcePartId(p.id))?.model === '944')).toBe(true);
+    expect(new Set(prt.map((p) => p.id)).size).toBe(prt.length);
     for (const id of [213, 214]) {
       const c = cars.find((x) => x.id === id)!;
       const sim = parseSim(read(`GameData/${simPath(c.sim)}`));
       const base = carParts(c, prt);
       expect(base.length).toBeGreaterThan(8);
-      expect(base.every((p) => p.model === '944' && !p.looks.length && p.type !== 10 && p.year <= c.year)).toBe(true);
+      expect(base.every((p) => p.model === c.model.slice(0, 3) && p.year <= c.year)).toBe(true);
+      expect(base.some((p) => p.name === 'Turbo')).toBe(c.model === '959');
       // Без покупок фізика — як в оригіналі.
       expect(driveParts(c, undefined, prt)).toEqual([]);
       const shop = shopParts(c, prt, c.year + 1);
       expect(shop.some((p) => p.looks.length || p.type === 10 || p.name === 'Engine' || p.name === 'Gear Box')).toBe(false);
+      // Назви — моделлю машини («928 Turbo»).
+      expect(partTitle(shop[0], () => '').startsWith(`${c.model.slice(0, 3)} `)).toBe(true);
       const best = (name: string) => shop.filter((p) => p.name === name).sort((a, b) => b.price - a.price)[0];
       const bought = [best('Turbo') ?? best('Supercharger'), best('Springs'), best('Shocks'), shop.filter((p) => p.type === 9).sort((a, b) => b.price - a.price)[0]];
       const ids = install(base, bought);
       const d = driveParts(c, ids, prt);
       expect(d.length).toBe(4);
-      const s = applyParts(sim, d.map((i) => phys.get(i)!), c.crp);
+      const s = applyParts(sim, d.map((i) => phys.get(sourcePartId(i))!), c.crp);
       expect(Math.max(...s.torqueLbFt)).toBeGreaterThan(Math.max(...sim.torqueLbFt));
       expect(s.grip).toBeGreaterThan(sim.grip);
       expect(s.topSpeedMph).toBeGreaterThan(sim.topSpeedMph);

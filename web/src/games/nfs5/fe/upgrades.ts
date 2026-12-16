@@ -9,7 +9,7 @@
  */
 import type { CarRecord } from '../formats/carDb';
 import type { PartRecord } from '../formats/prt';
-import { carParts, donorPart, GROUP_TYPES, GROUPS, isDonorCar, partModel, type Group } from './repair';
+import { carParts, donorStockOnly, GROUP_TYPES, GROUPS, isDonorCar, modelOf, type Group } from './repair';
 
 /** Українські назви слотів (назви `nfs5.prt` — англійські). */
 const SLOT_UK: Record<string, string> = {
@@ -60,20 +60,20 @@ export function installedParts(car: CarRecord, ids: number[] | undefined, parts:
 /**
  * Деталі для вартості (`0x4f8e50`: Σ встановлених − Σ заводських) і генерації ринку вживаних. Моделі без своїх деталей у
  * `nfs5.prt` (GT2, GT3) — порожньо, як в оригіналі: позичений набір `carParts` (для ремонту) у вартість не йде;
- * 959 і 928 — деталі донора (`PART_DONOR`, відступ).
+ * 959 і 928 — копії деталей (`PART_DONORS`, відступ).
  */
 export function valueParts(car: CarRecord, ids: number[] | undefined, parts: PartRecord[], stock?: Map<number, number[]>): PartRecord[] {
-  const model = partModel(car);
+  const model = modelOf(car);
   return parts.some((p) => p.model === model) ? installedParts(car, ids, parts, stock) : [];
 }
 
 /**
  * Деталі для їзди (`DriveOptions.parts`): номери всього встановленого набору (заводські й куплені, до 20 — слоти
  * `car+0x768`). Моделі без своїх деталей у `nfs5.prt` (GT2, GT3) — порожньо: оригінал їм деталей не застосовує. 959 і
- * 928 (деталі донора, відступ) — лише куплені, не заводський набір донора: без покупок машина їде, як в оригіналі.
+ * 928 (копії деталей, відступ) — лише куплені, не заводський набір донора: без покупок машина їде, як в оригіналі.
  */
 export function driveParts(car: CarRecord, ids: number[] | undefined, parts: PartRecord[], stock?: Map<number, number[]>): number[] {
-  const model = partModel(car);
+  const model = modelOf(car);
   if (!parts.some((p) => p.model === model)) return [];
   const own = installedParts(car, ids, parts, stock);
   if (isDonorCar(car)) {
@@ -85,10 +85,10 @@ export function driveParts(car: CarRecord, ids: number[] | undefined, parts: Par
 
 /** Що продається для машини в рік `year`: деталі її моделі, не новіші за рік; за типом, назвою, ціною. */
 export function shopParts(car: CarRecord, parts: PartRecord[], year: number): PartRecord[] {
-  const model = partModel(car);
+  const model = modelOf(car);
   const donor = isDonorCar(car);
   return parts
-    .filter((p) => p.model === model && p.year <= year && (!donor || donorPart(p)))
+    .filter((p) => p.model === model && p.year <= year && (!donor || !donorStockOnly(p)))
     .sort((a, b) => a.type - b.type || a.name.localeCompare(b.name) || a.price - b.price || a.id - b.id);
 }
 
@@ -133,7 +133,9 @@ export function groupRows<T>(items: T[], part: (x: T) => PartRecord): GroupedRow
   return out;
 }
 
-/** Назва деталі для списків: модель (без уточнення в дужках) і назва з `festrings`, як «356A Standard Flywheel». */
+/**
+ * Назва деталі для списків: модель (без уточнення в дужках) і назва з `festrings`, як «356A Standard Flywheel».
+ */
 export function partTitle(p: PartRecord, str: (id: number) => string): string {
   const name = (p.nameId && str(p.nameId)) || partLabel(p);
   return `${p.model.replace(/\s*\(.*\)$/, '')} ${name}`;
@@ -150,7 +152,7 @@ export const isRequired = (p: PartRecord) => REQUIRED_TYPES.has(p.type) && (p.ty
 export const partSellPrice = (pinf: number, damage = 0) => Math.trunc((pinf * (100 - damage)) / 100);
 
 /** Чи підходить деталь машині (оригінал — список сумісних у записі машини `+0x332`; порт — модель, як крамниця). */
-export const fitsCar = (car: CarRecord, p: PartRecord) => p.model === partModel(car) && (!isDonorCar(car) || donorPart(p) || carParts(car, [p]).length > 0);
+export const fitsCar = (car: CarRecord, p: PartRecord) => p.model === modelOf(car);
 
 /** Деталі машини (`installed`) і склад гравця (`spare`, спільний для всіх машин). */
 export interface PartStock {

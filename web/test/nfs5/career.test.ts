@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import { parsePrt } from '@nfs5/formats/prt';
+import { withDonorParts } from '@nfs5/fe/repair';
 import {
   applyResult, buyCar, cannotEnter, careerYear, CAREER_YEARS, dealerCars, enter, eraEvents, isOpen, newCareer, standing,
   START_CASH,
@@ -149,12 +150,12 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(names(1993)).toContain('928 GTS');
     expect(names(1996)).not.toContain('928 GTS');
     for (const y of CAREER_YEARS) expect(names(y).some((m) => m === '911 GT2' || m === '911 GT3')).toBe(false);
-    // Купівля, заводські деталі донора 944 (відступ), продаж: заводські в доданку деталей взаємно знищуються.
+    // Купівля, заводські копії деталей 964 Turbo (відступ), продаж: заводські в доданку деталей взаємно знищуються.
     const s = atYear(1988);
     const c959 = dealerCars(s, events, cars).find((c) => c.model === '959')!;
     s.cash = 2e6;
     expect(buyCar(s, c959, 0)).toBe(true);
-    expect(valueParts(c959, undefined, parts).every((p) => p.model === '944')).toBe(true);
+    expect(valueParts(c959, undefined, withDonorParts(parts)).every((p) => p.model === '959')).toBe(true);
     const v = sellValue(s.garage[s.current], c959, 1988, { installed: [], stock: [] });
     expect(v).toBeGreaterThan(0);
     // Ринок: з'являються, як інші (7–10 років — ніколи, AGE_CUT): 928 GTS — у 1996, 959 — у 2000.
