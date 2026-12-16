@@ -28,45 +28,38 @@ interface Particle {
 
 const rnd = (a: number) => (Math.random() * 2 - 1) * a;
 
-export class ParticleEmitter {
-  readonly points: THREE.Points;
+/**
+ * Симуляція одного емітера (0x454250, 0x454860, 0x454c30) без малювання: частинки машини малює `ParticleEmitter`
+ * (свій буфер), частинки траси — спільні пакети (render/trackParticles.ts).
+ */
+export class ParticleSim {
   /** Точка народження (світ). */
   readonly origin = new THREE.Vector3();
   /** Вісь початкової швидкості (типово вгору). */
   readonly axis = new THREE.Vector3(0, 1, 0);
+  /** Осі розкиду randemit.x і randemit.z (0x454860: вісь `ef`+0x18 і добуток осей; у машини — x і z світу). */
+  readonly sideX = new THREE.Vector3(1, 0, 0);
+  readonly sideZ = new THREE.Vector3(0, 0, 1);
   /** Інтенсивність народження (0 — не народжує; наявні частинки доживають). */
   intensity = 0;
-  private parts: Particle[] = [];
+  protected parts: Particle[] = [];
   private acc = 0;
-  private readonly pos: Float32Array;
-  private readonly col: Float32Array;
-  private readonly size: Float32Array;
-  private readonly rot: Float32Array;
-  private readonly max: number;
+  /** Лічильник тіків для periodOn/periodOff (+0xC емітера). */
+  private phase = 0;
+  readonly max: number;
+  private readonly rate: number;
 
   constructor(
     readonly sys: ParticleSystem,
-    texture: THREE.Texture | null,
     /** Частка частинок за якістю (гра: 0, 100/256, 200/256, 1). */
     detail = 1,
   ) {
     this.max = Math.max(0, Math.floor(sys.count * detail));
-    const n = Math.max(1, this.max);
-    this.pos = new Float32Array(n * 3);
-    this.col = new Float32Array(n * 4);
-    this.size = new Float32Array(n);
-    this.rot = new Float32Array(n);
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('pColor', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('pSize', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('pRot', new THREE.BufferAttribute(this.rot, 1).setUsage(THREE.DynamicDrawUsage));
-    g.setDrawRange(0, 0);
-    this.points = new THREE.Points(g, particleMaterial(texture, sys.blendMode));
-    this.points.frustumCulled = false;
-    this.points.renderOrder = 3;
-    this.points.name = sys.tag;
-    this.points.raycast = () => {};
+    // Частинок за тік (0x454250): з паузами periodOn/periodOff — на час горіння припадає більше.
+    const life = Math.max(1, sys.lifetime), on = sys.periodOn, off = sys.periodOff;
+    if (off === 0 || life < on) this.rate = this.max / life;
+    else if (on + off < life) this.rate = this.max / ((life / (on + off)) * Math.max(1, on));
+    else this.rate = this.max / Math.max(1, on);
   }
 
   get alive(): number {
@@ -92,22 +85,31 @@ export class ParticleEmitter {
         p.vz *= s.airFriction;
       }
     }
+    // Пауза periodOff (0x454c30): народжує, поки лічильник ≤ periodOn; після on + off — новий цикл.
+    if (s.periodOff > 0 && this.phase > s.periodOn) {
+      if (this.phase > s.periodOn + s.periodOff) this.phase -= s.periodOn + s.periodOff;
+      else this.phase++;
+      return;
+    }
+    this.phase++;
     if (this.intensity <= 0 || this.max === 0) {
       this.acc = 0;
       return;
     }
-    this.acc += (this.max / life) * this.intensity;
+    this.acc += this.rate * this.intensity;
     while (this.acc >= 1) {
       this.acc -= 1;
       if (this.parts.length >= this.max) continue;
       const sp = s.emit[1] + rnd(s.randEmit[1]);
+      const rx = rnd(s.randEmit[0]), rz = rnd(s.randEmit[2]);
+      const a = this.axis, sx = this.sideX, sz = this.sideZ;
       this.parts.unshift({
         x: this.origin.x + rnd(s.emit[0]),
         y: this.origin.y,
         z: this.origin.z + rnd(s.emit[2]),
-        vx: this.axis.x * sp + rnd(s.randEmit[0]),
-        vy: this.axis.y * sp,
-        vz: this.axis.z * sp + rnd(s.randEmit[2]),
+        vx: a.x * sp + sx.x * rx + sz.x * rz,
+        vy: a.y * sp + sx.y * rx + sz.y * rz,
+        vz: a.z * sp + sx.z * rx + sz.z * rz,
         age: 0,
         g: (s.weight + rnd(s.randWeight)) * GRAVITY,
         rot: rnd(s.randRotation),
@@ -115,21 +117,48 @@ export class ParticleEmitter {
     }
   }
 
-  /** Оновити буфери для малювання (раз на кадр). */
-  sync(): void {
+  /** Записати живі частинки в буфери з позиції `at`; повертає, скільки записано. */
+  write(pos: Float32Array, col: Float32Array, size: Float32Array, rot: Float32Array, at: number): number {
     const s = this.sys;
     const life = Math.max(1, s.lifetime);
-    const n = this.parts.length;
-    for (let i = 0; i < n; i++) {
-      const p = this.parts[i];
+    const n = Math.min(this.parts.length, size.length - at);
+    for (let k = 0; k < n; k++) {
+      const p = this.parts[k];
+      const i = at + k;
       const t = p.age / life;
-      this.pos[i * 3] = p.x;
-      this.pos[i * 3 + 1] = p.y;
-      this.pos[i * 3 + 2] = p.z;
-      colorAt(s, t, this.col, i * 4);
-      this.size[i] = s.startSize + t * (s.endSize - s.startSize);
-      this.rot[i] = ((t * p.rot) % 1) * Math.PI * 2;
+      pos[i * 3] = p.x;
+      pos[i * 3 + 1] = p.y;
+      pos[i * 3 + 2] = p.z;
+      colorAt(s, t, col, i * 4);
+      size[i] = s.startSize + t * (s.endSize - s.startSize);
+      rot[i] = ((t * p.rot) % 1) * Math.PI * 2;
     }
+    return n;
+  }
+}
+
+/** Емітер зі своїм буфером і викликом малювання (частинки машини). */
+export class ParticleEmitter extends ParticleSim {
+  readonly points: THREE.Points;
+  private readonly pos: Float32Array;
+  private readonly col: Float32Array;
+  private readonly size: Float32Array;
+  private readonly rot: Float32Array;
+
+  constructor(sys: ParticleSystem, texture: THREE.Texture | null, detail = 1) {
+    super(sys, detail);
+    const n = Math.max(1, this.max);
+    this.pos = new Float32Array(n * 3);
+    this.col = new Float32Array(n * 4);
+    this.size = new Float32Array(n);
+    this.rot = new Float32Array(n);
+    this.points = particlePoints(this.pos, this.col, this.size, this.rot, texture, sys.blendMode);
+    this.points.name = sys.tag;
+  }
+
+  /** Оновити буфери для малювання (раз на кадр). */
+  sync(): void {
+    const n = this.write(this.pos, this.col, this.size, this.rot, 0);
     const g = this.points.geometry;
     g.setDrawRange(0, n);
     for (const k of ['position', 'pColor', 'pSize', 'pRot']) (g.getAttribute(k) as THREE.BufferAttribute).needsUpdate = true;
@@ -139,6 +168,21 @@ export class ParticleEmitter {
     this.points.geometry.dispose();
     (this.points.material as THREE.Material).dispose();
   }
+}
+
+/** Білборди частинок на готових буферах (точки, без відсікання й raycast). */
+export function particlePoints(pos: Float32Array, col: Float32Array, size: Float32Array, rot: Float32Array, texture: THREE.Texture | null, blend: number): THREE.Points {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('pColor', new THREE.BufferAttribute(col, 4).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('pSize', new THREE.BufferAttribute(size, 1).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('pRot', new THREE.BufferAttribute(rot, 1).setUsage(THREE.DynamicDrawUsage));
+  g.setDrawRange(0, 0);
+  const points = new THREE.Points(g, particleMaterial(texture, blend));
+  points.frustumCulled = false;
+  points.renderOrder = 3;
+  points.raycast = () => {};
+  return points;
 }
 
 function channel(c: number, shift: number): number {
