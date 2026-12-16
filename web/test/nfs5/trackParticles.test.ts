@@ -24,8 +24,9 @@ function emitters(name: string) {
 }
 const count = (pts: { tag: string }[]) => pts.reduce<Record<string, number>>((m, p) => ((m[p.tag] = (m[p.tag] ?? 0) + 1), m), {});
 
-describe.skipIf(!existsSync(INI) || !existsSync(join(TRACK, 'castle.crp')))('NFS5 частинки траси (ef тип 3)', () => {
-  const systems = parseParticleIni(new Uint8Array(readFileSync(INI)));
+const hasData = existsSync(INI) && existsSync(join(TRACK, 'castle.crp'));
+describe.skipIf(!hasData)('NFS5 частинки траси (ef тип 3)', () => {
+  const systems = parseParticleIni(new Uint8Array(hasData ? readFileSync(INI) : []));
 
   it('Castle: 14 решіток RGST і 11 RGSS, викид угору; фонтани й водоспади; без гідрантів і ящиків', () => {
     const c = count(emitters('castle.crp'));
