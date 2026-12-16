@@ -108,6 +108,9 @@ export function predictTime(raceTime: number, progress: number, total: number): 
   return progress > 1 ? (raceTime * total) / progress : null;
 }
 
+/** Найширша таблиця, що влазить у панель табло (ui/hudPanel.ts PANEL.w 501). */
+const TABLE_W = 500;
+
 const PLACE = (i: number) => `${i + 1}-й`;
 const time = (t: number | null) => (t === null ? '--------------' : formatTime(t));
 
@@ -116,11 +119,14 @@ export function postBoards(p: PostRace, withMedal: boolean): Board[] {
   const out: Board[] = [];
   if (withMedal && p.place >= 1 && p.place <= 3) out.push({ kind: 'medal', place: p.place });
   const cr = p.career;
+  const auto = { label: 'АВТО', w: 140 };
   const cols = p.loop
-    ? [{ label: '№', w: 30 }, { label: "ІМ'Я", w: 90 }, { label: 'АВТО', w: 140 }, { label: 'НАЙКРАЩЕ КОЛО', w: 100 }, { label: 'ЧАС', w: 80 }]
-    : [{ label: '№', w: 30 }, { label: "ІМ'Я", w: 90 }, { label: 'АВТО', w: 140 }, { label: 'ЧАС', w: 80 }];
+    ? [{ label: '№', w: 30 }, { label: "ІМ'Я", w: 90 }, auto, { label: 'НАЙКРАЩЕ КОЛО', w: 100 }, { label: 'ЧАС', w: 80 }]
+    : [{ label: '№', w: 30 }, { label: "ІМ'Я", w: 90 }, auto, { label: 'ЧАС', w: 80 }];
   // Кар'єра — ще очки заїзду (60).
   if (cr) cols.push({ label: 'ОЧКИ', w: 60 });
+  // Назві машини (race/carLabel.ts — з відмінністю в дужках) — уся вільна ширина панелі.
+  auto.w = Math.max(auto.w, TABLE_W - cols.reduce((s, c) => s + c.w, 0) + auto.w);
   const results: TableBoard = {
     kind: 'table',
     title: 'Підсумок заїзду',
@@ -163,7 +169,7 @@ export function postBoards(p: PostRace, withMedal: boolean): Board[] {
       kind: 'table',
       // Кільце — рекорди кола (18158), спринт — траси (18133); список — один на трасу, як `nfs5.trk` оригіналу.
       title: p.loop ? 'Рекорд кола' : 'Рекорд траси',
-      columns: [{ label: '№', w: 40 }, { label: "ІМ'Я", w: 100 }, { label: 'АВТО', w: 120 }, { label: 'ЧАС', w: 100 }],
+      columns: [{ label: '№', w: 40 }, { label: "ІМ'Я", w: 100 }, { label: 'АВТО', w: TABLE_W - 240 }, { label: 'ЧАС', w: 100 }],
       rows: p.records.slice(0, 8).map((r, i) => [PLACE(i), r.player, carName(r.car), formatTime(r.time)]),
       ...(p.recordRow >= 0 ? { highlight: p.recordRow } : {}),
     });

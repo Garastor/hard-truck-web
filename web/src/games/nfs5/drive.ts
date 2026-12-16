@@ -60,6 +60,7 @@ import { createReplayPanel, type ReplayPanel } from './ui/replayPanel';
 import { RESULT_KEY, loadCareer, type RaceResult } from './fe/career';
 import { parseTrn } from './formats/trn';
 import { carName, mergeRecords, readTrackRecords } from './formats/trackRecords';
+import { carLabeler } from './race/carLabel';
 import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGlares';
 import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
@@ -788,7 +789,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const opponents: Opponent[] = [];
   /** Назви машин суперників (табло підсумків, race/postRace.ts) — без року. */
   const oppCarLabels: string[] = [];
-  const carLabel = (name: string) => carName(name).trim();
+  /** Коротка назва без року; однакові основи — з відмінністю в дужках (race/carLabel.ts). */
+  const carLabel = db.length ? carLabeler(db) : (name: string) => carName(name).trim();
   // Гонка: суперники, випробування-перегони, тест-драйв або заїзд із меню (`race=1`) — і без суперників: оригінал і тоді
   // фінішує й показує підсумок (практика, тип 5). Випробування без перегонів — своя логіка (MissionRun).
   const soloRace = params.get('race') === '1' && !mission;
@@ -1646,7 +1648,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     const player = currentPlayerName() || 'Ви';
     const rows = postRows(r);
     // Рекорди: порту + заводські оригіналу (`FEData/Data/nfs5.trk`) — 8 найкращих, як список траси в оригіналі.
-    const records = mergeRecords(loadRecords(t, !!opts.reverse), trkDefaults?.get(t.toLowerCase()) ?? []);
+    const records = mergeRecords(loadRecords(t, !!opts.reverse), trkDefaults?.get(t.toLowerCase()) ?? [])
+      .map((e) => ({ ...e, car: carLabel(e.car) }));
     const mine = r.path.loop ? me.best : me.finish;
     const recordRow = mine === null || usedAutopilot ? -1 : records.findIndex((e) => Math.abs(e.time - mine) < 1e-6 && e.player === currentPlayerName());
     const p: PostRace = {
