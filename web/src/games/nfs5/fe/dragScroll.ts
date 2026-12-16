@@ -8,6 +8,8 @@
  * - відпускання після прокрутки — інерція: швидкість останніх ~0,1 с, згасання e^(−4t), зупинка нижче 1 рядка/с;
  *   новий натиск інерцію зупиняє.
  * Стрілки праворуч і тягнення змінюють ту саму вершину (`PanTarget`), тож ідуть синхронно.
+ * Горизонтальні цілі (`axis: 'x'`) — шкала часу хроніки: та сама механіка по x, повзунок років іде синхронно;
+ * `touchOnly` — лише палець (мишею — як раніше: зони без прокрутки, порожнє місце не перехоплює наведення).
  */
 import type { Hit } from './screen';
 
@@ -20,6 +22,10 @@ export interface PanTarget {
   set(top: number): void;
   /** Найбільша вершина (рядків − видимих). */
   max(): number;
+  /** Вісь тягнення (типово y); для x «рядок» — колонка, тягнення вліво — далі. */
+  axis?: 'x' | 'y';
+  /** Лише дотик (pointerType ≠ mouse). */
+  touchOnly?: boolean;
 }
 
 /** Поріг тягнення, логічні пікселі (view.ts переводить зі ~8 css-пікселів). */
@@ -74,6 +80,11 @@ export class DragScroll {
     return true;
   }
 
+  /** Координата руху за віссю натиснутої цілі. */
+  coord(x: number, y: number): number {
+    return this.press?.target.axis === 'x' ? x : y;
+  }
+
   /** Скасування (pointercancel). */
   cancel(): void {
     this.press = null;
@@ -121,6 +132,17 @@ export function withPan(hit: Hit, target: PanTarget, background = false): Hit {
 export function isPanBackground(hit: Hit | undefined | null): boolean {
   return !!hit && !!(hit as Hit & { [BG]?: true })[BG];
 }
+/** Ціль прокрутки зони для цього вводу (touchOnly — лише палець). */
+export function panFor(hit: Hit | undefined | null, touch: boolean): PanTarget | undefined {
+  const t = panOf(hit);
+  return t && (touch || !t.touchOnly) ? t : undefined;
+}
+/** Зона, якої для миші немає (порожнє місце цілі лише для дотику). */
+export function touchOnlyHit(hit: Hit): boolean {
+  return isPanBackground(hit) && !!panOf(hit)?.touchOnly;
+}
+/** Координата натиску для цілі (x — горизонтальна). */
+export const axisCoord = (t: PanTarget | undefined, x: number, y: number): number => (t?.axis === 'x' ? x : y);
 /** Ціль прокрутки зони (якщо є). */
 export function panOf(hit: Hit | undefined | null): PanTarget | undefined {
   return hit ? (hit as Hit & { [PAN]?: PanTarget })[PAN] : undefined;

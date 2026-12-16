@@ -2,7 +2,8 @@
  * Прокрутка списків меню пальцем (fe/dragScroll.ts): поріг дотик/тягнення, вершина за пальцем у межах, інерція.
  */
 import { describe, expect, it } from 'vitest';
-import { DragScroll, PAN_SLOP, type PanTarget } from '@nfs5/fe/dragScroll';
+import { axisCoord, DragScroll, PAN_SLOP, panFor, touchOnlyHit, withPan, type PanTarget } from '@nfs5/fe/dragScroll';
+import type { Hit } from '@nfs5/fe/screen';
 
 const list = (rows: number, vis: number) => {
   let top = 0;
@@ -77,5 +78,57 @@ describe('NFS5: прокрутка списків меню пальцем', () =
     expect(l.top()).toBe(v);
     // Список не малюється 0,3 с (інший екран) — інерцію покинуто.
     expect(p.gliding(0.5)).toBe(false);
+  });
+
+  describe('шкала часу хроніки (горизонтально, лише дотик)', () => {
+    // Роки 1948…2000: вершина — номер року, колонка 91 логічний піксель.
+    const timeline = () => {
+      let year = 0;
+      const t: PanTarget = { key: 'chronicle', axis: 'x', touchOnly: true, rowH: 91, get: () => year, set: (v) => (year = v), max: () => 52 };
+      return { t, year: () => year };
+    };
+
+    it('тап у межах порогу — вибір клітинки, шкала стоїть', () => {
+      const p = new DragScroll();
+      const l = timeline();
+      p.down(l.t, axisCoord(l.t, 300, 100), 0);
+      expect(p.move(p.coord(300 + PAN_SLOP, 140), 0.05)).toBe(false);
+      expect(p.up(p.coord(300 + PAN_SLOP, 140), 0.1)).toBe(false);
+      expect(l.year()).toBe(0);
+    });
+
+    it('за порогом по x — шкала за пальцем: уліво — пізніші роки, управо — назад до 1948', () => {
+      const p = new DragScroll();
+      const l = timeline();
+      p.down(l.t, axisCoord(l.t, 400, 100), 0);
+      // Вертикальний рух горизонтальну шкалу не тягне.
+      expect(p.move(p.coord(400, 160), 0.05)).toBe(false);
+      expect(p.move(p.coord(400 - 91 * 3, 100), 0.3)).toBe(true);
+      expect(l.year()).toBe(3);
+      p.move(p.coord(600, 100), 0.5);
+      expect(l.year()).toBe(0);
+      expect(p.up(p.coord(600, 100), 1)).toBe(true);
+    });
+
+    it('свайп — інерція далі по роках', () => {
+      const p = new DragScroll();
+      const l = timeline();
+      p.down(l.t, 400, 0);
+      p.move(p.coord(300, 100), 0.05);
+      p.up(p.coord(200, 100), 0.1);
+      expect(p.gliding(0.1)).toBe(true);
+      for (let t = 0.12; t < 1; t += 0.02) p.step('chronicle', t);
+      expect(l.year()).toBeGreaterThan(3);
+    });
+
+    it('миша — без тягнення шкали й без порожньої зони', () => {
+      const l = timeline();
+      const cell = withPan({ x: 0, y: 0, w: 88, h: 58, help: '', run: () => {} } as unknown as Hit, l.t);
+      const bg = withPan({ x: 0, y: 0, w: 455, h: 160, help: '', run: () => {} } as unknown as Hit, l.t, true);
+      expect(panFor(cell, false)).toBeUndefined();
+      expect(panFor(cell, true)).toBe(l.t);
+      expect(touchOnlyHit(bg)).toBe(true);
+      expect(touchOnlyHit(cell)).toBe(false);
+    });
   });
 });
