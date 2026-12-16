@@ -46,7 +46,7 @@ import { parseTrn, type TrnEvent } from '../formats/trn';
 import { CHRON_FAMILIES, CHRON_FIRST_YEAR, chronCellFiles, chronIndex, chronTableColumns, composeChron, type ChronIndex } from './chronicle';
 import {
   ERAS, buyCar, cannotEnter, careerYear, dealerCars, enter, forfeit, isBonus, isOpen, loadCareer, money, newCareer, nextEvent,
-  buyUsed, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
+  buyUsed, renewMarket, saveCareer, sellCar, sellValue, settlePending, visibleEvents, CLUBS, type CareerState, type OwnedCar,
 } from './career';
 import {
   ACCESSOR_KEY, GEAR_ROWS, driveTuning, fraction, gearText, gearValue, setFraction, step, stepGear, valueText,
@@ -1843,10 +1843,11 @@ export async function runFrontEnd(
     say(OWN.playerNeed);
   };
   const openCareer = () => {
-    if (!cs) {
-      cs = newCareer(playerName());
-      saveCareer(cs);
-    }
+    // Повторний вхід у «Еволюцію» оновлює ринок вживаних (відступ на прохання користувача; career.ts `renewMarket`);
+    // нова кар'єра, як в оригіналі, починає з порожнім ринком.
+    if (!cs) cs = newCareer(playerName());
+    else renewMarket(cs, events, assets.cars, assets.parts);
+    saveCareer(cs);
     if (cs.garage.length) return void show('career');
     // Без машини — спершу салон, але «назад» з нього веде на екран кар'єри (не в головне меню).
     stack.push(current, 'career');
