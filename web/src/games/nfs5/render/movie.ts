@@ -65,6 +65,22 @@ if (typeof document !== 'undefined') {
 }
 export const pageNow = (): number => performance.now() - hiddenTotal - (hiddenSince ? performance.now() - hiddenSince : 0);
 
+/**
+ * Пауза ролика, коли його не показують: `frame()` не кличуть довше за PAUSE_GAP мс (екран без овалу — вільна їзда,
+ * «Еволюція», підменю; знову головне меню) — час між викликами не йде в рахунок. Інакше годинник ішов далі, і після
+ * повернення ролик наздоганяв пропущене по MAX_CATCHUP кадрів за виклик — «пришвидшення» (скарга користувача
+ * 2026-12-17). Продовжуємо з того самого кадру.
+ */
+export const PAUSE_GAP = 250;
+
+/**
+ * Відлік годинника (`wallStart`, мс) для виклику в `now`: після паузи (попередній виклик `last` давніше за PAUSE_GAP)
+ * — так, щоб ролик ішов далі з `pos` (с), де був на попередньому виклику; інакше — без змін.
+ */
+export function resumeStart(wallStart: number, last: number, pos: number, now: number): number {
+  return last && now - last > PAUSE_GAP ? now - pos * 1000 : wallStart;
+}
+
 /** Кеш прочитаних файлів (ролик ери в овалі перезапускається часто); великі файли не кешуються. */
 const files = new Map<string, Promise<Uint8Array>>();
 const CACHE_LIMIT = 5 << 20;
@@ -84,6 +100,9 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
   let dec: MadDecoder | null = null;
   let shown = -1;
   let wallStart = 0;
+  /** Попередній виклик `frame()`: час сторінки (мс) і місце ролика (с) — для паузи, поки ролик не показують. */
+  let lastCall = 0;
+  let lastPos = 0;
   let sound: { buffer: AudioBuffer; node: AudioBufferSourceNode | null; at: number } | null = null;
 
   let pending = files.get(path);
@@ -156,6 +175,7 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
     dec?.rewind();
     shown = -1;
     wallStart = pageNow();
+    lastPos = 0;
     if (sound) {
       try {
         sound.node?.stop();
@@ -169,9 +189,26 @@ export function playMovie(source: FileSource, path: string, opts: MovieOptions =
   return {
     frame() {
       if (stopped || !dec || !canvas || !draw || !image) return canvas;
-      if (!wallStart) wallStart = pageNow();
+      const now = pageNow();
+      if (!wallStart) wallStart = now;
+      const resumed = resumeStart(wallStart, lastCall, lastPos, now);
+      if (resumed !== wallStart) {
+        // Ролик не показували — пауза: далі з того самого місця; звук перезапуститься звідти ж (`clock`).
+        wallStart = resumed;
+        if (sound?.node) {
+          try {
+            sound.node.stop();
+          } catch {
+            /* уже зупинено */
+          }
+          sound.node = null;
+        }
+      }
       const mad = dec.mad;
-      let want = Math.floor(clock() / mad.frameTime);
+      const pos = clock();
+      lastCall = now;
+      lastPos = pos;
+      let want = Math.floor(pos / mad.frameTime);
       if (want >= mad.frames.length) {
         if (opts.loop) {
           restart();
