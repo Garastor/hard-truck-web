@@ -2,17 +2,21 @@
  * Стан машини в мережі: кожен телефон рахує свою машину сам (physics/car.ts) і шле її стан щокроку фізики (32 рази на
  * секунду) каналом `fast` (без повторів — запізнілий пакет не потрібен). Машину друга малюємо за цими пакетами із
  * запізненням INTERP_DELAY: між двома відомими станами — плавно (позиція — кубічно за швидкостями, поворот — slerp),
- * якщо пакети не встигли — трохи вперед за швидкістю. Копія games/ht2/net/state.ts (Docs/ht2/multiplayer.md §3) зі
+ * якщо пакети не встигли — далі вздовж траси (`Guide`, net/deadReckon.ts) до MAX_GUIDE, без траси — трохи вперед за
+ * швидкістю. Стрибки при відновленні згладжує net/smooth.ts. Копія games/ht2/net/state.ts (Docs/ht2/multiplayer.md §3) зі
  * своїми полями машини (ковзання коліс — для слідів і диму).
  */
 import * as THREE from 'three';
+import type { Guide } from './deadReckon';
 
 /** Частота надсилання стану, Гц: щокроку фізики (`STEP` = 1/32 с, physics/car.ts). */
 export const STATE_RATE = 32;
 /** Запізнення показу машини друга, с: ≈ 3 пакети — один-два загублені не помітні. */
 const INTERP_DELAY = 0.1;
-/** Найдовше передбачення за швидкістю, коли пакети не приходять, с. */
+/** Найдовше передбачення за швидкістю, коли пакети не приходять (машина не на трасі), с. */
 const MAX_EXTRAPOLATE = 0.3;
+/** Найдовше ведення вздовж траси без пакетів, с (далі — стоїть, поки не прийдуть). */
+export const MAX_GUIDE = 2;
 /** Стільки останніх пакетів для оцінки різниці годинників. */
 const OFFSET_WINDOW = 90;
 const BUFFER = 32;
@@ -189,7 +193,7 @@ export class RemoteTrack {
   }
 
   /** Стан на місцевий час localNow (null — пакетів ще не було). */
-  sample(localNow: number, out: CarState): CarState | null {
+  sample(localNow: number, out: CarState, guide?: Guide): CarState | null {
     const n = this.states.length;
     if (!n || this.offset === null) return null;
     const t = localNow - this.offset - INTERP_DELAY;
@@ -198,8 +202,13 @@ export class RemoteTrack {
     const b = this.states[i];
     const a = i > 0 ? this.states[i - 1] : null;
     if (!a || t >= b.time) {
-      // Новіших пакетів немає — трохи вперед за швидкістю (не далі за MAX_EXTRAPOLATE).
-      const dt = Math.min(Math.max(0, t - b.time), MAX_EXTRAPOLATE);
+      // Новіших пакетів немає — далі вздовж траси, інакше трохи вперед за швидкістю (не далі за MAX_EXTRAPOLATE).
+      const ahead = Math.max(0, t - b.time);
+      if (guide && ahead > 0 && guide.follow(b, Math.min(ahead, MAX_GUIDE), out)) {
+        out.time = t;
+        return out;
+      }
+      const dt = Math.min(ahead, MAX_EXTRAPOLATE);
       copy(out, b);
       out.pos.addScaledVector(b.vel, dt);
       out.time = t;
