@@ -92,6 +92,23 @@ describe('NFS5: тверді предмети — геометрія', () => {
     expect(boxHit(testCar(0.3, -2.2, 0, 20), box, 0.9, 2.2)).not.toBeNull();
   });
 
+  it('циліндр за 0x498380: без відскоку, сила 3·|v·n|, швидкість не росте', () => {
+    const tree: Prop = { tag: 'XTRE', audio: 0, x: 0, z: 0, y0: 0, y1: 5, r: 0.25, ax: 1, az: 0, hx: 0, hz: 0 };
+    const props = new PropColliders([tree]);
+    // Передок (½д = 2,2) на 0,05 м у стовбурі, 20 м/с лоб у лоб.
+    const car = testCar(0, -2.4, 0, 20);
+    const [h] = props.collide(car);
+    expect(h.force).toBeCloseTo(60, 5);
+    expect(h.nz).toBeCloseTo(-1, 5);
+    expect(car.pos[2]).toBeCloseTo(-2.45, 5);
+    // v += зсув·32: 20 − 0,05·32 = 18,4 (×0,998) — швидкість гаситься поступово, назад не відкидає.
+    expect(car.vel[2]).toBeCloseTo(18.4 * 0.998, 4);
+    const { hits } = drive(props, car, 1, tree);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(car.vel[2]).toBeGreaterThan(-1);
+    expect(car.pos[2]).toBeLessThan(0);
+  });
+
   it('вище за перешкоду (стрибок) — без удару; з боку повз — без удару', () => {
     const box: Prop = { tag: 'SBOX', audio: 0, x: 0, z: 0, y0: 0, y1: 0.8, r: 0, ax: 1, az: 0, hx: 1, hz: 1 };
     const props = new PropColliders([box]);
