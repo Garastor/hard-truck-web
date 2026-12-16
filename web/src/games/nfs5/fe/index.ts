@@ -58,6 +58,7 @@ import {
 } from './upgrades';
 import { inflatedPrice } from './repair';
 import type { PartRecord } from '../formats/prt';
+import { enterFree, enterQuick, pickOpponents } from './opponents';
 import { driveWear, stockParts, groupDamage, overallDamage, repairCost, repaired, totalCost, GROUPS, type Group } from './repair';
 import { parseFac, type FacMission } from '../formats/fac';
 import { parseSav } from '../formats/sav';
@@ -108,6 +109,10 @@ interface Saved {
   opponents: number;
   /** Останній вибір суперників (1…7) до «вільної їзди», яка ставить 0, — його повертає вхід у швидкі перегони. */
   lastOpponents?: number;
+  /** Вхід через «вільну їзду» (а не «швидкі перегони»): суперники цього режиму — окремо, у `freeOpponents`. */
+  freeMode?: boolean;
+  /** Вибір суперників у «вільній їзді» (типово 0 — сама їзда); вхід у неї повертає саме його. */
+  freeOpponents?: number;
   opponentCar: number;
   difficulty: number;
   transmission: number;
@@ -1202,9 +1207,7 @@ export async function runFrontEnd(
         break;
       case 'Game.NumOpponents':
         // Останній ненульовий вибір пам'ятаємо й тут: «0 — вільна їзда» зі списку теж не має його затирати.
-        if (i === 0 && s.opponents > 0) s.lastOpponents = s.opponents;
-        s.opponents = i;
-        if (i > 0) s.lastOpponents = i;
+        pickOpponents(s, i);
         break;
       case 'Game.NumKOOpponents':
         s.koOpponents = i + 1;
@@ -1956,8 +1959,7 @@ export async function runFrontEnd(
     if (it.name === 'ID_OWN_GAMEFILES') return void reimportGameFiles(ctx);
     if (it === SAV_EXPORT) return void saveSav();
     if (it === FREE) {
-      if (s.opponents > 0) s.lastOpponents = s.opponents;
-      s.opponents = 0;
+      enterFree(s); // свій вибір суперників у вільній їзді (fe/opponents.ts)
       save(s);
       void show('quick');
       return;
@@ -2336,11 +2338,8 @@ export async function runFrontEnd(
       select('LoopedTrack.Track', (trackIndex() + (cb === 'LOOPEDINC' ? 1 : n - 1)) % n);
       return;
     }
-    if (cb === 'SETTYPEQUICKRACE' && s.opponents === 0) {
-      // Після «вільної їзди» — останній вибір гравця, а не типові 3 (користувач: «гра не пам'ятає вибору суперників»).
-      s.opponents = s.lastOpponents || 7;
-      save(s);
-    }
+    // Після «вільної їзди» — останній вибір гравця для перегонів (fe/opponents.ts); вибір вільної їзди — у `freeOpponents`.
+    if (cb === 'SETTYPEQUICKRACE' && enterQuick(s)) save(s);
     const target: Record<string, ScreenName> = {
       singleplayer: 'single', quickrace: 'quick', location: 'location', locationQK: 'location', settings: 'settings',
       locationsetup: 'location', display: 'display', options: 'options',
