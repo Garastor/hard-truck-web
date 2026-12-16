@@ -21,8 +21,8 @@
  *   ≈ 60 % нормальної швидкості (запис: лобом 66 → 9 км/год за кілька тіків). Сила 4|vₙ| (> 10 — пошкодження);
  * - **висота**: оригінал її не перевіряє (y обнулено); порт пропускає перешкоду, якщо кузов цілком вище чи нижче за
  *   статтю (ГІПОТЕЗА-відступ: щоб опори під мостами не ставали стіною для машини на мосту);
- * - **відгук циліндра** — як від стіни `.edg` (physics/car.ts `collideWalls`): нормальна швидкість обертається з
- *   відскоком 0,1, тертя вздовж немає, виштовхування на глибину, рискання від кута удару, сила 3·c (ГІПОТЕЗА);
+ * - **відгук циліндра** (`0x498380`, `cylinderResponse`): без відскоку — зсув на глибину, v += зсув·32, модуль не
+ *   росте; центр машини за стовбуром (> 5 м/с, < 0,75 м) — назад; рискання як від стіни, сила 3·|v·n|;
  * - **лише поблизу машин**: перешкоди в сітці 16 м (розширені на свій розмір і 6 м); машина перевіряє лише клітинку
  *   свого центру — 0,2–0,3 мкс на машину за крок.
  */
@@ -225,15 +225,24 @@ export class PropColliders {
       const dx = car.pos[0] - p.x, dz = car.pos[2] - p.z;
       let nx = 0, nz = 0, depth = 0;
       if (p.r > 0) {
-        // Циліндр (`0x498aa0`): радіус машини вздовж n — до краю прямокутника кузова.
+        // Циліндр (`0x498aa0`): радіус машини вздовж n — до краю прямокутника кузова (|n·вісь| ≤ 0,1 — 10 м).
         const d = Math.hypot(dx, dz);
-        if (d < 1e-6) continue;
+        if (d < 0.01) continue;
         nx = dx / d;
         nz = dz / d;
         const cf = Math.abs(nx * fx + nz * fz), cr = Math.abs(nx * rx + nz * rz);
-        const reach = Math.min(cf > 1e-3 ? L / cf : Infinity, cr > 1e-3 ? W / cr : Infinity);
+        const reach = Math.min(cf > 0.1 ? L / cf : 10, cr > 0.1 ? W / cr : 10);
+        if (d >= reach + p.r) continue;
         depth = reach + p.r - d;
-        if (depth <= 0) continue;
+        // Центр машини вже минув стовбур (швидкість > 5, рух уздовж n, ближче за 0,75 м) — назад, не крізь.
+        const v = Math.hypot(car.vel[0], car.vel[2]);
+        if (v > 5 && (car.vel[0] * nx + car.vel[2] * nz) / v > 0.5 && d < 0.75) {
+          nx = -nx;
+          nz = -nz;
+          depth = reach + p.r + d;
+        }
+        out.push(cylinderResponse(car, p, nx, nz, depth, v));
+        continue;
       } else {
         // Оригінал перевіряє 64 рази на секунду, порт рухає машину кроком 1/32 с: дві перевірки — посередині кроку й
         // у кінці (інакше на 60 м/с машина за крок проскакує блок товщиною 1,2 м, а відгук гасить удвічі менше).
@@ -244,26 +253,6 @@ export class PropColliders {
         if (h1 || h2) out.push(h1 && h2 ? (h1.force >= h2.force ? h1 : h2) : (h1 ?? h2)!);
         continue;
       }
-      // Відгук — як від стіни (physics/car.ts `collideWalls`).
-      car.pos[0] += nx * depth * 1.01;
-      car.pos[2] += nz * depth * 1.01;
-      const c = -(car.vel[0] * nx + car.vel[2] * nz);
-      if (c <= 0) continue;
-      const v = Math.hypot(car.vel[0], car.vel[2]);
-      const force = c >= 0.125 * v ? 3 * c : (3 * v) / 12;
-      car.vel[0] += nx * c * 1.1;
-      car.vel[2] += nz * c * 1.1;
-      const vf = car.vel[0] * fx + car.vel[2] * fz;
-      if (c < 15 || vf < 20) {
-        const a = nx * fx + nz * fz, b = nx * rx + nz * rz;
-        let m = Math.min(Math.abs(a), Math.abs(b)) * 0.25;
-        if (a >= 0) m = (b > 0 ? -m : m) * 0.5;
-        else if (b < 0) m = -m;
-        car.yawRate = -2 * Math.PI * m;
-      }
-      car.impact = Math.max(car.impact, c);
-      car.damage?.hit(nx, nz, car.yaw, force);
-      out.push({ prop: p, force, nx, nz });
     }
     return out;
   }
@@ -382,5 +371,41 @@ function boxResponse(car: PropCar, prop: Prop, nx: number, nz: number, px: numbe
   const force = 4 * -vn;
   car.impact = Math.max(car.impact, -vn);
   car.damage?.hit(nx, nz, car.yaw, force);
+  return { prop, force, nx, nz };
+}
+
+/**
+ * Відгук циліндра (`0x498380`): без відскоку — зсув на глибину вздовж n і v += зсув·32; модуль швидкості (оцінка
+ * max + ¼·min за осями) не більший за попередній; сила 3·|v·n|; рискання — як від стіни (`0x493f10`), v ×0,998.
+ */
+function cylinderResponse(car: PropCar, prop: Prop, nx: number, nz: number, depth: number, speed: number): PropHit {
+  car.pos[0] += nx * depth;
+  car.pos[2] += nz * depth;
+  const vn = car.vel[0] * nx + car.vel[2] * nz;
+  let force = 3 * Math.abs(vn);
+  car.vel[0] += nx * depth * 32;
+  car.vel[2] += nz * depth * 32;
+  const ax = Math.abs(car.vel[0]), az = Math.abs(car.vel[2]);
+  const est = ax > az ? ax + 0.25 * az : az + 0.25 * ax;
+  const f = est > 0 ? speed / est : 1;
+  if (f < 1) {
+    car.vel[0] *= f;
+    car.vel[2] *= f;
+    force *= f;
+  }
+  const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+  const rx = -fz, rz = fx;
+  const c = -vn;
+  if (c < 15 || car.vel[0] * fx + car.vel[2] * fz < 20) {
+    const a = nx * fx + nz * fz, b = nx * rx + nz * rz;
+    let m = Math.min(Math.abs(a), Math.abs(b)) * 0.25;
+    if (a >= 0) m = (b > 0 ? -m : m) * 0.5;
+    else if (b < 0) m = -m;
+    car.yawRate = -2 * Math.PI * m;
+  }
+  car.vel[0] *= 0.998;
+  car.vel[2] *= 0.998;
+  car.impact = Math.max(car.impact, Math.abs(vn));
+  if (force > 10) car.damage?.hit(nx, nz, car.yaw, force);
   return { prop, force, nx, nz };
 }
