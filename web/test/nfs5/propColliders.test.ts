@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseCrp } from '@nfs5/formats/crp';
 import { parseAnimDefs } from '@nfs5/formats/animdefs';
-import { PropColliders, collectProps, minRect, type Prop, type PropCar } from '@nfs5/physics/propColliders';
+import { boxHit, PropColliders, collectProps, minRect, type Prop, type PropCar } from '@nfs5/physics/propColliders';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = join(NFS5_DIR, 'GameData');
@@ -61,12 +61,35 @@ describe('NFS5: тверді предмети — геометрія', () => {
           const props = new PropColliders([prop]);
           const car = testCar(-Math.sin(yaw) * 12, -Math.cos(yaw) * 12, yaw, speed);
           const { minD, hits } = drive(props, car, 1.5, prop);
-          // Не крізь: центр машини не підходить ближче за половину довжини кузова, машина лишилась перед перешкодою.
+          // Не крізь: центр машини не підходить ближче за половину довжини кузова; машина лишилась перед перешкодою
+          // чи (блок, удар на швидкості) зісковзнула по грані вбік — не позаду на лінії руху.
           expect(minD).toBeGreaterThan(prop.r > 0 ? 1.5 : 1.2);
-          expect(car.pos[0] * Math.sin(yaw) + car.pos[2] * Math.cos(yaw)).toBeLessThan(0);
+          const ahead = car.pos[0] * Math.sin(yaw) + car.pos[2] * Math.cos(yaw);
+          const side = Math.abs(car.pos[0] * Math.cos(yaw) - car.pos[2] * Math.sin(yaw));
+          if (prop.r > 0) expect(ahead).toBeLessThan(0);
+          else expect(ahead < 0 || side > 1.8).toBe(true);
           expect(hits.length).toBeGreaterThan(0);
           expect(Math.max(...hits)).toBeGreaterThan(10);
         }
+  });
+
+  it('блок за 0x498690: удар гасить 30–70 % швидкості в перешкоду (частина — у рискання), кут машини глибше за межу — проходить', () => {
+    const box: Prop = { tag: 'SBOX', audio: 0, x: 0, z: 0, y0: 0, y1: 1, r: 0, ax: 1, az: 0, hx: 3, hz: 1 };
+    // Передок машини (½д = 2,2) на 0,05 м за гранню z = −1, швидкість 20 м/с у блок.
+    const car = testCar(0.3, -3.15, 0, 20);
+    const h = boxHit(car, box, 0.9, 2.2)!;
+    expect(h.nz).toBeCloseTo(-1, 5);
+    expect(car.vel[2]).toBeGreaterThan(20 * 0.3);
+    expect(car.vel[2]).toBeLessThan(20 * 0.7);
+    expect(h.force).toBeCloseTo(80, 0);
+    // Зміщений удар крутить машину.
+    expect(car.yawRate).not.toBe(0);
+    // Та сама глибина 1 м на 5 м/с: межа max(0,1, 5·0,125) = 0,625 — удару немає.
+    const deep = testCar(0.3, -2.2, 0, 5);
+    expect(boxHit(deep, box, 0.9, 2.2)).toBeNull();
+    expect(deep.vel[2]).toBe(5);
+    // А на 20 м/с (межа 2,5 м) — є.
+    expect(boxHit(testCar(0.3, -2.2, 0, 20), box, 0.9, 2.2)).not.toBeNull();
   });
 
   it('вище за перешкоду (стрибок) — без удару; з боку повз — без удару', () => {

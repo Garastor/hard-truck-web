@@ -11,19 +11,25 @@
  * - **циліндр**: центр — середина осьової коробки статті в XZ, радіус завжди 0,25 м (`CYLINDER_RADIUS`); «радіус
  *   машини» в напрямку n — min(½ш/|n·вправо|, ½д/|n·вперед|); удар, коли відстань центрів < він + 0,25;
  * - **коробка**: прямокутник найменшої площі навколо вершин статті в XZ (`0x474cb0`; порт — через опуклу оболонку, не
- *   перебором кутів), удар — розділювальна вісь двох прямокутників (SAT, своя реалізація), виштовхування вздовж осі
- *   найменшого перекриття;
+ *   перебором кутів). Удар (`0x498690`, `boxHit`): кожне з 4 ребер основи кузова перетинають із гранями коробки
+ *   (`0x486d70`). Ребро перетнуло дві грані (кут коробки вліз у бік машини) — удар одразу, нормаль — від ребра машини;
+ *   одну — кут машини в грані: глибина — найглибший кут кузова за гранню, і вона має бути меншою за
+ *   max(0,1, швидкість·0,125), інакше удару **немає** (машина проходить крізь — так в оригіналі; запис Castle 003954:
+ *   78 → 73 км/год при зонах +84); з кількох ребер — найменша глибина. Відгук — контакт твердого тіла `0x496610`
+ *   (тертя 0,1): j₀ = −vₙ/(I⁻¹(r×n)² + m⁻¹/4), машина гравця — 0,3·j₀, тертя μ·j проти дотичної (не більше за її
+ *   скасування), v += J/2m, ω += 2(r×J)/I (I = 6m — ГІПОТЕЗА, як у предметів), виштовхування на глибину; за тік —
+ *   ≈ 60 % нормальної швидкості (запис: лобом 66 → 9 км/год за кілька тіків). Сила 4|vₙ| (> 10 — пошкодження);
  * - **висота**: оригінал її не перевіряє (y обнулено); порт пропускає перешкоду, якщо кузов цілком вище чи нижче за
  *   статтю (ГІПОТЕЗА-відступ: щоб опори під мостами не ставали стіною для машини на мосту);
- * - **відгук** — як від стіни `.edg` (physics/car.ts `collideWalls`): нормальна швидкість обертається з відскоком 0,1,
- *   тертя вздовж немає, виштовхування на глибину, рискання від кута удару, сила для пошкоджень і звуку 3·c
- *   (ГІПОТЕЗА: відгук `0x498380` не розібрано);
+ * - **відгук циліндра** — як від стіни `.edg` (physics/car.ts `collideWalls`): нормальна швидкість обертається з
+ *   відскоком 0,1, тертя вздовж немає, виштовхування на глибину, рискання від кута удару, сила 3·c (ГІПОТЕЗА);
  * - **лише поблизу машин**: перешкоди в сітці 16 м (розширені на свій розмір і 6 м); машина перевіряє лише клітинку
  *   свого центру — 0,2–0,3 мкс на машину за крок.
  */
 import type { Crp, CrpArticle } from '../formats/crp';
 import { articleMeshes, articleTransform } from '../formats/crp';
 import type { AnimDef } from '../formats/animdefs';
+import { YAW_LIMIT } from './carHit';
 
 /** Перешкода: циліндр (r > 0) чи орієнтована коробка (ax, az — одинична вісь, hx, hz — піврозміри). */
 export interface Prop {
@@ -50,7 +56,7 @@ export interface PropCar {
   yaw: number;
   yawRate: number;
   impact: number;
-  p: { geo: { size: readonly number[] | number[]; wheelRadius: number } };
+  p: { mass?: number; geo: { size: readonly number[] | number[]; wheelRadius: number } };
   damage?: { hit(nx: number, nz: number, yaw: number, force: number): void } | null;
 }
 
@@ -229,26 +235,14 @@ export class PropColliders {
         depth = reach + p.r - d;
         if (depth <= 0) continue;
       } else {
-        // Коробка: розділювальна вісь двох прямокутників; n — вісь найменшого перекриття, від перешкоди до машини.
-        const bx = -p.az, bz = p.ax;
-        depth = Infinity;
-        for (const [ux, uz] of [[p.ax, p.az], [bx, bz], [fx, fz], [rx, rz]]) {
-          const carR = L * Math.abs(fx * ux + fz * uz) + W * Math.abs(rx * ux + rz * uz);
-          const boxR = p.hx * Math.abs(p.ax * ux + p.az * uz) + p.hz * Math.abs(bx * ux + bz * uz);
-          const dist = dx * ux + dz * uz;
-          const over = carR + boxR - Math.abs(dist);
-          if (over <= 0) {
-            depth = 0;
-            break;
-          }
-          if (over < depth) {
-            depth = over;
-            const s = dist >= 0 ? 1 : -1;
-            nx = ux * s;
-            nz = uz * s;
-          }
-        }
-        if (depth <= 0) continue;
+        // Оригінал перевіряє 64 рази на секунду, порт рухає машину кроком 1/32 с: дві перевірки — посередині кроку й
+        // у кінці (інакше на 60 м/с машина за крок проскакує блок товщиною 1,2 м, а відгук гасить удвічі менше).
+        for (let k = 0; k < 3; k += 2) car.pos[k] -= car.vel[k] / 64;
+        const h1 = boxHit(car, p, W, L);
+        for (let k = 0; k < 3; k += 2) car.pos[k] += car.vel[k] / 64;
+        const h2 = boxHit(car, p, W, L);
+        if (h1 || h2) out.push(h1 && h2 ? (h1.force >= h2.force ? h1 : h2) : (h1 ?? h2)!);
+        continue;
       }
       // Відгук — як від стіни (physics/car.ts `collideWalls`).
       car.pos[0] += nx * depth * 1.01;
@@ -273,4 +267,120 @@ export class PropColliders {
     }
     return out;
   }
+}
+
+/** Тертя контакту з коробкою (`0x498690` передає 0,1 у `0x496610`). */
+const BOX_MU = 0.1;
+/** Частка імпульсу, що гасить нормальну швидкість, для машини гравця (`0x5b25f0`). */
+const BOX_J = 0.3;
+
+/** Перетин відрізків P0–P1 і Q0–Q1 у площині; точка — у out. */
+function segCross(p0x: number, p0z: number, p1x: number, p1z: number, q0x: number, q0z: number, q1x: number, q1z: number, out: number[]): boolean {
+  const ex = p1x - p0x, ez = p1z - p0z, gx = q1x - q0x, gz = q1z - q0z;
+  const den = ex * gz - ez * gx;
+  if (Math.abs(den) < 1e-12) return false;
+  const t = ((q0x - p0x) * gz - (q0z - p0z) * gx) / den;
+  const u = ((q0x - p0x) * ez - (q0z - p0z) * ex) / den;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return false;
+  out[0] = p0x + ex * t;
+  out[1] = p0z + ez * t;
+  return true;
+}
+
+const bc: number[] = new Array(8).fill(0), cc: number[] = new Array(8).fill(0), xp = [0, 0];
+/** Ребра основи кузова — пари кутів (`0x5d0b6c`): кути 0 — перед ліво, 1 — перед право, 2 — зад ліво, 3 — зад право. */
+const CAR_EDGES = [[2, 0], [0, 1], [1, 3], [3, 2]];
+
+/** Удар машини об коробку (`0x498690` → `0x486d70`, відгук `0x496610`); null — удару немає. */
+export function boxHit(car: PropCar, p: Prop, W: number, L: number): PropHit | null {
+  const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+  const rx = -fz, rz = fx;
+  const cx = car.pos[0], cz = car.pos[2];
+  // Кути кузова: 0 FL, 1 FR, 2 RL, 3 RR (вліво — −вправо).
+  [[L, -W], [L, W], [-L, -W], [-L, W]].forEach(([f, r], i) => {
+    cc[2 * i] = cx + fx * f + rx * r;
+    cc[2 * i + 1] = cz + fz * f + rz * r;
+  });
+  // Кути коробки по колу.
+  const bx = -p.az, bz = p.ax;
+  [[1, 1], [-1, 1], [-1, -1], [1, -1]].forEach(([a, b], i) => {
+    bc[2 * i] = p.x + p.ax * p.hx * a + bx * p.hz * b;
+    bc[2 * i + 1] = p.z + p.az * p.hx * a + bz * p.hz * b;
+  });
+  const speed = Math.hypot(car.vel[0], car.vel[2]);
+  const limit = Math.max(0.1, speed * 0.125);
+  let best = Infinity, nx = 0, nz = 0, px = 0, pz = 0, found = false;
+  for (const [ia, ib] of CAR_EDGES) {
+    const ax = cc[2 * ia], az = cc[2 * ia + 1], ex = cc[2 * ib], ez = cc[2 * ib + 1];
+    let count = 0, fnx = 0, fnz = 0, qx = 0, qz = 0;
+    for (let k = 0; k < 4; k++) {
+      const k2 = (k + 1) & 3;
+      const sx = bc[2 * k], sz = bc[2 * k + 1], tx = bc[2 * k2], tz = bc[2 * k2 + 1];
+      if (!segCross(ax, az, ex, ez, sx, sz, tx, tz, xp)) continue;
+      count++;
+      qx = xp[0];
+      qz = xp[1];
+      if (count === 1) {
+        // Нормаль грані коробки назовні.
+        const gl = Math.hypot(tx - sx, tz - sz) || 1;
+        fnx = (tz - sz) / gl;
+        fnz = -(tx - sx) / gl;
+        if (fnx * (sx - p.x) + fnz * (sz - p.z) < 0) (fnx = -fnx), (fnz = -fnz);
+      }
+    }
+    if (count >= 2) {
+      // Кут коробки в боці машини: нормаль — від ребра машини, у бік її центру.
+      const el = Math.hypot(ex - ax, ez - az) || 1;
+      let mx = (ez - az) / el, mz = -(ex - ax) / el;
+      if (mx * (cx - ax) + mz * (cz - az) < 0) (mx = -mx), (mz = -mz);
+      nx = mx, nz = mz, px = qx, pz = qz;
+      best = 0;
+      for (let k = 0; k < 4; k++) best = Math.max(best, (bc[2 * k] - qx) * nx + (bc[2 * k + 1] - qz) * nz);
+      found = true;
+      break;
+    }
+    if (count === 1) {
+      // Кут машини за гранню: найглибший кут кузова.
+      let pen = -Infinity;
+      for (let k = 0; k < 4; k++) {
+        const d = -((cc[2 * k] - qx) * fnx + (cc[2 * k + 1] - qz) * fnz);
+        if (d > -0.01 && d > pen) pen = d;
+      }
+      if (pen > -0.01 && pen < best && pen < limit) {
+        best = pen, nx = fnx, nz = fnz, px = qx, pz = qz;
+        found = true;
+      }
+    }
+  }
+  if (!found) return null;
+  return boxResponse(car, p, nx, nz, px, pz, Math.max(0, best));
+}
+
+/** Контакт твердого тіла в площині (`0x496610`): імпульс у точці з тертям, виштовхування. */
+function boxResponse(car: PropCar, prop: Prop, nx: number, nz: number, px: number, pz: number, pen: number): PropHit | null {
+  car.pos[0] += nx * pen;
+  car.pos[2] += nz * pen;
+  const rx = px - car.pos[0], rz = pz - car.pos[2];
+  const w = car.yawRate;
+  const vx = car.vel[0] + w * rz, vz = car.vel[2] - w * rx;
+  const vn = vx * nx + vz * nz;
+  if (vn >= 0) return null;
+  const m = (car.p.mass ?? 1400) / 128, I = 6 * m;
+  const c = rz * nx - rx * nz;
+  const j = BOX_J * (-vn / ((c * c) / I + 1 / (4 * m)));
+  // Тертя проти дотичної, не більше за її скасування.
+  const tx = -nz, tz = nx;
+  const vt = vx * tx + vz * tz;
+  const ct = rz * tx - rx * tz;
+  const jtMax = Math.abs(vt) / ((ct * ct) / I + 1 / (4 * m));
+  const jt = -Math.sign(vt) * Math.min(BOX_MU * j, jtMax);
+  const Jx = nx * j + tx * jt, Jz = nz * j + tz * jt;
+  car.vel[0] += Jx / (2 * m);
+  car.vel[2] += Jz / (2 * m);
+  car.yawRate += (2 * (rz * Jx - rx * Jz)) / I;
+  car.yawRate = Math.max(-YAW_LIMIT, Math.min(YAW_LIMIT, car.yawRate));
+  const force = 4 * -vn;
+  car.impact = Math.max(car.impact, -vn);
+  car.damage?.hit(nx, nz, car.yaw, force);
+  return { prop, force, nx, nz };
 }
