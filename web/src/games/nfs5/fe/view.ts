@@ -4,7 +4,7 @@
  * в межах кількох пікселів). Випадний список ComboBox — під кнопкою, як в оригіналі (`dropList.ts`); модальний список —
  * лише для власних запитань порту.
  */
-import { isPanBackground, listPan, panOf } from './dragScroll';
+import { axisCoord, isPanBackground, listPan, panFor, touchOnlyHit } from './dragScroll';
 import type { LayItem } from '../formats/lay';
 import type { FeFont } from './font';
 import { H, RAIL_BAR_EXTRA, RAIL_BAR_TOP, W, type DrawState, type Hit, type RailArea } from './screen';
@@ -448,6 +448,7 @@ export class FeView {
     let best: Hit | null = null;
     let bestD = Infinity;
     for (const h of this.hits) {
+      if (!touch && touchOnlyHit(h)) continue;
       const dx = x < h.x ? h.x - x : x > h.x + h.w ? x - h.x - h.w : 0;
       const dy = y < h.y ? h.y - y : y > h.y + h.h ? y - h.y - h.h : 0;
       const d = Math.hypot(dx, dy);
@@ -496,7 +497,8 @@ export class FeView {
       return;
     }
     // Список, що тягнеться пальцем (fe/dragScroll.ts): поки не зрушив за поріг — звичайний дотик.
-    if (listPan.down(panOf(h?.hit), y, e.timeStamp / 1000)) {
+    const pan = panFor(h?.hit, e.pointerType !== 'mouse');
+    if (listPan.down(pan, axisCoord(pan, x, y), e.timeStamp / 1000)) {
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {}
@@ -523,7 +525,7 @@ export class FeView {
     }
     if (this.drop) return this.drop.move(x, y, e.pointerType === 'mouse');
     if (this.dragHit) return this.dragHit.drag!(x, y, 1);
-    if (listPan.move(y, e.timeStamp / 1000, PAN_SLOP_CSS / this.rect.s)) {
+    if (listPan.move(listPan.coord(x, y), e.timeStamp / 1000, PAN_SLOP_CSS / this.rect.s)) {
       this.down = null;
       return;
     }
@@ -578,7 +580,7 @@ export class FeView {
       }
       return;
     }
-    if (listPan.up(y, e.timeStamp / 1000)) return;
+    if (listPan.up(listPan.coord(x, y), e.timeStamp / 1000)) return;
     const d = this.down;
     this.down = null;
     if (isPanBackground(d?.hit)) return;

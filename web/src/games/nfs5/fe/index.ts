@@ -1554,6 +1554,7 @@ export async function runFrontEnd(
   };
   /** Клітинки таблиці: 5 колонок × (фото, преса) — синтетичні пункти для підсвітки й натиску. */
   const chrCells = Array.from({ length: 10 }, (_, k): LayItem => ({ index: 950 + k, id: 'NFS5.ChronicleCell', name: `ID_OWN_CHRCELL_${k}`, props: new Map() }));
+  const chrPanItem: LayItem = { index: 960, id: 'NFS5.ChroniclePan', name: 'ID_OWN_CHRPAN', props: new Map() };
   const chrComposed = new Map<string, HTMLCanvasElement>();
   /**
    * Пам'ять хроніки (сотні FSH, фото ≈ 2,8 МБ з канвами й складеною картинкою): тримати лише файли клітинки, яку
@@ -3454,6 +3455,14 @@ export async function runFrontEnd(
    * скільки варіантів. Порожні клітинки — логотипи макета (timeline.fsh #8) під червоним. Під мишею — кольорова мініатюра.
    */
   const drawChronTable = (g: CanvasRenderingContext2D, x0: number, y0: number, hits: Hit[], st: DrawState) => {
+    // Шкала часу тягнеться пальцем уліво-вправо (fe/dragScroll.ts; своє, лише дотик): колонка — рік, повзунок — синхронно.
+    const pan: PanTarget = { key: 'chronicle', axis: 'x', touchOnly: true, rowH: 91, get: () => chrYear - CHRON_FIRST_YEAR,
+      set: (v) => {
+        if (v + CHRON_FIRST_YEAR !== chrYear) playSfx(SFX.slider);
+        chrYear = v + CHRON_FIRST_YEAR;
+      },
+      max: () => chrFamily().last - CHRON_FIRST_YEAR };
+    listPan.step(pan.key, performance.now() / 1000);
     const idx = chrIdx();
     const sh = chrIcons();
     g.fillStyle = 'rgba(255,255,255,0.5)';
@@ -3489,9 +3498,10 @@ export async function runFrontEnd(
         if (img) g.drawImage(img, x + 1, ty);
         g.strokeRect(x + 0.5, ty - 0.5, 89, 59);
         if (chronCellFiles(NFS5_CHRON, kind, chrFamily().letter, c.year, c.variant).length)
-          hits.push({ x: x + 1, y: ty, w: 88, h: 58, item: cell, run: () => chrOpenCell(kind, c.year, c.variant), help: '' });
+          hits.push(withPan({ x: x + 1, y: ty, w: 88, h: 58, item: cell, run: () => chrOpenCell(kind, c.year, c.variant), help: '' }, pan));
       });
     });
+    hits.push(withPan({ x: x0, y: y0, w: 455, h: 160, item: chrPanItem, help: '', run: () => {} }, pan, true));
   };
 
   /**
