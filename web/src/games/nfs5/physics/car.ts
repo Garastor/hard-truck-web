@@ -666,7 +666,9 @@ export class Car {
     const dmg = this.damage;
     this.ticks++;
     if (dmg) {
-      extra += (dmg.zones[2] - dmg.zones[0]) * 0.25;
+      // Оригінал: d94 += (зона 2 − зона 0)·0,25, де d94 > 0 — праворуч (запис 003253: steer > 0 → рискання до `rt`);
+      // у порту одиниці керма дзеркальні (> 0 — ліворуч), тож знак навпаки: зім'ятий лівий передній кут тягне вліво.
+      extra += (dmg.zones[0] - dmg.zones[2]) * 0.25;
       const S = dmg.suspension;
       if (S > 0 && this.ticks % 4 === 0) extra += (this.random() - 0.5) * S * 0.5 * (v < 15 ? v / 15 : 1);
     }

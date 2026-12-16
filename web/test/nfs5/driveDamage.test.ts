@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { Damage } from '@nfs5/physics/damage';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseSim } from '@nfs5/formats/sim';
+import { Car, STEP } from '@nfs5/physics/car';
+import type { Ground } from '@nfs5/physics/ground';
+import { carSpec, type CarGeometry } from '@nfs5/physics/params';
+import { NFS5_DIR } from '../gameDirs';
+
+const hasGame = existsSync(join(NFS5_DIR, 'GameData'));
+const GEO: CarGeometry = {
+  wheels: [[0.73, 0.32, 1.25], [-0.73, 0.32, 1.25], [0.75, 0.32, -1.1], [-0.75, 0.32, -1.1]],
+  wheelRadius: 0.32,
+  size: [1.77, 1.2, 4.4],
+};
+const FLAT = { height: (_x: number, _z: number, _t: number, o: { y: number; nx: number; ny: number; nz: number; material: number }) => {
+  o.y = 0; o.nx = 0; o.ny = 1; o.nz = 0; o.material = 0;
+  return o;
+} } as unknown as Ground;
 
 describe('NFS5 пошкодження (physics/damage.ts)', () => {
   it('зона за нормаллю від перешкоди: машина дивиться вздовж +z (yaw 0), праворуч — −x', () => {
@@ -69,5 +87,24 @@ describe('NFS5: косметичний знос — лише вигляд', () =
     expect(v[8]).toBe(0);
     expect(d.zones[0]).toBe(0);
     expect(d.engine).toBe((50 + 0) / 2);
+  });
+});
+
+describe.skipIf(!hasGame)('NFS5: тяга керма від пошкоджень (0x49f160)', () => {
+  // Оригінал: кермо += (зона 2 − зона 0)·0,25, «плюс» — праворуч; зім'ятий лівий передній кут тягне вліво.
+  // У порту yaw > 0 — поворот уліво (вперед = (sin yaw, cos yaw), праворуч — −x).
+  const drift = (zone: number) => {
+    const car = new Car(carSpec(parseSim(new Uint8Array(readFileSync(join(NFS5_DIR, 'GameData/Simulation/CarData/996cabrio34.sim')))), GEO));
+    car.damage = new Damage();
+    car.damage.zones[zone] = 60;
+    car.place(FLAT, 0, 0.32, 0, 0, 1);
+    car.shift(1);
+    car.controls.throttle = 0.6;
+    for (let i = 0; i < 3 / STEP; i++) car.step(FLAT, null);
+    return car.yaw;
+  };
+  it('удар у лівий передній кут (зона 0) — тягне вліво, у правий (зона 2) — вправо', () => {
+    expect(drift(0)).toBeGreaterThan(0.02);
+    expect(drift(2)).toBeLessThan(-0.02);
   });
 });
