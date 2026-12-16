@@ -53,7 +53,7 @@ import {
   type Tuning,
 } from './tuning';
 import {
-  applyDeal, driveParts, GROUP_TITLE, groupRows, installedParts, installSpare, isRequired, partGroup,
+  applyDeal, driveParts, GROUP_TITLE, groupRows, installedParts, installSpare, valueParts, isRequired, partGroup,
   fitsCar, partSellPrice, partTitle, shopParts, slotOf, uninstallPart, type PartStock,
 } from './upgrades';
 import { inflatedPrice } from './repair';
@@ -615,10 +615,15 @@ export async function runFrontEnd(
     const c = ownedRec();
     return c ? installedParts(c, ownedCar()?.parts, assets.parts, stock) : [];
   };
+  /** Деталі для показу (список «встановлено», модель): без позиченого набору моделям без деталей у nfs5.prt (959, 928). */
+  const shownParts = () => {
+    const c = ownedRec();
+    return c ? valueParts(c, ownedCar()?.parts, assets.parts, stock) : [];
+  };
   /** Деталі машини гаража для вартості (`0x4f8e50`): встановлені й заводські. */
   const carPartsOf = (o: OwnedCar) => {
     const c = carById(o.carId);
-    return c ? { installed: installedParts(c, o.parts, assets.parts, stock), stock: installedParts(c, undefined, assets.parts, stock) } : undefined;
+    return c ? { installed: valueParts(c, o.parts, assets.parts, stock), stock: valueParts(c, undefined, assets.parts, stock) } : undefined;
   };
   // Покращення (parts.lay, fe/upgrades.ts): дерево «деталі для машини» / «склад деталей» (як в оригіналі — групи
   // двигун … кузов, гілки згортаються), вибрана деталь, список угод (купівля — мінус, продаж зі складу — плюс).
@@ -712,7 +717,7 @@ export async function runFrontEnd(
   const usedOrder = () => marketOrder(usedList(), carById);
   /** Ціни ринку — вартість на поточний рік (`repriceMarket`). */
   const refreshMarket = () => {
-    if (cs?.market) repriceMarket(cs.market, assets.cars, repairYear(), (c, ids) => installedParts(c, ids, assets.parts, stock));
+    if (cs?.market) repriceMarket(cs.market, assets.cars, repairYear(), (c, ids) => valueParts(c, ids, assets.parts, stock));
   };
   const usedRec = () => {
     const u = usedCar();
@@ -1196,7 +1201,10 @@ export async function runFrontEnd(
         s.traffic = i;
         break;
       case 'Game.NumOpponents':
+        // Останній ненульовий вибір пам'ятаємо й тут: «0 — вільна їзда» зі списку теж не має його затирати.
+        if (i === 0 && s.opponents > 0) s.lastOpponents = s.opponents;
         s.opponents = i;
+        if (i > 0) s.lastOpponents = i;
         break;
       case 'Game.NumKOOpponents':
         s.koOpponents = i + 1;
@@ -1554,6 +1562,7 @@ export async function runFrontEnd(
   };
   /** Клітинки таблиці: 5 колонок × (фото, преса) — синтетичні пункти для підсвітки й натиску. */
   const chrCells = Array.from({ length: 10 }, (_, k): LayItem => ({ index: 950 + k, id: 'NFS5.ChronicleCell', name: `ID_OWN_CHRCELL_${k}`, props: new Map() }));
+  const chrPanItem: LayItem = { index: 960, id: 'NFS5.ChroniclePan', name: 'ID_OWN_CHRPAN', props: new Map() };
   const chrComposed = new Map<string, HTMLCanvasElement>();
   /**
    * Пам'ять хроніки (сотні FSH, фото ≈ 2,8 МБ з канвами й складеною картинкою): тримати лише файли клітинки, яку
@@ -2697,7 +2706,7 @@ export async function runFrontEnd(
         const c = ownedRec();
         if (!o || !c) return sl.view3d.hide();
         // Деталі тюнінгу на машині (render/carParts.ts): бампери, спойлери, диски — одразу після встановлення.
-        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), ownedParts(), o.zones ?? null);
+        return void sl.view3d.show(c.crp, c.style, carPaint(c, o.color, o), shownParts(), o.zones ?? null);
       }
       if (acc === 'UsedCar.Car') {
         const u = usedCar();
@@ -2718,7 +2727,7 @@ export async function runFrontEnd(
       }
       if (!sl.second) {
         const po = pickedOwned();
-        return void sl.view3d.show(car().crp, car().style, quickPaint(), po ? installedParts(po.c, po.o.parts, assets.parts, stock) : []);
+        return void sl.view3d.show(car().crp, car().style, quickPaint(), po ? valueParts(po.c, po.o.parts, assets.parts, stock) : []);
       }
       const c = car2();
       if (second2Paint.crp !== c.crp) {
@@ -2941,7 +2950,7 @@ export async function runFrontEnd(
     let focus = -1;
     const item = (p: PartRecord) => ({ text: partTitle(p, sget), value: `${Math.round(p.quality)}%`, on: setupSel === p.id, pick: () => (setupSel = p.id) });
     rows.push({ kind: 'head', text: strings.get(2552), open: setupOpen.inst, toggle: () => (setupOpen.inst = !setupOpen.inst) });
-    if (setupOpen.inst) focus = Math.max(focus, treeItems(rows, ownedParts(), (p) => p, item));
+    if (setupOpen.inst) focus = Math.max(focus, treeItems(rows, shownParts(), (p) => p, item));
     rows.push({ kind: 'head', text: strings.get(2565), open: setupOpen.spare, toggle: () => (setupOpen.spare = !setupOpen.spare) });
     if (setupOpen.spare) focus = Math.max(focus, treeItems(rows, spareParts(), (p) => p, item));
     drawTree(g, it, x, y, hits, 'setup', rows, focus);
@@ -2953,7 +2962,7 @@ export async function runFrontEnd(
     const c = usedRec();
     if (!u || !c) return;
     const rows: TreeRow[] = [];
-    treeItems(rows, installedParts(c, undefined, assets.parts, stock), (p) => p, (p) => ({
+    treeItems(rows, valueParts(c, undefined, assets.parts, stock), (p) => p, (p) => ({
       text: partTitle(p, sget),
       value: `${Math.round(groupDamage(u.wear, partGroup(p)))}%`,
     }));
@@ -3454,6 +3463,14 @@ export async function runFrontEnd(
    * скільки варіантів. Порожні клітинки — логотипи макета (timeline.fsh #8) під червоним. Під мишею — кольорова мініатюра.
    */
   const drawChronTable = (g: CanvasRenderingContext2D, x0: number, y0: number, hits: Hit[], st: DrawState) => {
+    // Шкала часу тягнеться пальцем уліво-вправо (fe/dragScroll.ts; своє, лише дотик): колонка — рік, повзунок — синхронно.
+    const pan: PanTarget = { key: 'chronicle', axis: 'x', touchOnly: true, rowH: 91, get: () => chrYear - CHRON_FIRST_YEAR,
+      set: (v) => {
+        if (v + CHRON_FIRST_YEAR !== chrYear) playSfx(SFX.slider);
+        chrYear = v + CHRON_FIRST_YEAR;
+      },
+      max: () => chrFamily().last - CHRON_FIRST_YEAR };
+    listPan.step(pan.key, performance.now() / 1000);
     const idx = chrIdx();
     const sh = chrIcons();
     g.fillStyle = 'rgba(255,255,255,0.5)';
@@ -3489,9 +3506,10 @@ export async function runFrontEnd(
         if (img) g.drawImage(img, x + 1, ty);
         g.strokeRect(x + 0.5, ty - 0.5, 89, 59);
         if (chronCellFiles(NFS5_CHRON, kind, chrFamily().letter, c.year, c.variant).length)
-          hits.push({ x: x + 1, y: ty, w: 88, h: 58, item: cell, run: () => chrOpenCell(kind, c.year, c.variant), help: '' });
+          hits.push(withPan({ x: x + 1, y: ty, w: 88, h: 58, item: cell, run: () => chrOpenCell(kind, c.year, c.variant), help: '' }, pan));
       });
     });
+    hits.push(withPan({ x: x0, y: y0, w: 455, h: 160, item: chrPanItem, help: '', run: () => {} }, pan, true));
   };
 
   /**

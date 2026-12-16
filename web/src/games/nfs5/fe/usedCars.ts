@@ -6,7 +6,7 @@
  *   100·(V − A)/V (V — нова вартість, A — ціна з минулого оновлення: подорожчалі зникають частіше); X ≤ 99 — не
  *   продається, 100…104 — 80 %, 105…109 — 90 %, ≥ 110 — продано;
  * - нові (`0x4f80c0`): кожна модель гравця (+0x1F4 = 0 — без трафіку й міліції, група ∉ {2, 3}, з ціною), старша
- *   за рік кар'єри щонайменше на 2 роки, з'являється з імовірністю за віком (`AGE_CUT`: rand%60 ≥ поріг; 7–10 років
+ *   за рік кар'єри щонайменше на 2 роки (плюс бонусні 959 і 928 GTS — `EXTRA_CARS`, відступ), з'являється з імовірністю за віком (`AGE_CUT`: rand%60 ≥ поріг; 7–10 років
  *   — ніколи, 16+ — 92 %); список повний — іде найстаріший запис;
  * - стан: пробіг, знос кожної групи й перемоги — випадкові з чотирьох діапазонів (6 / 15 / 60 / 19 %);
  * - ціна — вартість машини за формулою оригіналу (`0x4f8e50`, покроково цілими): base = ціна × коефіцієнт року
@@ -168,6 +168,19 @@ export function repriceMarket(market: UsedCar[], cars: CarRecord[], year: number
   }
 }
 
+/**
+ * Бонусні машини (група 2, `+0x204`: в оригіналі — лише швидка гонка й мережа) у салоні й на ринку вживаних кар'єри —
+ * **відступ від оригіналу на прохання користувача**: змагань для них немає, лише купити й мати в гаражі. Значення —
+ * останній рік продажу в салоні: 959 — з даних (`+0x202`: 1987–1988, у кар'єрі — 1988); 928 GTS у даних — лише 1992,
+ * якого немає серед років кар'єри, тож реальні 1992–1995 (*гіпотеза*: роки випуску, не дані гри).
+ */
+export const EXTRA_CARS: Readonly<Record<string, number | null>> = { '959': null, '928 GTS': 1995 };
+/** Машина продається в кар'єрі (салон, ринок): звичайна машина гравця чи бонусна з `EXTRA_CARS`. */
+export const careerCar = (c: CarRecord) =>
+  (c.kind ?? 0) === 0 && c.price > 0 && (c.group < 2 || (c.group === 2 && c.model in EXTRA_CARS));
+/** Останній рік продажу в салоні (`+0x202`; для `EXTRA_CARS` — їхній). */
+export const saleEndOf = (c: CarRecord) => (c.group === 2 ? EXTRA_CARS[c.model] ?? c.saleEnd : c.saleEnd);
+
 export function updateMarket(
   market: UsedCar[], cars: CarRecord[], year: number, rand: Rand = Math.random, partsOf?: PartsOf,
 ): UsedCar[] {
@@ -181,7 +194,7 @@ export function updateMarket(
     return true;
   });
   for (const c of cars) {
-    if ((c.kind ?? 0) !== 0 || c.group >= 2 || c.price <= 0 || c.year >= year - 1) continue;
+    if (!careerCar(c) || c.year >= year - 1) continue;
     if (ri(rand, 60) < (AGE_CUT[year - c.year] ?? 5)) continue;
     if (out.length >= MARKET_MAX) out.shift();
     out.push(makeUsed(c, year, rand, partsOf?.(c)));

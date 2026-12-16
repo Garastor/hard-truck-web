@@ -43,8 +43,9 @@ describe('NFS5: табло підсумків', () => {
     const loop = postBoards(base, false)[0];
     const sprint = postBoards({ ...base, loop: false }, false)[0];
     if (loop.kind !== 'table' || sprint.kind !== 'table') throw new Error('не таблиця');
-    expect(loop.columns.map((c) => c.w)).toEqual([30, 90, 140, 100, 80]);
-    expect(sprint.columns.map((c) => c.w)).toEqual([30, 90, 140, 80]);
+    // «АВТО» — уся вільна ширина табло (500): назви машин з відмінністю в дужках (race/carLabel.ts).
+    expect(loop.columns.map((c) => c.w)).toEqual([30, 90, 200, 100, 80]);
+    expect(sprint.columns.map((c) => c.w)).toEqual([30, 90, 300, 80]);
     expect(loop.rows[0]).toEqual(['1-й', 'Суперник 1', '356 A', '1:01.50', '3:10.25']);
     expect(loop.rows[2][3]).toBe('--------------');
     expect(loop.highlight).toBe(1);

@@ -23,8 +23,8 @@ import type { CarRecord } from '../formats/carDb';
 import type { TrnEvent, TrnRace } from '../formats/trn';
 import type { PartRecord } from '../formats/prt';
 import { addRaceWear, stockParts, type Wear } from './repair';
-import { installedParts } from './upgrades';
-import { updateMarket, usedValue, usedZones, type CarParts, type UsedCar } from './usedCars';
+import { installedParts, valueParts } from './upgrades';
+import { careerCar, saleEndOf, updateMarket, usedValue, usedZones, type CarParts, type UsedCar } from './usedCars';
 
 export const RESULT_KEY = 'nfs5.result.v1';
 
@@ -247,11 +247,12 @@ export function careerYear(s: CareerState, all: TrnEvent[], cars?: CarRecord[]):
 /**
  * Машини салону (`DealerCar.Car` = список `DAT_00691a00`, `0x4f3e40`): записи гравця (+0x1F4 = 0), не гоночні й не
  * Factory Driver (група ≠ 2, 3), рік моделі ≤ рік кар'єри ≤ останній рік продажу (+0x202). Тож 550 A Spyder
- * продається 1970–1978, «Moby Dick» — 1989–1993, GT1 — у 2000, як в оригіналі.
+ * продається 1970–1978, «Moby Dick» — 1989–1993, GT1 — у 2000, як в оригіналі. Плюс бонусні 959 і 928 GTS
+ * (`EXTRA_CARS`, відступ на прохання користувача).
  */
 export function dealerCars(s: CareerState, all: TrnEvent[], cars: CarRecord[]): CarRecord[] {
   const y = careerYear(s, all, cars);
-  return cars.filter((c) => (c.kind ?? 0) === 0 && c.group !== 2 && c.group !== 3 && c.price > 0 && c.year <= y && y <= c.saleEnd);
+  return cars.filter((c) => careerCar(c) && c.year <= y && y <= saleEndOf(c));
 }
 
 export function buyCar(s: CareerState, c: CarRecord, color: number, interior = 0): boolean {
@@ -369,7 +370,7 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
   // Ринок вживаних машин оновлюється після кожного заїзду кар'єри (реверс: обробник після заїзду).
   const stock = parts ? stockParts(all) : undefined;
   s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars), Math.random,
-    parts ? (c, ids) => installedParts(c, ids, parts, stock) : undefined);
+    parts ? (c, ids) => valueParts(c, ids, parts, stock) : undefined);
   const n = a.points.length;
   if (!r.finished) {
     s.news.push(`${trackName(r.track)}: заїзд не завершено — спробуйте ще раз`);
