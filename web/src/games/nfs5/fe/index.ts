@@ -1196,7 +1196,10 @@ export async function runFrontEnd(
         s.traffic = i;
         break;
       case 'Game.NumOpponents':
+        // Останній ненульовий вибір пам'ятаємо й тут: «0 — вільна їзда» зі списку теж не має його затирати.
+        if (i === 0 && s.opponents > 0) s.lastOpponents = s.opponents;
         s.opponents = i;
+        if (i > 0) s.lastOpponents = i;
         break;
       case 'Game.NumKOOpponents':
         s.koOpponents = i + 1;
