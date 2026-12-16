@@ -13,6 +13,9 @@ import {
   START_CASH,
 } from '@nfs5/fe/career';
 import { NFS5_DIR } from '../gameDirs';
+import { updateMarket } from '@nfs5/fe/usedCars';
+import { valueParts } from '@nfs5/fe/upgrades';
+import { sellValue } from '@nfs5/fe/career';
 
 const has = existsSync(join(NFS5_DIR, 'FEData/Data/nfs5.trn'));
 const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
@@ -130,6 +133,35 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(cars.filter((c) => y70.includes(c.name)).every((c) => c.group !== 2 && c.group !== 3)).toBe(true);
     // 1973: '73 Carrera RS 2.7 продається аж до 1982.
     expect(at(6).some((n) => n.startsWith("'73 911 Carrera RS 2.7"))).toBe(true);
+  });
+
+  it('бонусні 959 і 928 GTS — у салоні в роки продажу й на ринку вживаних (відступ на прохання користувача)', () => {
+    const all = eraEvents(events, 0).concat(eraEvents(events, 1), eraEvents(events, 2));
+    const atYear = (y: number) => {
+      const s = newCareer();
+      all.slice(0, CAREER_YEARS.indexOf(y)).forEach((e) => (s.completed[e.index] = 1));
+      expect(careerYear(s, events)).toBe(y);
+      return s;
+    };
+    const names = (y: number) => dealerCars(atYear(y), events, cars).map((c) => c.model);
+    expect(names(1988)).toContain('959');
+    expect(names(1989)).not.toContain('959');
+    expect(names(1993)).toContain('928 GTS');
+    expect(names(1996)).not.toContain('928 GTS');
+    for (const y of CAREER_YEARS) expect(names(y).some((m) => m === '911 GT2' || m === '911 GT3')).toBe(false);
+    // Купівля, деталі (у nfs5.prt їх для 959 немає), продаж за вартістю без доданка деталей.
+    const s = atYear(1988);
+    const c959 = dealerCars(s, events, cars).find((c) => c.model === '959')!;
+    s.cash = 2e6;
+    expect(buyCar(s, c959, 0)).toBe(true);
+    expect(valueParts(c959, undefined, parts)).toEqual([]);
+    const v = sellValue(s.garage[s.current], c959, 1988, { installed: [], stock: [] });
+    expect(v).toBeGreaterThan(0);
+    // Ринок: з'являються, як інші (7–10 років — ніколи, AGE_CUT): 928 GTS — у 1996, 959 — у 2000.
+    const onMarket = (y: number) => updateMarket([], cars, y, () => 0.999).map((u) => cars.find((c) => c.id === u.carId)!.model);
+    expect(onMarket(1996)).toContain('928 GTS');
+    expect(onMarket(2000)).toContain('959');
+    expect(onMarket(2000).some((m) => m === '911 GT2' || m === '911 GT3')).toBe(false);
   });
 
   it('пошкодження заїзду (зони) додаються машині події, і після незавершеного заїзду теж', () => {
