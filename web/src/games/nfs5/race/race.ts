@@ -8,6 +8,7 @@
 import type { Ground, Walls } from '../physics/ground';
 import { Car, STEP } from '../physics/car';
 import { SliceDriver, type Path } from './driver';
+import { collideCars, hitBody, newHitBody } from '../physics/carHit';
 
 /**
  * Старт заїзду, с від початку: тік 448 базового лічильника 64 Гц (`0x49b090`, `0x49dd20`, `0x40bfe0` — рух з тіку 449).
@@ -56,6 +57,8 @@ export const RUBBER_LEAD = [1.0, 0.07, 0.03];
 export const RUBBER_SCALE = [1.0, 0.98, 0.95];
 export const RUBBER_PLAYER_SPEED = 10;
 
+const hitA = newHitBody();
+const hitB = newHitBody();
 export class Race {
   readonly racers: Racer[] = [];
   /** Час від початку відліку, с (гонка — після COUNTDOWN). */
@@ -215,7 +218,7 @@ export class Race {
     }
   }
 
-  /** Машини між собою: кола радіусом пів ширини (три вздовж кузова), пружне розштовхування (ГІПОТЕЗА). */
+  /** Машини між собою — коробки кузовів і імпульс за масами (physics/carHit.ts, `0x4980d0` → `0x496860`). */
   private collide(): void {
     const rs = this.racers;
     for (let i = 0; i < rs.length; i++)
@@ -224,41 +227,15 @@ export class Race {
         const a = rs[i].car, b = rs[j].car;
         const dx0 = b.pos[0] - a.pos[0], dz0 = b.pos[2] - a.pos[2];
         if (dx0 * dx0 + dz0 * dz0 > 64 || Math.abs(b.pos[1] - a.pos[1]) > 3) continue;
-        const ra = a.p.geo.size[0] / 2, rb = b.p.geo.size[0] / 2;
-        const ha = a.p.geo.size[2] / 2 - ra, hb = b.p.geo.size[2] / 2 - rb;
-        const fa = [Math.sin(a.yaw), Math.cos(a.yaw)], fb = [Math.sin(b.yaw), Math.cos(b.yaw)];
-        for (const oa of [ha, 0, -ha])
-          for (const ob of [hb, 0, -hb]) {
-            const ax = a.pos[0] + fa[0] * oa, az = a.pos[2] + fa[1] * oa;
-            const bx = b.pos[0] + fb[0] * ob, bz = b.pos[2] + fb[1] * ob;
-            let nx = bx - ax, nz = bz - az;
-            const d = Math.hypot(nx, nz);
-            const min = ra + rb;
-            if (d >= min || d < 1e-4) continue;
-            nx /= d;
-            nz /= d;
-            const pen = (min - d) / 2;
-            a.pos[0] -= nx * pen;
-            a.pos[2] -= nz * pen;
-            b.pos[0] += nx * pen;
-            b.pos[2] += nz * pen;
-            const vn = (b.vel[0] - a.vel[0]) * nx + (b.vel[2] - a.vel[2]) * nz;
-            if (vn >= 0) continue;
-            // Рівні маси (ГІПОТЕЗА: маси з .sim близькі), відскок 0,3.
-            // Пошкодження: сила 3·|Δv·n| (ГІПОТЕЗА; в оригіналі — від мас, 0x496860); нормаль — від перешкоди до машини.
-            a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
-            b.damage?.hit(nx, nz, b.yaw, -3 * vn);
-            const j2 = (-1.3 * vn) / 2;
-            a.vel[0] -= nx * j2;
-            a.vel[2] -= nz * j2;
-            b.vel[0] += nx * j2;
-            b.vel[2] += nz * j2;
-            // Удар збоку крутить машину.
-            a.yawRate += ((fa[0] * oa * -nz - fa[1] * oa * -nx) * j2) * 0.15;
-            b.yawRate += ((fb[0] * ob * nz - fb[1] * ob * nx) * j2) * 0.15;
-            a.impact = Math.max(a.impact, j2);
-            b.impact = Math.max(b.impact, j2);
-          }
+        const h = collideCars(hitBody(a, true, hitA), hitBody(b, true, hitB));
+        if (!h) continue;
+        a.yawRate = hitA.yawRate;
+        b.yawRate = hitB.yawRate;
+        // Пошкодження: нормаль — від перешкоди до машини.
+        a.damage?.hit(-h.nx, -h.nz, a.yaw, h.forceA);
+        b.damage?.hit(h.nx, h.nz, b.yaw, h.forceB);
+        a.impact = Math.max(a.impact, h.dvA);
+        b.impact = Math.max(b.impact, h.dvB);
       }
   }
 
