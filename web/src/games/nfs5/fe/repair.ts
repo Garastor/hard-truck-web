@@ -45,6 +45,38 @@ const FAMILY_MODEL: Record<string, string> = {
 /** Модель деталей `nfs5.prt` для машини (сімейство `nfs5.car` → назва моделі). */
 export const modelOf = (car: CarRecord) => FAMILY_MODEL[car.family] ?? car.family;
 
+/**
+ * Моделі без своїх деталей у `nfs5.prt`, яким порт дає деталі іншої моделі — **відступ від оригіналу на прохання
+ * користувача** (959 і 928 GTS у кар'єрі; в оригіналі деталей не мають і фізика їх не бере): деталі 944, лише
+ * продуктивні (`donorPart`), заводський набір — найдешевші базові (`donorStock`), у фізиці діють лише куплені.
+ */
+export const PART_DONOR: Readonly<Record<string, string>> = { '959': '944', '928': '944' };
+/** Модель деталей `nfs5.prt`, з якої машина бере деталі (своя чи донора). */
+export const partModel = (car: CarRecord) => PART_DONOR[modelOf(car)] ?? modelOf(car);
+/** Машина з деталями донора (`PART_DONOR`). */
+export const isDonorCar = (car: CarRecord) => modelOf(car) in PART_DONOR;
+/**
+ * Деталь донора в крамниці: без зовнішніх шарів (диски, обвіси — геометрія моделі 944) і без заміни двигуна чи
+ * коробки (крива моменту й передачі 944 зробили б 959/928 повільнішими); «Engine (Standard)» — лише заводський.
+ */
+export const donorPart = (p: PartRecord) => !p.looks.length && p.type !== 10 && p.name !== 'Engine' && p.name !== 'Gear Box' && p.name !== 'Engine (Standard)';
+/** Заводські деталі двигуна донора: без впливу на момент (найдешевші — «стандартні»). */
+const DONOR_STOCK_ENGINE = new Set(['Engine (Standard)', 'Air Intake', 'Computer Chip', 'Flywheel', 'Throttle Body', 'Exhaust']);
+
+/** Заводський набір машини з деталями донора: від кожної назви — найдешевша, не новіша за рік машини (*своє*). */
+function donorStock(car: CarRecord, parts: PartRecord[]): PartRecord[] {
+  const donor = partModel(car);
+  const best = new Map<string, PartRecord>();
+  for (const p of parts) {
+    if (p.model !== donor || p.looks.length || p.year > car.year) continue;
+    if (p.type === 1 ? !DONOR_STOCK_ENGINE.has(p.name) : p.type === 6 || p.type === 7 || p.type === 10) continue;
+    const k = `${p.type}/${p.name}`;
+    const b = best.get(k);
+    if (!b || p.price < b.price || (p.price === b.price && p.id < b.id)) best.set(k, p);
+  }
+  return [...best.values()];
+}
+
 /** Заводські набори деталей машин із суперників подій `nfs5.trn`: номер машини → номери деталей. */
 export function stockParts(events: TrnEvent[]): Map<number, number[]> {
   const m = new Map<number, number[]>();
@@ -57,6 +89,7 @@ export function stockParts(events: TrnEvent[]): Map<number, number[]> {
  * роком, інакше — модель сімейства, не новіші за рік машини, від кожної назви найновіша (усе — *гіпотези*).
  */
 export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number, number[]>): PartRecord[] {
+  if (isDonorCar(car)) return donorStock(car, parts);
   const ids = stock?.get(car.id);
   if (ids) {
     const byId = new Map(parts.map((p) => [p.id, p]));

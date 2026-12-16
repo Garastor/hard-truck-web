@@ -149,12 +149,12 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(names(1993)).toContain('928 GTS');
     expect(names(1996)).not.toContain('928 GTS');
     for (const y of CAREER_YEARS) expect(names(y).some((m) => m === '911 GT2' || m === '911 GT3')).toBe(false);
-    // Купівля, деталі (у nfs5.prt їх для 959 немає), продаж за вартістю без доданка деталей.
+    // Купівля, заводські деталі донора 944 (відступ), продаж: заводські в доданку деталей взаємно знищуються.
     const s = atYear(1988);
     const c959 = dealerCars(s, events, cars).find((c) => c.model === '959')!;
     s.cash = 2e6;
     expect(buyCar(s, c959, 0)).toBe(true);
-    expect(valueParts(c959, undefined, parts)).toEqual([]);
+    expect(valueParts(c959, undefined, parts).every((p) => p.model === '944')).toBe(true);
     const v = sellValue(s.garage[s.current], c959, 1988, { installed: [], stock: [] });
     expect(v).toBeGreaterThan(0);
     // Ринок: з'являються, як інші (7–10 років — ніколи, AGE_CUT): 928 GTS — у 1996, 959 — у 2000.

@@ -1,7 +1,9 @@
 /**
  * Деталі машини у фізиці (`0x49cb50`, re/notes/nfs5/drive.md «Деталі у фізиці»): кожна встановлена деталь
  * `FEData/Data/nfs5.prt` (до 20 слотів `car+0x768`) змінює параметри `.sim` перед похідними величинами. Якість і
- * пошкодження деталі тут не діють. Машини 959, 928, GT2, GT3 (ім'я AI `cfg+0x2a8`) деталей не беруть.
+ * пошкодження деталі тут не діють. Машини 959, 928, GT2, GT3 (ім'я AI `cfg+0x2a8`) в оригіналі деталей не беруть; порт дає
+ * 959 і 928 куплені деталі 944 (відступ на прохання користувача, `fe/repair.ts` `PART_DONOR`) — без заміни двигуна й
+ * коробки та без зовнішніх (типи 6, 10).
  * Порт: дані `.sim` у одиницях файлу (`formats/sim.ts`) — множники ті самі, заниження — у мм.
  */
 import type { SimData } from '../formats/sim';
@@ -57,12 +59,18 @@ export function parsePartPhysics(d: Uint8Array): Map<number, PartPhysics> {
 }
 
 /** Машини без деталей у фізиці (ім'я AI). */
-const NO_PARTS = /^(959|928|gt2|gt3)$/i;
+const NO_PARTS = /^(gt2|gt3)$/i;
+/** 959 і 928: в оригіналі теж без деталей; порт бере куплені деталі донора без заміни двигуна, коробки й зовнішніх. */
+const DONOR_PARTS = /^(959|928)$/i;
 
 /** `.sim` машини з урахуванням деталей (нова копія; `ai` — ім'я `.ais` без розширення). */
 export function applyParts(sim: SimData, parts: PartPhysics[], ai?: string | null): SimData & { tireClass?: number } {
   const s: SimData & { tireClass?: number } = { ...sim, gears: [...sim.gears], torqueLbFt: [...sim.torqueLbFt] };
   if (!parts.length || (ai && NO_PARTS.test(ai))) return s;
+  if (ai && DONOR_PARTS.test(ai)) {
+    parts = parts.filter((x) => x.name !== 'Engine' && x.name !== 'Gear Box' && x.type !== 6 && x.type !== 10);
+    if (!parts.length) return s;
+  }
   const peak0 = Math.max(0, ...sim.torqueLbFt);
   const muScale = (k: number) => (s.grip *= k);
   // Заміна двигуна — першою, додатки (вихлоп, чип…) — після неї (ГІПОТЕЗА: слоти оригіналу мають сталий порядок, у

@@ -5,10 +5,33 @@ import { join } from 'node:path';
 import { parseSim } from '@nfs5/formats/sim';
 import { parseCarDb, playerCars } from '@nfs5/formats/carDb';
 import { parseTrn } from '@nfs5/formats/trn';
-import { stockParts } from '@nfs5/fe/repair';
+import { carParts, stockParts } from '@nfs5/fe/repair';
+import { parsePrt } from '@nfs5/formats/prt';
+import { driveParts, install, shopParts } from '@nfs5/fe/upgrades';
 import { applyParts, parsePartPhysics, type PartPhysics } from '@nfs5/physics/parts';
 import { simPath } from '@nfs5/physics/carSpecs';
+import { Car, STEP } from '@nfs5/physics/car';
+import { carSpec, type CarGeometry } from '@nfs5/physics/params';
+import type { Ground } from '@nfs5/physics/ground';
 import { NFS5_DIR } from '../gameDirs';
+
+/** Рівна земля й розгін з місця до 160 км/год на повному газі (с). Габарити — як у 996 (drive.test.ts). */
+const GEO: CarGeometry = { wheels: [[0.73, 0.32, 1.25], [-0.73, 0.32, 1.25], [0.75, 0.32, -1.1], [-0.75, 0.32, -1.1]], wheelRadius: 0.32, size: [1.77, 1.2, 4.4] };
+const FLAT = { height: (_x: number, _z: number, _t: number, o: { y: number; nx: number; ny: number; nz: number; material: number }) => {
+  o.y = 0; o.nx = 0; o.ny = 1; o.nz = 0; o.material = 0;
+  return o;
+} } as unknown as Ground;
+function to160(sim: Parameters<typeof carSpec>[0]): number {
+  const car = new Car(carSpec(sim, GEO));
+  car.random = () => 0.5;
+  car.place(FLAT, 0, 0, 0, 0, 1);
+  car.controls.throttle = 1;
+  for (let i = 0; i < 40 / STEP; i++) {
+    car.step(FLAT, null);
+    if (car.forwardSpeed * 3.6 >= 160) return i * STEP;
+  }
+  return Infinity;
+}
 
 const has = existsSync(join(NFS5_DIR, 'GameData'));
 const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
@@ -45,8 +68,39 @@ describe.skipIf(!has)('NFS5: деталі у фізиці', () => {
     const add = Array.from({ length: 21 }, (_, i) => (i < 12 ? 9 : 0));
     const eng = applyParts(sim, [part({ type: 1, name: 'Exhaust', torque: add }), part({ type: 1, name: 'Engine', torque: curve })]);
     expect(eng.torqueLbFt[0]).toBeCloseTo(50 + 9 * 0.67, 4);
-    // 959/928/GT2/GT3 — без деталей.
-    expect(applyParts(sim, [part({ type: 2, p: 5 })], '959').brakeDecel).toBe(sim.brakeDecel);
+    // GT2/GT3 — без деталей; 959/928 — деталі донора (відступ), але без заміни двигуна й коробки.
+    expect(applyParts(sim, [part({ type: 2, p: 5 })], 'gt2').brakeDecel).toBe(sim.brakeDecel);
+    expect(applyParts(sim, [part({ type: 2, p: 5 })], '959').brakeDecel).toBeCloseTo(sim.brakeDecel * 2, 4);
+    expect(applyParts(sim, [part({ type: 1, name: 'Engine', torque: curve })], '959').torqueLbFt).toEqual(sim.torqueLbFt);
+  });
+
+  it('959 і 928 GTS: деталі 944 (відступ) — заводські нейтральні, куплені турбо, пружини й шини кращають', () => {
+    const cars = parseCarDb(read('FEData/Data/nfs5.car'));
+    const prt = parsePrt(read('FEData/Data/nfs5.prt'));
+    for (const id of [213, 214]) {
+      const c = cars.find((x) => x.id === id)!;
+      const sim = parseSim(read(`GameData/${simPath(c.sim)}`));
+      const base = carParts(c, prt);
+      expect(base.length).toBeGreaterThan(8);
+      expect(base.every((p) => p.model === '944' && !p.looks.length && p.type !== 10 && p.year <= c.year)).toBe(true);
+      // Без покупок фізика — як в оригіналі.
+      expect(driveParts(c, undefined, prt)).toEqual([]);
+      const shop = shopParts(c, prt, c.year + 1);
+      expect(shop.some((p) => p.looks.length || p.type === 10 || p.name === 'Engine' || p.name === 'Gear Box')).toBe(false);
+      const best = (name: string) => shop.filter((p) => p.name === name).sort((a, b) => b.price - a.price)[0];
+      const bought = [best('Turbo') ?? best('Supercharger'), best('Springs'), best('Shocks'), shop.filter((p) => p.type === 9).sort((a, b) => b.price - a.price)[0]];
+      const ids = install(base, bought);
+      const d = driveParts(c, ids, prt);
+      expect(d.length).toBe(4);
+      const s = applyParts(sim, d.map((i) => phys.get(i)!), c.crp);
+      expect(Math.max(...s.torqueLbFt)).toBeGreaterThan(Math.max(...sim.torqueLbFt));
+      expect(s.grip).toBeGreaterThan(sim.grip);
+      expect(s.topSpeedMph).toBeGreaterThan(sim.topSpeedMph);
+      // У їзді: розгін 0–160 км/год швидший.
+      const [t0, t1] = [to160(sim), to160(s)];
+      console.log(c.model, '0–160 км/год', t0.toFixed(2), '→', t1.toFixed(2), 'с');
+      expect(t1).toBeLessThan(t0 - 0.2);
+    }
   });
 
   it('набори суперників nfs5.trn: стандартний 356 — без змін, прокачаний 996 — потужніший і швидший', () => {
