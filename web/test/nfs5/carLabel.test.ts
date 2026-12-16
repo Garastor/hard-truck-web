@@ -16,7 +16,7 @@ describe('NFS5: назви машин на табло', () => {
   });
 
   describe.skipIf(!has)('на машинах nfs5.car', () => {
-    const cars = parseCarDb(new Uint8Array(readFileSync(join(NFS5_DIR, 'FEData/Data/nfs5.car'))));
+    const cars = has ? parseCarDb(new Uint8Array(readFileSync(join(NFS5_DIR, 'FEData/Data/nfs5.car')))) : [];
     const label = carLabeler(cars);
     const names = [...new Set(cars.filter((c) => c.kind === 0 && c.name.startsWith("'")).map((c) => c.name.trim()))];
 
