@@ -2,7 +2,7 @@
 (ReadProcessMemory), нічого не змінює. Адреси й поля — з реверсу (re/notes/nfs5/drive.md, «Пам'ять: машина гравця»).
 
     python -I tools/re/nfs5/telemetry.py info                     # один знімок машини гравця
-    python -I tools/re/nfs5/telemetry.py record SECS OUT.csv [--hz 32]
+    python -I tools/re/nfs5/telemetry.py record SECS OUT.csv [--hz 64]
     python -I tools/re/nfs5/telemetry.py auto [ТЕКА]              # чекає гру й заїзд, пише CSV кожного заїзду до виходу;
                                                                   # знімки вікна гри кожні 4 с — у ТЕКА/shots
     python -I tools/re/nfs5/telemetry.py analyze OUT.csv          # розгін, перемикання, гальмування, бічні прискорення
@@ -37,7 +37,9 @@ CARS = 0x5E8E2C
 PLAYER = 0x65741C
 TICK = 0x606AC4
 G_THROTTLE, G_BRAKE = 0x628FB0, 0x628FAC
-CAR_SIZE = 0xE00
+CAR_SIZE = 0x1130  # до черги подій ударів +0x1110…0x1120 включно
+TRACK_NAME = 0x657444  # назва траси, рядок (0x416170 порівнює з "skidpad")
+NCARS = 0x5E8AE8  # кількість машин гонки в масиві CARS (0x417010)
 WHEELS = 0x7B8
 WHEEL_STRIDE = 0xC4
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -67,7 +69,21 @@ FIELDS = [
     ("steer_in", 0xD90, "i"), ("steer", 0xD94, "i"),
     ("rpm", 0xDB4, "f"), ("spin", 0xDB8, "i"), ("slip", 0xDC0, "f"),
     ("cut", 0x548, "i"),
+    # Удари й пошкодження (re/notes/nfs5/drive.md «Пошкодження», «Удар машини», «Удари об стіни»): 10 зон 0…100,
+    # сила останнього удару, ознака дотику 0x428, індекс звуку 0x438, маса (кг/128), півгабарити коробки, черга подій
+    # ударів +0x1110…0x1120 (сирі u32; розкладку подій не розібрано).
+    *[(f"z{i}", 0x4E4 + 4 * i, "f") for i in range(10)],
+    ("force", 0x430, "f"), ("f428", 0x428, "f"), ("snd", 0x438, "I"),
+    ("mass", 0x354, "f"), ("hx", 0x3A8, "f"), ("hy", 0x3AC, "f"), ("hz", 0x3B0, "f"),
+    *[(f"ev{i}", 0x1110 + 4 * i, "I") for i in range(5)],
 ]
+# Інші машини гонки (суперники) — до OPP_SLOTS у порядку масиву, без гравця: стан для ударів машина–машина.
+OPP_SLOTS = 3
+OPP_FIELDS = [("x", 0x330, "f"), ("y", 0x334, "f"), ("z", 0x338, "f"),
+              ("vx", 0x33C, "f"), ("vy", 0x340, "f"), ("vz", 0x344, "f"),
+              ("fwd_x", 0x37C, "f"), ("fwd_y", 0x380, "f"), ("fwd_z", 0x384, "f"),
+              ("av_x", 0x388, "f"), ("yaw_rate", 0x38C, "f"), ("av_z", 0x390, "f"),
+              ("force", 0x430, "f"), ("mass", 0x354, "f"), ("z1", 0x4E8, "f"), ("z5", 0x4F8, "f")]
 WHEEL_FIELDS = [("surf", 0x8C, "B"), ("lat", 0x90, "f"), ("long", 0x98, "f"), ("req", 0xA8, "f"),
                 ("lim", 0xAC, "f"), ("angle", 0xB4, "f"), ("slip", 0xB8, "f"), ("lock", 0xBC, "B")]
 # Камера виду 0 (глобальна, 0x463c30/0x465790; re/notes/nfs5/drive.md «Камера»): позиція, відстаючий зсув камера −
@@ -97,8 +113,9 @@ def keys_mask():
     return m
 
 
-COLUMNS = ["t", "tick", "keys", "throttle", "brake"] + [f[0] for f in FIELDS] + [
-    f"w{i}_{n}" for i in range(4) for n, _, _ in WHEEL_FIELDS] + [f[0] for f in CAM_FIELDS]
+COLUMNS = ["t", "tick", "track", "keys", "throttle", "brake"] + [f[0] for f in FIELDS] + [
+    f"w{i}_{n}" for i in range(4) for n, _, _ in WHEEL_FIELDS] + [f[0] for f in CAM_FIELDS] + ["ncars"] + [
+    f"o{k}_{n}" for k in range(OPP_SLOTS) for n, _, _ in OPP_FIELDS]
 
 
 class Proc(procmem.Proc):
@@ -136,7 +153,9 @@ def sample(p, car, t0):
     raw = p.read(car, CAR_SIZE)
     if not raw or len(raw) < CAR_SIZE:
         return None
-    row = {"t": round(time.perf_counter() - t0, 4), "tick": p.u32(TICK), "keys": keys_mask(),
+    nm = p.read(TRACK_NAME, 32) or b""
+    row = {"t": round(time.perf_counter() - t0, 4), "tick": p.u32(TICK), "track": nm.split(b"\0")[0].decode("latin-1"),
+           "keys": keys_mask(),
            "throttle": p.f32(G_THROTTLE), "brake": p.f32(G_BRAKE)}
     for name, off, fmt in FIELDS:
         row[name] = struct.unpack_from("<" + fmt, raw, off)[0]
@@ -148,6 +167,19 @@ def sample(p, car, t0):
     for name, addr, fmt in CAM_FIELDS:
         ok = cam and len(cam) == CAM_SIZE
         row[name] = struct.unpack_from("<" + fmt, cam, addr - CAM_BASE)[0] if ok else None
+    n = p.u32(NCARS)
+    row["ncars"] = n
+    k = 0
+    for i in range(min(n or 0, 8)):
+        o = p.u32(CARS + 4 * i)
+        if k >= OPP_SLOTS or not o or o == car or o < 0x10000 or o > 0x7FFF0000:
+            continue
+        ob = p.read(o, 0x500)
+        if not ob or len(ob) < 0x500:
+            continue
+        for name, off, fmt in OPP_FIELDS:
+            row[f"o{k}_{name}"] = struct.unpack_from("<" + fmt, ob, off)[0]
+        k += 1
     return row
 
 
@@ -158,7 +190,7 @@ def cmd_info(p):
     r = sample(p, car, time.perf_counter())
     print(f"машина 0x{car:08x}, тік {r['tick']}")
     for k in COLUMNS[1:]:
-        v = r[k]
+        v = r.get(k)
         print(f"  {k:12s} {v:.4f}" if isinstance(v, float) else f"  {k:12s} {v}")
 
 
@@ -350,7 +382,7 @@ def main():
     a = sys.argv[1:]
     if not a:
         sys.exit(__doc__)
-    hz = 32
+    hz = 64  # удар триває 1–2 тіки оригіналу (64 Гц)
     if "--hz" in a:
         k = a.index("--hz")
         hz = float(a[k + 1])

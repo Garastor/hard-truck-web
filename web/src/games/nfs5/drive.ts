@@ -80,7 +80,7 @@ import { SIREN_FILE, Siren } from './audio/siren';
 import { MissionRun, courseRoute, isDelivery, missionMessage, missionCourse, missionDef, missionMode, spinsNeeded, type MissionCourse, type MissionDef } from './race/mission';
 import { parseBnk, parseCrd } from './formats/bnk';
 import { parseViv } from './formats/viv';
-import { EngineSound } from './audio/engineSound';
+import { EngineSound, cabinMuffle, engineView } from './audio/engineSound';
 import { NFS5_ENGINE_SOUNDS } from './physics/carSpecs';
 import { Car, STEP } from './physics/car';
 import { Ground, Walls, type GroundHit } from './physics/ground';
@@ -272,6 +272,7 @@ function tpgVec(tpg: Tpg, key: string, style: number): [number, number, number] 
 /** Машин трафіку в тест-драйві (0x4fc0b0). */
 export const TEST_DRIVE_TRAFFIC = 5;
 const CAMERAS: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
+
 
 /**
  * Стартовий проліт камери (режим 14, `0x462f30`): блоки `CmAn` траси — ім'я (0x24 Б), f32 (не читається), u32
@@ -2330,6 +2331,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
 
   // Звук двигуна (audio/engineSound.ts): банк машини з `Sounds/<sound>.viv`; AudioContext — з першого жесту.
   let engineSound: EngineSound | null = null;
+  /** Фільтр ефектів: у кабіні 3000 Гц, інакше вимкнено (`cabinMuffle`). */
+  let effectsMuffle: BiquadFilterNode | null = null;
   const engineLook = new THREE.Vector3();
   const engineFwd = new THREE.Vector3();
   let siren: Siren | null = null;
@@ -2350,12 +2353,21 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       const bnk = find('.bnk');
       const ect = find('.ect');
       const elt = find('.elt');
+      const cct = find('.cct');
+      const clt = find('.clt');
       if (!bnk || !ect || !elt) return;
       audio = new AudioContext();
       // Шини гучності (audio/mixer.ts): мотор, ефекти (удари, сирена), коментатор — рівні з налаштувань меню.
       const buses = raceBuses(audio);
       (window as unknown as { nfs5mix?: unknown }).nfs5mix = buses;
-      // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду.
+      // `.ect` — без газу, `.elt` — під газом (0x4ac290), усі 8 шарів: звуки < 64 — ззаду, ≥ 64 — спереду; у кабіні —
+      // `.cct`/`.clt`. Решта звуків (удари, сирена) у кабіні — крізь фільтр 3000 Гц (`0x4a98e0`, `cabinMuffle`).
+      buses.effects.disconnect();
+      effectsMuffle = audio.createBiquadFilter();
+      effectsMuffle.type = 'lowpass';
+      effectsMuffle.frequency.value = audio.sampleRate / 2;
+      effectsMuffle.Q.value = 0.7071;
+      buses.effects.connect(effectsMuffle).connect(audio.destination);
       // Коментатор (audio/commentator.ts): гонка; у вільній їзді — лише відлік.
       if (speechRaw) {
         const sp = await speechRaw;
@@ -2374,6 +2386,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         parseCrd(viv.get(elt.name)!),
         car.p.redline,
         () => car.automatic,
+        undefined,
+        cct ? parseCrd(viv.get(cct.name)!) : [],
+        clt ? parseCrd(viv.get(clt.name)!) : [],
       );
       // Удари (audio/collisionSound.ts) — банк SND_coll.
       const coll = await source.read('Sounds/SND_coll.bnk').catch(() => null);
@@ -2621,8 +2636,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       engineLook.copy(carRoot.position).sub(camera.position);
       const dist = engineLook.length();
       engineFwd.set(0, 0, 1).applyQuaternion(carRoot.quaternion);
+      const view = engineView(camMode, !!flyover);
       engineSound.update(car.displayRpm, car.controls.throttle, car.limiterCut,
-        { cockpit: camMode === 'cockpit' && !flyover, distance: dist, cos: dist > 1e-3 ? engineFwd.dot(engineLook) / dist : 1 }, dt);
+        { view, distance: dist, cos: dist > 1e-3 ? engineFwd.dot(engineLook) / dist : 1 }, dt);
+      if (effectsMuffle) effectsMuffle.frequency.setTargetAtTime(Math.min(cabinMuffle(view), effectsMuffle.context.sampleRate / 2), effectsMuffle.context.currentTime, 0.02);
     }
     if (siren && traffic)
       siren.update(traffic.cars.filter((c) => c.chase >= 0).map((c) => Math.hypot(c.x - car.pos[0], c.y - car.pos[1], c.z - car.pos[2])).sort((a, b) => a - b));
