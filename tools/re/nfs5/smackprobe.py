@@ -33,7 +33,7 @@ def main():
     hz = float(sys.argv[3]) if len(sys.argv) > 3 else 64
     exe = next((e for e in EXES if procmem.find_pid(e)), EXES[0])
     p = procmem.Proc(exe, "Porsche.exe / nfs5.exe")
-    t0 = time.time(); last_tick = None; full = True; rows = 0
+    t0 = time.time(); last_tick = None; last_n = -1; full = True; rows = 0
     with open(out, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, COLS)
         w.writeheader()
@@ -44,6 +44,8 @@ def main():
                     full = True  # рестарт гонки
                 last_tick = tick
                 n = struct.unpack("<i", p.read(COUNT, 4))[0]
+                if n != last_n:
+                    full, last_n = True, n  # предмети зʼявилися (старт гонки)
                 ptrs = struct.unpack(f"<{max(0, min(n, 200))}I", p.read(ARR, 4 * max(0, min(n, 200)))) if n > 0 else ()
                 for i, a in enumerate(ptrs):
                     o = read_obj(p, a) if a else None
@@ -56,6 +58,7 @@ def main():
                 if full:
                     print(f"тік {tick}: предметів {n}", flush=True)
                 full = False
+                fh.flush()
             time.sleep(1 / hz / 2)
     print(f"рядків {rows}", flush=True)
 

@@ -29,6 +29,7 @@
 import type { Car } from '../physics/car';
 import type { Ground, GroundHit } from '../physics/ground';
 import type { Path } from './driver';
+import { collideCars, hitBody, newHitBody } from '../physics/carHit';
 
 export interface TrafficCar {
   /** Відстань уздовж шляху, м. */
@@ -139,6 +140,8 @@ export class Traffic {
   private calm = 0;
   /** Удар машини міліції в цьому кроці. */
   private copHit = false;
+  private readonly hitR = newHitBody();
+  private readonly hitT = { ...newHitBody(), dynamic: false };
   /** У цьому розшуку вже була погоня. */
   private pursued = false;
   /** Точки появи міліції (`.cop`), записів у файлі, складність заїзду. */
@@ -574,43 +577,31 @@ export class Traffic {
     if (h) c.y = h.y;
   }
 
-  /** Машина гонки об трафік: кола вздовж кузовів (по 3), трафік важчий удвічі. */
+  /**
+   * Машина гонки об трафік: коробки кузовів і імпульс за масами (physics/carHit.ts). Трафік кінематичний — віддачу
+   * не отримує, але його маса входить в імпульс: удвічі важчий (ГІПОТЕЗА: трафік оригіналу не розібрано).
+   */
   private collide(a: Car, c: TrafficCar): void {
     const dx0 = c.x - a.pos[0], dz0 = c.z - a.pos[2];
     if (dx0 * dx0 + dz0 * dz0 > 100 || Math.abs(c.y - a.pos[1]) > 3) return;
-    const ra = a.p.geo.size[0] / 2, ha = a.p.geo.size[2] / 2 - ra;
-    const rc = c.halfWid, hc = Math.max(0, c.halfLen - rc);
-    const fa = [Math.sin(a.yaw), Math.cos(a.yaw)], fc = [Math.sin(c.yaw), Math.cos(c.yaw)];
+    const fc = [Math.sin(c.yaw), Math.cos(c.yaw)];
     // Швидкість трафіку — уздовж його курсу (курс уже враховує напрямок).
-    const cvx = fc[0] * c.speed, cvz = fc[1] * c.speed;
-    for (const oa of [ha, 0, -ha])
-      for (const oc of [hc, 0, -hc]) {
-        const ax = a.pos[0] + fa[0] * oa, az = a.pos[2] + fa[1] * oa;
-        const bx = c.x + fc[0] * oc, bz = c.z + fc[1] * oc;
-        let nx = bx - ax, nz = bz - az;
-        const d = Math.hypot(nx, nz);
-        const min = ra + rc;
-        if (d >= min || d < 1e-4) continue;
-        nx /= d;
-        nz /= d;
-        // Розштовхування: 2/3 — машина гонки, 1/3 — трафік (уздовж шляху не зсуваємо — лише стоїть).
-        const pen = min - d;
-        a.pos[0] -= nx * pen * (2 / 3);
-        a.pos[2] -= nz * pen * (2 / 3);
-        const vn = (cvx - a.vel[0]) * nx + (cvz - a.vel[2]) * nz;
-        if (vn >= 0) continue;
-        // Маси 1 : 2, відскок 0,3: імпульс на машину гонки (2/3)·1,3·vn.
-        const j = (1.3 * vn * 2) / 3;
-        a.vel[0] += nx * j;
-        a.vel[2] += nz * j;
-        a.impact = Math.max(a.impact, -vn);
-        a.damage?.hit(-nx, -nz, a.yaw, -3 * vn);
-        if (c.chase < 0) c.speed *= 0.3;
-        if (c.chase >= 0) c.stunned = 0;
-        else if (-vn >= TRAFFIC_STUN_HIT) c.stunned = 2;
-        if (this.cops.has(c.model) && a === this.player) this.copHit = true;
-        this.onImpact?.(a, -vn, nx, nz);
-        return;
-      }
+    const tb = this.hitT;
+    tb.pos = [c.x, c.y, c.z];
+    tb.vel = [fc[0] * c.speed, 0, fc[1] * c.speed];
+    tb.yaw = c.yaw;
+    tb.yawRate = 0;
+    tb.half = [c.halfWid, c.halfLen];
+    tb.mass = 2 * a.p.mass;
+    const h = collideCars(hitBody(a, true, this.hitR), tb);
+    if (!h) return;
+    a.yawRate = this.hitR.yawRate;
+    a.impact = Math.max(a.impact, h.dvA);
+    a.damage?.hit(-h.nx, -h.nz, a.yaw, h.forceA);
+    if (c.chase < 0) c.speed *= 0.3;
+    if (c.chase >= 0) c.stunned = 0;
+    else if (h.closing >= TRAFFIC_STUN_HIT) c.stunned = 2;
+    if (this.cops.has(c.model) && a === this.player) this.copHit = true;
+    this.onImpact?.(a, h.closing, h.nx, h.nz);
   }
 }

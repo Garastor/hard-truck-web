@@ -459,7 +459,7 @@ describe.skipIf(!has)('NFS5: дані їзди', () => {
     const k0 = Math.floor(path.pts.length / 3);
     const p0 = path.pts[k0];
     // Гравець стоїть (кінематична заглушка): трафік з'являється навколо нього.
-    const me = { pos: [p0.x, p0.y, p0.z], vel: [0, 0, 0], yaw: 0, impact: 0, damage: null, p: { geo: { size: [1.8, 1.3, 4.4] } } } as unknown as Car;
+    const me = { pos: [p0.x, p0.y, p0.z], vel: [0, 0, 0], yaw: 0, yawRate: 0, impact: 0, damage: null, p: { mass: 1400, geo: { size: [1.8, 1.3, 4.4] } } } as unknown as Car;
     let seed = 7;
     const tr = new Traffic(path, ground, 10, [{ halfLen: 2.2, halfWid: 0.9 }], () => ((seed = (seed * 16807) % 2147483647) / 2147483647));
     let maxActive = 0;

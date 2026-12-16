@@ -13,7 +13,7 @@ import type { Ground } from '@nfs5/physics/ground';
 const pts: PathPoint[] = Array.from({ length: 400 }, (_, i) => ({ x: 0, y: 0, z: i * 5, sx: -1, sz: 0, half: 6 }));
 const ground = { height: (_x: number, _z: number, _y: number, hit: { y: number }) => ((hit.y = 0), hit) } as unknown as Ground;
 const player = (z: number, v: number) =>
-  ({ pos: [0, 0, z], vel: [0, 0, v], yaw: 0, impact: 0, damage: null, p: { geo: { size: [1.8, 1.3, 4.4] } } }) as unknown as Car;
+  ({ pos: [0, 0, z], vel: [0, 0, v], yaw: 0, yawRate: 0, impact: 0, damage: null, p: { mass: 1400, geo: { size: [1.8, 1.3, 4.4] } } }) as unknown as Car;
 
 function setup() {
   let seed = 1;
