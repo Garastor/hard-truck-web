@@ -18,6 +18,7 @@ import { buildCarDriver, driverTypes, type CarDriver, type DriverMode } from './
 import type { CarGlares } from './carGlares';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
 import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
+import { trackEmitterPoints, type TrackEmitterPoint } from './trackParticles';
 import { articleVisibility, type ArticleVisibility } from './trackOcclusion';
 import { articleSort } from './trackSort';
 import type { FlareDef } from '../formats/flareDat';
@@ -276,6 +277,8 @@ export interface TrackScene {
   flares: { points: TrackFlarePoint[]; setArt(defs: FlareDef[], common: Fsh): void; quads(): number; hidden(): number };
   /** Відсікання статей оклюдерами `Vis ` (render/trackOcclusion.ts); null — у траси стін немає. */
   occlusion: ArticleVisibility | null;
+  /** Емітери частинок траси (`ef` типу 3; render/trackParticles.ts `buildTrackParticles`). */
+  emitters: TrackEmitterPoint[];
 }
 
 /** Перенести сітку матрицею статті (у системі гри, до дзеркалення). */
@@ -828,7 +831,15 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       });
     },
   };
-  return { group, road, triangles, update, roadLights, flares, occlusion: visibility };
+  // Частинки траси (пара з решіток, димарі, водоспади) — статті без коду типу (емітери «смекаблів» — від зіткнень).
+  const emitters = trackEmitterPoints(crp, crp.articles.filter((a) => {
+    const tr = articleTransform(crp, a, 0);
+    return articleTypeCode(crp, a) === null && !isTemplate(crp, a, tr ? new THREE.Matrix4().fromArray(tr) : null);
+  }), (a) => {
+    const tr = articleTransform(crp, a, 0);
+    return tr ? new THREE.Matrix4().fromArray(tr) : null;
+  });
+  return { group, road, triangles, update, roadLights, flares, occlusion: visibility, emitters };
 }
 
 /** Як показувати машину: де (меню, тест-драйв, перегони), фарба, вибрані варіанти деталей. */

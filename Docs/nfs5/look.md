@@ -29,7 +29,7 @@
 | Кінець ери, кімната перемоги | `render/endOfEra.ts`, `audio/eraSpeech.ts` | `FEData/Art/C1…M2.fsh`, `curves*`, `MovieOval`, `movieline`, `nfs5.trn`, `nfs5.car`, `Speech/zzzxeng.viv` |
 | Фарба, смуги, номери | `render/carPaint.ts` | `CarModel/<car>.clr`, `packages.ini`, `license.ffn`, `RaceDecal.ffn` |
 | Відблиски ламп | `render/carGlares.ts` | записи `ef` статей `Glare*`, `Render/common.fsh` |
-| Частинки | `render/particleSystem.ts`, `render/carParticles.ts` | `Render/particle.ini`/`.dat`, `carpart.*`, `particle.fsh` |
+| Частинки | `render/particleSystem.ts`, `render/carParticles.ts`, `render/trackParticles.ts` | `Render/particle.ini`/`.dat`, `carpart.*`, `particle.fsh`, `ef` типу 3 траси |
 | Пошкодження (вм'ятини, подряпини) | `render/crpScene.ts carDamage`, `scratchComposer` | `vt`/`dz` у CRP, `CarModel/<car>D|L.fsh` |
 | Табло | `ui/hud.ts`, `formats/carGauges.ts` | `GameData/DashHud/*.fsh`, `FEData/Data/nfs5-1.hud`, `car.fsh` |
 | Ролики | `formats/mad.ts`, `render/movie.ts` | `FEData/Movies/*.mad` |
@@ -151,8 +151,18 @@ buildCar(crp, tpg, style, shared, { paint, race: true });
   `GRAVITY` = 0,005·weight; колір — ключі `color.*` за життям; blendmode 0 альфа, 1 додавання, 2 затемнення.
 - Машина: 4 дими ковзання `SMRT`, 4×4 «з дороги» (бруд/трава/вода/сніг за поверхнею), 2 бризки `WTSP` на мокрому.
   Емітер без живих частинок не малюється (до першої — теж).
-- Не відтворено: іскри `CSPK` при зіткненнях, дим пошкодження, частинки сцени (`particle.ini`: димарі, водоспади,
-  фонтани — їх розставляє траса).
+- Не відтворено: іскри `CSPK` при зіткненнях, дим пошкодження, частинки смекаблів (гідранти, ящики, труби — від
+  зіткнень).
+- **Частинки траси** — `render/trackParticles.ts` (нотатки §6д-1): пара з решіток (`RGST`/`RGSS`, Castle й
+  Industrial), димарі, водоспади, фонтани — частини `ef` типу 3 статей траси без коду типу
+  (`trackScene.emitters`), системи `Render/particle.ini`. Емітер — `ParticleSim` (симуляція без малювання);
+  народжується, коли точка ближче дальності огляду D (з прогрівом `primeTicks`), живе 100 тіків після, народжує лише
+  в межах D. Усі емітери однієї текстури й змішування — **один пакет, один виклик малювання** (для телефона; Castle
+  — 4 пакети, біля решіток ≈ 8 емітерів і ≈ 130 частинок). Під'єднання: `buildTrackParticles(trackScene.emitters,
+  parseParticleIni(particle.ini), particle.fsh)`, щокадру `update(camera, dt, D, висотаПолотна)`.
+- Перевірка: `/nfs5/?mode=drive&track=castle&car=993&opponents=0&mute`, `nfs5drive.teleport(2109)` (машина на
+  решітці), `nfs5drive.trackFx.stats()`; тест — `test/nfs5/trackParticles.test.ts`. ГІПОТЕЗИ: «стаття видна» —
+  відстань до точки < D (без екрана й `Vis `); зсув глибини zbias не відтворено.
 - **Опади** — `render/precipitation.ts` (§6м): дощ («опади 1») і сніг («опади 2») — дві системи трикутників у
   рамці камери (x ±15, y −3…10, z до 15/30 м), кількість = інтенсивність × 300 (деталізація 3), вітер і пориви
   з оригіналу, текстури `particle.fsh` `rain`/`snow` без mip-рівнів. Під'єднання: `buildPrecipitation(particleFsh)`,
@@ -493,6 +503,7 @@ room.setCar(buildCar(crp(p.crp), tpg(p.crp), tpg.styles[p.style] ?? null, shared
 | Небо Farmland | `MULTINORMAL` (st1a/sc1a) | `Farmland.*` = копія неба Canyon | у встановленій грі небо замінено; справжнє — `1Farmland – копія.*` | **виправлено** для переглядача (1a928b4, bd3f141): `readSkyFiles`; «Їзда» — за координатором; знімки телеметрії Farmland — з небом Canyon, для звірки неба не годяться |
 | Гараж меню після будь-якої кнопки | лишається | чорне тло | `MenuRoom.build` для `ID_NONE` завершувався синхронно — `building` «застрягав» | **виправлено** (3755d42) |
 | Дим з-під коліс, задні ліхтарі (Farmland 230329/230353) | дим при буксуванні | — | — | не звірено |
+| Пара з люка в провулку (Castle, знімок користувача 2026-12-17) | біла низька пара під машиною, далі в провулку — ще клуби | не було | частинки траси (`ef` тип 3) не відтворені | **виправлено** (1803a307): `render/trackParticles.ts`; зріз 2109 — машина в парі, вдалині — наступні решітки |
 | Машина в гаражі меню (знімки 20261212-0212*/0213*) | машина ≈ половина ширини, без водія, затінена знизу, блищать колеса, ореоли фар | удвічі більша, з водієм, вицвіла, без відблисків | V_A — горизонтальний півкут; меню без `useScreenColors`; немає сферичної карти й білбордів у меню | **виправлено** (6c6659a, 8ca1db6, bca7fdc), сила `FE  ` звірена з кадром сірої 356 |
 | Дверцята, капот, лупа в гаражі | клік відчиняє, «+» — у салон | не було | — | **зроблено** (bca7fdc), §10ж |
 | Фари 356 B, 356, ранніх 911 (скарга користувача, 2026-12-12) | кругле скло з рефлектором, ореол — на склі | темні западини, ореоли «висять» над ними, ззаду червоний ореол без ліхтаря | скло й рефлектор (`Light1/2/3`) лежать у площині кузова, `Body` їх перекривав; порт не читав зсув глибини статті `Base+0x4A` | **виправлено** (154e63a): polygonOffset за зсувом (нотатки §6ц); кадр у кадр з оригіналом не звірено |

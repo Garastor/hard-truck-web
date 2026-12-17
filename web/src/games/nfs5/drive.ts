@@ -20,7 +20,7 @@ import { clampSkill, type DrivePaint, parseIdList, parsePaint, parseTuning, type
 import { loadReplay, packReplay, ReplayRecorder, saveReplay, type ReplayFrame } from './race/replay';
 import { parseReplayCameras, ReplayCameraDirector } from './race/replayCameras';
 import { parseViewKey, viewDistanceAt, VIEW_KEY_FILES, type ViewKey } from './formats/viewKey';
-import { applyParts, applyTuning, parsePartPhysics, type DriveTuning, type PartPhysics } from './physics/parts';
+import { applyParts, applyTuning, parsePartPhysics, sourcePartId, type DriveTuning, type PartPhysics } from './physics/parts';
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
@@ -66,6 +66,7 @@ import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGla
 import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
+import { buildTrackParticles } from './render/trackParticles';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
@@ -705,7 +706,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     ? await source.read('FEData/Data/nfs5.prt').then(parsePartPhysics).catch(() => null)
     : null;
   const withParts = (s: typeof sim, ids: number[] | undefined, ai: string) =>
-    partDb && ids?.length ? applyParts(s, ids.map((i) => partDb.get(i)).filter((p): p is PartPhysics => !!p), ai) : s;
+    partDb && ids?.length ? applyParts(s, ids.map((i) => partDb.get(sourcePartId(i))).filter((p): p is PartPhysics => !!p), ai) : s;
   const aiName = (p: string) => p.replace(/^.*\//, '').replace(/\.ais$/i, '');
   const tuning: DriveTuning | undefined = opts.tuning ?? (parseTuning(params.get('tuning')) as DriveTuning | undefined);
   const playerSim = withParts(sim, playerPartIds, aiName(aisPath(opts.car, record?.sim, record?.family)));
@@ -757,6 +758,10 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   }
   const precip = partFsh ? buildPrecipitation(partFsh) : null;
   if (precip) scene.add(precip.object);
+  // Частинки траси — пара з решіток, димарі, водоспади (`ef` типу 3 + `Render/particle.ini`; render/trackParticles.ts).
+  const worldIni = partFsh && trackScene.emitters.length ? await source.read('Render/particle.ini').catch(() => null) : null;
+  const trackFx = worldIni && partFsh ? buildTrackParticles(trackScene.emitters, parseParticleIni(worldIni), partFsh) : null;
+  if (trackFx) scene.add(trackFx.object);
   // Краплі на лобовому склі (render/rainDrops.ts, лише в салоні): точки `Wn` моделі, текстура `SPLT` з common.fsh.
   const glassPts = windshieldPoints(carCrp);
   const rainDrops = glassPts ? buildRainDrops(glassPts, commonFsh?.images.find((i) => i.name.trim() === 'SPLT') ?? null) : null;
@@ -1368,6 +1373,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     window.removeEventListener('keydown', postKey, true);
     document.body.classList.remove('nfs5-replaying');
     playerFx.particles?.dispose();
+    trackFx?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
     countdown?.dispose();
@@ -2536,6 +2542,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     lightUp.set(0, 1, 0).applyQuaternion(carRoot.quaternion);
     trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, lightsOn && nightTrack);
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
+    trackFx?.update(camera, dt, viewDistanceAt(viewKey, cameraSlice(), viewLevel), h);
     rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit' && !flyover);
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
     let cop: { x: number; y: number; z: number; yaw: number } | null = null;
@@ -2726,6 +2733,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     precip,
     rainDrops,
     trackScene,
+    trackFx,
     /** Поточна дальність огляду, м (зріз камери, рівень опції). */
     viewDistance: () => viewDistanceAt(viewKey, cameraSlice(), viewLevel),
     renderer,

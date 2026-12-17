@@ -328,6 +328,18 @@ export function forfeit(s: CareerState): void {
  * Після повернення з їзди: якщо з меню було запущено заїзд кар'єри — зарахувати результат (`nfs5.result.v1`) або,
  * якщо його немає чи він старий, повідомити, що заїзд не завершено. Повертає true, коли був заїзд кар'єри.
  */
+/**
+ * Оновити ринок вживаних (`updateMarket`: частина машин продається, з'являються нові, ціни — на поточний рік). Оригінал —
+ * лише після заїзду кар'єри (`0x4edd00`); порт ще й на кожному вході в «Еволюцію» (`fe/index.ts` `openCareer`) —
+ * **відступ на прохання користувача** («якщо перезайти в режим еволюції, то список вживаних машин оновлювався»).
+ * Куплені машини вже в гаражі, продаж гравця миттєвий і на ринок не йде — їх оновлення не зачіпає.
+ */
+export function renewMarket(s: CareerState, all: TrnEvent[], cars: CarRecord[], parts?: PartRecord[], rand: () => number = Math.random): void {
+  const stock = parts ? stockParts(all) : undefined;
+  s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars), rand,
+    parts ? (c, ids) => valueParts(c, ids, parts, stock) : undefined);
+}
+
 export function settlePending(s: CareerState, all: TrnEvent[], cars: CarRecord[], trackName: (file: string) => string, parts?: PartRecord[]): boolean {
   const p = s.pending;
   if (!p) return false;
@@ -368,9 +380,7 @@ export function applyResult(s: CareerState, all: TrnEvent[], r: RaceResult, cars
     own.wear = addRaceWear(own.wear, installedParts(rec, own.parts, parts, stockParts(all)), r.damageZones, r.damageNodes);
   }
   // Ринок вживаних машин оновлюється після кожного заїзду кар'єри (реверс: обробник після заїзду).
-  const stock = parts ? stockParts(all) : undefined;
-  s.market = updateMarket(s.market ?? [], cars, careerYear(s, all, cars), Math.random,
-    parts ? (c, ids) => valueParts(c, ids, parts, stock) : undefined);
+  renewMarket(s, all, cars, parts);
   const n = a.points.length;
   if (!r.finished) {
     s.news.push(`${trackName(r.track)}: заїзд не завершено — спробуйте ще раз`);

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { parseTrn } from '@nfs5/formats/trn';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import { parsePrt } from '@nfs5/formats/prt';
+import { withDonorParts } from '@nfs5/fe/repair';
 import {
   applyResult, buyCar, cannotEnter, careerYear, CAREER_YEARS, dealerCars, enter, eraEvents, isOpen, newCareer, standing,
   START_CASH,
@@ -15,7 +16,7 @@ import {
 import { NFS5_DIR } from '../gameDirs';
 import { updateMarket } from '@nfs5/fe/usedCars';
 import { valueParts } from '@nfs5/fe/upgrades';
-import { sellValue } from '@nfs5/fe/career';
+import { renewMarket, sellValue } from '@nfs5/fe/career';
 
 const has = existsSync(join(NFS5_DIR, 'FEData/Data/nfs5.trn'));
 const read = (p: string) => new Uint8Array(readFileSync(join(NFS5_DIR, p)));
@@ -149,12 +150,12 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(names(1993)).toContain('928 GTS');
     expect(names(1996)).not.toContain('928 GTS');
     for (const y of CAREER_YEARS) expect(names(y).some((m) => m === '911 GT2' || m === '911 GT3')).toBe(false);
-    // Купівля, деталі (у nfs5.prt їх для 959 немає), продаж за вартістю без доданка деталей.
+    // Купівля, заводські копії деталей 964 Turbo (відступ), продаж: заводські в доданку деталей взаємно знищуються.
     const s = atYear(1988);
     const c959 = dealerCars(s, events, cars).find((c) => c.model === '959')!;
     s.cash = 2e6;
     expect(buyCar(s, c959, 0)).toBe(true);
-    expect(valueParts(c959, undefined, parts)).toEqual([]);
+    expect(valueParts(c959, undefined, withDonorParts(parts)).every((p) => p.model === '959')).toBe(true);
     const v = sellValue(s.garage[s.current], c959, 1988, { installed: [], stock: [] });
     expect(v).toBeGreaterThan(0);
     // Ринок: з'являються, як інші (7–10 років — ніколи, AGE_CUT): 928 GTS — у 1996, 959 — у 2000.
@@ -162,6 +163,23 @@ describe.skipIf(!has)("NFS5: кар'єра «Еволюція»", () => {
     expect(onMarket(1996)).toContain('928 GTS');
     expect(onMarket(2000)).toContain('959');
     expect(onMarket(2000).some((m) => m === '911 GT2' || m === '911 GT3')).toBe(false);
+  });
+
+  it('вхід в «Еволюцію» оновлює ринок вживаних (відступ): частина продається, з\'являються нові, гараж не зачіпає', () => {
+    const s = newCareer('т');
+    s.completed = { 0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 8: 1, 9: 1, 10: 1, 11: 1, 12: 1 };
+    s.cash = 2_000_000;
+    expect(buyCar(s, cars.find((c) => c.id === 213)!, 0)).toBe(true);
+    const garage = JSON.stringify(s.garage);
+    let k = 0;
+    const rand = () => ((k = (k * 1103515245 + 12345) % 2147483648) / 2147483648);
+    renewMarket(s, events, cars, parts, rand);
+    const first = s.market!.map((u) => u.carId);
+    expect(first.length).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) renewMarket(s, events, cars, parts, rand);
+    expect(s.market!.map((u) => u.carId)).not.toEqual(first);
+    expect(s.market!.length).toBeLessThanOrEqual(25);
+    expect(JSON.stringify(s.garage)).toBe(garage);
   });
 
   it('пошкодження заїзду (зони) додаються машині події, і після незавершеного заїзду теж', () => {

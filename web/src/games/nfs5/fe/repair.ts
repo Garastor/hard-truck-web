@@ -12,6 +12,7 @@
 import type { CarRecord } from '../formats/carDb';
 import type { PartRecord } from '../formats/prt';
 import type { TrnEvent } from '../formats/trn';
+import { DUP_PART_STEP } from '../physics/parts';
 
 export const GROUPS = ['ENGINE', 'BRAKES', 'TRANSMISSION', 'SUSPENSION', 'SHOCKS', 'BODYWORK', 'SWAYBARS', 'TIRES', 'COSMETIC'] as const;
 export type Group = (typeof GROUPS)[number];
@@ -45,6 +46,65 @@ const FAMILY_MODEL: Record<string, string> = {
 /** Модель деталей `nfs5.prt` для машини (сімейство `nfs5.car` → назва моделі). */
 export const modelOf = (car: CarRecord) => FAMILY_MODEL[car.family] ?? car.family;
 
+/**
+ * Деталі 959 і 928 GTS — **відступ від оригіналу на прохання користувача** (в оригіналі цих деталей немає, і фізика 959/928
+ * деталей не бере). Порт робить власні копії деталей схожої моделі з іменем моделі машини: 959 — з 964 Turbo
+ * (`911 (964)`, без компресорів), 928 — з 944 (без турбо). Копія: номер `base + номер оригіналу` (фізика бере дані оригіналу —
+ * `sourcePartId`), модель — модель машини, рік зсунуто на `shift` (964 Turbo 1991 → 959 1987), ціна й назва — як в
+ * оригіналу. Не копіюються зовнішні (диски, обвіси — шари моделі донора; типи 6 і 10) і заміна двигуна «Engine»
+ * (крива моменту донора зробила б машину повільнішою).
+ */
+export interface PartDonor {
+  /** Модель деталей `nfs5.prt`, з якої копіюються. */
+  model: string;
+  base: number;
+  shift: number;
+  /** Назви, яких не копіювати. */
+  skip: string[];
+}
+export const PART_DONORS: Readonly<Record<string, PartDonor>> = {
+  // 959 — твін-турбо: реальний тюнінг (Canepa) — турбіни, інтеркулери, вихлоп, підвіска 959 S; компресорів немає.
+  '959': { model: '911 (964)', base: DUP_PART_STEP, shift: -4, skip: ['Supercharger'] },
+  // 928 — атмосферний V8: турбо Porsche не ставив, реальний тюнінг — вихлоп, колектори, чип і компресор (до ~+70 к. с.).
+  '928': { model: '944', base: 2 * DUP_PART_STEP, shift: 0, skip: ['Turbo'] },
+};
+/** Деталі `nfs5.prt` разом із копіями для 959 і 928 (`PART_DONORS`). */
+export function withDonorParts(parts: PartRecord[]): PartRecord[] {
+  const out = [...parts];
+  for (const [model, d] of Object.entries(PART_DONORS))
+    for (const p of parts)
+      if (p.model === d.model && !p.looks.length && p.type !== 6 && p.type !== 10 && p.name !== 'Engine' && !d.skip.includes(p.name))
+        out.push({ ...p, id: d.base + p.id, model, year: p.year + d.shift });
+  return out;
+}
+/** Машина з копіями деталей іншої моделі (`PART_DONORS`). */
+export const isDonorCar = (car: CarRecord) => modelOf(car) in PART_DONORS;
+/** Деталі копій, яких немає в крамниці (лише заводські: двигун і коробка донора лишаються «стандартними»). */
+export const donorStockOnly = (p: PartRecord) => p.name === 'Engine (Standard)' || p.name === 'Gear Box';
+/** Заводські деталі двигуна копій: без впливу на момент (найдешевші — «стандартні»). */
+const DONOR_STOCK_ENGINE = new Set([
+  'Engine (Standard)', 'Air Intake', 'Computer Chip', 'Flywheel', 'Throttle Body', 'Fuel Injector', 'Exhaust', 'Turbo', 'Intercooler',
+]);
+
+/**
+ * Заводський набір машини з копіями деталей: від кожної назви — найдешевша, не новіша за рік машини (*своє*). Турбо й
+ * інтеркулер — лише якщо копії є (959 з 964 Turbo); у 928 (з 944) — без турбо: найдешевше турбо 944 теж нейтральне, але
+ * атмосферній 928 його не ставимо.
+ */
+function donorStock(car: CarRecord, parts: PartRecord[]): PartRecord[] {
+  const model = modelOf(car);
+  const turbo = model === '959';
+  const best = new Map<string, PartRecord>();
+  for (const p of parts) {
+    if (p.model !== model || p.year > car.year) continue;
+    if (p.type === 1 ? !DONOR_STOCK_ENGINE.has(p.name) || (!turbo && (p.name === 'Turbo' || p.name === 'Intercooler')) : p.type === 7) continue;
+    const k = `${p.type}/${p.name}`;
+    const b = best.get(k);
+    if (!b || p.price < b.price || (p.price === b.price && p.id < b.id)) best.set(k, p);
+  }
+  return [...best.values()];
+}
+
 /** Заводські набори деталей машин із суперників подій `nfs5.trn`: номер машини → номери деталей. */
 export function stockParts(events: TrnEvent[]): Map<number, number[]> {
   const m = new Map<number, number[]>();
@@ -57,6 +117,7 @@ export function stockParts(events: TrnEvent[]): Map<number, number[]> {
  * роком, інакше — модель сімейства, не новіші за рік машини, від кожної назви найновіша (усе — *гіпотези*).
  */
 export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number, number[]>): PartRecord[] {
+  if (isDonorCar(car)) return donorStock(car, parts);
   const ids = stock?.get(car.id);
   if (ids) {
     const byId = new Map(parts.map((p) => [p.id, p]));

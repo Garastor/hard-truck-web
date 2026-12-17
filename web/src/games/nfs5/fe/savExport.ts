@@ -21,6 +21,7 @@ import { SAV_CAR_IMAGE, SAV_FAC_RECORD, SAV_KNOCKOUT, SAV_TRN_RECORD, writeSav, 
 import { careerYear, type OwnedCar } from './career';
 import type { Profile } from './profiles';
 import { carParts, groupDamage, GROUP_TYPES, GROUPS, stockParts } from './repair';
+import { sourcePartId } from '../physics/parts';
 import { gearValue, GEAR_ROWS, value as tuningValue, type TuningKey } from './tuning';
 import { installedParts } from './upgrades';
 import { PRT_RECORD } from '../formats/prt';
@@ -103,8 +104,9 @@ function carImage(
   };
   return {
     image: img,
-    stock: carParts(rec, d.parts, stock).map((p) => ({ id: p.id, damage: 0 })),
-    installed: installedParts(rec, own.parts, d.parts, stock).map((p) => ({ id: p.id, damage: dmg(p.type) })),
+    // Копії деталей 959/928 (відступ порту) — номером оригіналу: у файлі гри своїх номерів немає.
+    stock: carParts(rec, d.parts, stock).map((p) => ({ id: sourcePartId(p.id), damage: 0 })),
+    installed: installedParts(rec, own.parts, d.parts, stock).map((p) => ({ id: sourcePartId(p.id), damage: dmg(p.type) })),
   };
 }
 

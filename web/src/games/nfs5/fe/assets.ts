@@ -12,6 +12,7 @@ import { parseLoc, type Loc } from '../formats/loc';
 import { parseCarDb, type CarRecord } from '../formats/carDb';
 import { parseTrackDb, type TrackRecord } from '../formats/trackDb';
 import { parsePrt, type PartRecord } from '../formats/prt';
+import { withDonorParts } from './repair';
 import { FeFont } from './font';
 
 const CANON = new Map(NFS5_MENU_FILES.map((p) => [p.toLowerCase(), p]));
@@ -69,7 +70,7 @@ export class FeAssets {
   loc!: Loc;
   cars!: CarRecord[];
   tracks!: TrackRecord[];
-  /** Деталі `nfs5.prt` (ремонт; fe/repair.ts). */
+  /** Деталі `nfs5.prt` і копії для 959/928 (ремонт; fe/repair.ts `withDonorParts`). */
   parts!: PartRecord[];
 
   constructor(readonly source: FileSource) {}
@@ -79,7 +80,7 @@ export class FeAssets {
       this.read('Locale', 'festrings.loc').then(parseLoc),
       this.read('Data', 'nfs5.car').then(parseCarDb),
       this.read('Data', 'nfs5.trk').then(parseTrackDb),
-      this.read('Data', 'nfs5.prt').then(parsePrt),
+      this.read('Data', 'nfs5.prt').then((d) => withDonorParts(parsePrt(d))),
     ]);
   }
 
