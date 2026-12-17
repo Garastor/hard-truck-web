@@ -66,7 +66,8 @@ import { buildCarGlares, lampIntensities, type CarGlares } from './render/carGla
 import { HEADLIGHT_JOINT, PopupLamps, SpeedWing, headlightExtent } from './render/carDoors';
 import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
-import { buildTrackParticles } from './render/trackParticles';
+import { buildTrackParticles, trackEmitterPoints } from './render/trackParticles';
+import { BurstFx } from './render/burstFx';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
@@ -759,9 +760,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const precip = partFsh ? buildPrecipitation(partFsh) : null;
   if (precip) scene.add(precip.object);
   // Частинки траси — пара з решіток, димарі, водоспади (`ef` типу 3 + `Render/particle.ini`; render/trackParticles.ts).
-  const worldIni = partFsh && trackScene.emitters.length ? await source.read('Render/particle.ini').catch(() => null) : null;
-  const trackFx = worldIni && partFsh ? buildTrackParticles(trackScene.emitters, parseParticleIni(worldIni), partFsh) : null;
+  const worldIni = partFsh && (trackScene.emitters.length || animSites.length) ? await source.read('Render/particle.ini').catch(() => null) : null;
+  const worldSystems = worldIni ? parseParticleIni(worldIni) : null;
+  const trackFx = worldSystems && partFsh && trackScene.emitters.length ? buildTrackParticles(trackScene.emitters, worldSystems, partFsh) : null;
   if (trackFx) scene.add(trackFx.object);
+  // Одноразові частинки предметів (спалах і пил ящика BBOX, render/burstFx.ts).
+  const burstFx = worldSystems && partFsh && animSites.length ? new BurstFx(worldSystems, partFsh) : null;
+  if (burstFx) scene.add(burstFx.root);
   // Краплі на лобовому склі (render/rainDrops.ts, лише в салоні): точки `Wn` моделі, текстура `SPLT` з common.fsh.
   const glassPts = windshieldPoints(carCrp);
   const rainDrops = glassPts ? buildRainDrops(glassPts, commonFsh?.images.find((i) => i.name.trim() === 'SPLT') ?? null) : null;
@@ -1209,6 +1214,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (!propAnims) return;
     const cars = race ? race.racers.filter((r) => !r.remote).map((r) => r.car) : [car];
     const hits = propAnims.step(STEP, cars.map((c) => ({ pos: c.pos, vel: c.vel, yaw: c.yaw, halfW: c.p.geo.size[0] / 2, halfL: c.p.geo.size[2] / 2, player: c === car })));
+    for (const h of hits) burstFx?.burst(trackEmitterPoints(crp, [h.prop.site.article], () => h.prop.matrix));
     for (const h of hits) if (h.car.player || Math.hypot(h.prop.x - car.pos[0], h.prop.z - car.pos[2]) < 60) collSound?.hit(ITEM_SLOTS[7], h.car.player ? TRIGGER_FORCE : TRIGGER_FORCE * 0.5);
   };
   /** Удари предметів за крок: машини гонки (гравець — перший) і трафік (кінематичні, без віддачі). */
@@ -1374,6 +1380,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     document.body.classList.remove('nfs5-replaying');
     playerFx.particles?.dispose();
     trackFx?.dispose();
+    burstFx?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
     countdown?.dispose();
@@ -2543,6 +2550,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     trackScene.roadLights.update(lightOrigin, lightFwd, lightUp, lightsOn && nightTrack);
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
     trackFx?.update(camera, dt, viewDistanceAt(viewKey, cameraSlice(), viewLevel), h);
+    burstFx?.update(camera, dt, h);
     rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit' && !flyover);
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
     let cop: { x: number; y: number; z: number; yaw: number } | null = null;
@@ -2713,6 +2721,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     /** Анімовані предмети (render/propAnims.ts): ящики BBOX і люди. */
     propAnims,
     propPeople,
+    burstFx,
     slices,
     path,
     race,

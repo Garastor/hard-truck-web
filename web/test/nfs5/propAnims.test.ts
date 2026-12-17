@@ -10,6 +10,10 @@ import { parseCrp } from '@nfs5/formats/crp';
 import { parseAnimDefs } from '@nfs5/formats/animdefs';
 import { isSolidDef } from '@nfs5/physics/propColliders';
 import { PropAnims, PropPeople, animPropSites, personSites, piecePose, piecesForSpeed, quatFrames, templateArticles } from '@nfs5/render/propAnims';
+import { parseParticleIni } from '@nfs5/formats/particles';
+import { parseFsh } from '@nfs5/formats/fsh';
+import { trackEmitterPoints } from '@nfs5/render/trackParticles';
+import { BurstFx } from '@nfs5/render/burstFx';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = join(NFS5_DIR, 'GameData');
@@ -140,5 +144,31 @@ describe.skipIf(!has)('NFS5: люди біля траси', () => {
     expect(b.pos.distanceTo(a.pos)).toBeGreaterThan(20);
     expect(c.frame).toBe(4); // 0,5 с × 64 / 8 тіків
     expect(c.v).not.toBe(a.v);
+  });
+});
+
+describe.skipIf(!has)('NFS5: спалах і пил ящика', () => {
+  it('BEXO + BEXP: одноразово, згасають за ~4 с', () => {
+    const crp = parseCrp(new Uint8Array(readFileSync(join(GAME, 'Track/castle.crp'))));
+    const defs = parseAnimDefs(readFileSync(join(GAME, 'Track/animdefs.txt'), 'latin1'));
+    const systems = parseParticleIni(readFileSync(join(GAME, 'Render/particle.ini'), 'latin1'));
+    const fsh = parseFsh(new Uint8Array(readFileSync(join(GAME, 'Render/particle.fsh'))));
+    const site = animPropSites(crp, defs)[0];
+    const m = new THREE.Matrix4().fromArray(site.tr);
+    const pts = trackEmitterPoints(crp, [site.article], () => m);
+    expect(pts.map((p) => p.tag).sort()).toEqual(['BEXO', 'BEXP']);
+    // Точки — біля ящика (порт: z дзеркально).
+    for (const p of pts) expect(Math.hypot(p.pos.x - site.tr[12], p.pos.z + site.tr[14])).toBeLessThan(1);
+    const fx = new BurstFx(systems, fsh);
+    expect(fx.burst(pts)).toBe(2);
+    const cam = new THREE.PerspectiveCamera();
+    let peak = 0;
+    for (let i = 0; i < 20; i++) {
+      fx.update(cam, 1 / 32, 600);
+      peak = Math.max(peak, fx.stats().particles);
+    }
+    expect(peak).toBeGreaterThan(10);
+    for (let i = 0; i < 32 * 5; i++) fx.update(cam, 1 / 32, 600);
+    expect(fx.stats()).toEqual({ emitters: 0, particles: 0 });
   });
 });
