@@ -82,8 +82,10 @@ i32 зсув у байтах у частині даних, u16 довжина, *
 ### Траси
 - Статті: `RD…` — ділянки дороги (по порядку траси), `CNK…` — шматки світу, `ST`/`BU` у Base — дерева й будівлі
   на своїх місцях. Решта типів (`SI` знаки, `BX`, машини, люди, гелікоптер) — **шаблони в нулі**; розставлені копії
-  (`OBJ1706L (1 70k_Rigid1_SGN)`) мають `tr` з місцем. Де розставлено самі шаблони (ящики, люди) — ще не знайдено
-  (кандидати: `De`/`Si` у додаткових записах, `*.scn`).
+  (`OBJ1706L (1 70k_Rigid1_SGN)`) мають `tr` з місцем. Анімовані предмети розставлено так само — окремими статтями з
+  типом у `Base+0x44` і сіткою в своєму просторі: ящики BBOX (Castle 30, Coastal 10, Industrial 6) і 11 людей (Industrial
+  HAMR, WELD×3, DOC3; Coastal FIS1/FIS2; Farmland SWEE×2; Forest WAVM/WAVW). У людей `tr` = перший кадр власних `tq`
+  (світ гри), вершини — лише кадр 0; кадри морфінгу — у шаблоні біля нуля.
 - Alps: 1752 статті, 204 матеріали, ≈ 58 тис. трикутників LOD 0, траса ≈ 6 км.
 
 ### Машини
@@ -110,7 +112,7 @@ i32 зсув у байтах у частині даних, u16 довжина, *
 | `nfs5.per` | `FEData/Data/nfs5.per` | `formats/per.ts` | `drivePer.test.ts` |
 | `nfs5.prt` (фізика) | `FEData/Data/nfs5.prt` | `formats/prt.ts`, `physics/parts.ts` | `driveParts.test.ts` |
 | BNKl, CRDl | `Sounds/<банк>.viv`, `SND_coll.bnk`, `Speech/zzzxeng.viv` | `formats/bnk.ts`, `audio/engineSound.ts`, `audio/collisionSound.ts` | `drive.test.ts`, `driveSpeech.test.ts` |
-| `animdefs.txt` | `Track/animdefs.txt` | `formats/animdefs.ts`, `physics/smack.ts` | `driveSmack.test.ts` |
+| `animdefs.txt` | `Track/animdefs.txt` | `formats/animdefs.ts`, `physics/smack.ts`, `render/propAnims.ts` | `driveSmack.test.ts`, `propAnims.test.ts` |
 | `oneshots.txt` | `Speech/zzzxeng.viv` | `audio/commentator.ts` | `driveSpeech.test.ts` |
 | Повтор (порт) | IndexedDB `nfs5.replays` | `race/replay.ts` | `driveReplay.test.ts` |
 
@@ -120,7 +122,19 @@ i32 зсув у байтах у частині даних, u16 довжина, *
 звуки предметів (не розібрано). `collideType`: kCylinder, kBox (нерухомі перешкоди), kSmackable (збивані: тіло з масою
 `mass`, типово 10 кг), 0 — без колізії. `audioType` 0…12 — клас звуку удару (`kAudSign`…`kAudRock`). Тег — 4 символи
 `Base+0x44` статті (`articleTypeCode`). Решта ключів (`velocityfactor`, `frameTickOffset`, `radius`, `triggerable`,
-`drivethru`, `dynamicLight`, `ticksPerVertFrame`) — у `AnimDef.props`.
+`drivethru`, `dynamicLight`, `ticksPerVertFrame`) — у `AnimDef.props`; `velocityFactor` (×0,001) і
+`ticksPerVertFrame` (типово 8) — ще й окремими полями.
+
+Розділ може мати вкладені `SECTION:PIECE { BaseGroup=BX01; QuatGroup=BX01; VertGroup=…; playbackrate=5;
+properties=LANDFLAT|DIRECTED|LOOP; }` — шматки анімації (`AnimDef.pieces`, до 16). Ключ `speed=` перед шматками
+відкриває групу за швидкістю машини (TEMP: 0 і 5 м/с). `BaseGroup` — стаття з сіткою шматка, `QuatGroup` — з кадрами
+руху, `VertGroup` — з кадрами вершин (люди). 64 розділи `ANIM`, 61 тег (WELD, GATE, FTRK — двічі; береться перший).
+Парсер шукає парну дужку розділу — старий `[^{}]*` губив усі розділи з шматками (BBOX, TEMP, люди).
+
+**Анімація статті** (частини `An`, `render/propAnims.ts` `quatFrames`): інфо `mi` — 16 Б: кількість кадрів руху,
+кадрів вершин, 0, 0; інфо `tq` — 52 Б на кадр: кватерніон (x, y, z, w), позиція (x, y, z, 1), масштаб (1, 1, 1, 0),
+слово. Позиція — у просторі предмета (уламки ящика: кадр 0 — місце дошки в ящику, сітка шматка — навколо нуля) або
+у світі гри (розставлені люди). Кадри вершин — частини `vt` з інфо `рівень | кадр << 4` (`articleMeshes(…, frame)`).
 
 ### `.sim` — машина (328 Б)
 Назва 64 Б з нулем, далі 66 полів по 4 Б (f0 = 0x40): цілі — f2…f5, f9, решта f32. Головне: f0 маса (кг), f1 база
