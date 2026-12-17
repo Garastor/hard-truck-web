@@ -135,9 +135,12 @@ function typeCode(crp: Crp, a: CrpArticle): string | null {
   return /^[A-Z0-9][A-Z0-9?]{1,3}$/.test(cc) ? cc : null;
 }
 
-/** Чи стаття — тверда перешкода (`kCylinder`/`kBox` без `drivethrough`). */
+/**
+ * Чи стаття — тверда перешкода (`kCylinder`/`kBox` без `drivethrough`). Предмет з анімацією (ящик BBOX, люди) не
+ * твердий: `0x487290` для нього лише запускає анімацію (вид 1 — звук), а після запуску — 0, жодного удару.
+ */
 export function isSolidDef(def: AnimDef | undefined): def is AnimDef {
-  if (!def || (def.collide !== 'cylinder' && def.collide !== 'box')) return false;
+  if (!def || (def.collide !== 'cylinder' && def.collide !== 'box') || def.pieces.length) return false;
   const dt = def.props.get('drivethrough') ?? def.props.get('drivethru');
   return !(dt && Number(dt) !== 0);
 }
