@@ -29,7 +29,7 @@ import { parseAnimDefs, type AnimDef } from './formats/animdefs';
 import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
 import { PropColliders, collectProps } from './physics/propColliders';
 import { CollisionSound, ITEM_SLOTS } from './audio/collisionSound';
-import { PropAnims, TRIGGER_FORCE, animPropSites, templateArticles } from './render/propAnims';
+import { PropAnims, PropPeople, TRIGGER_FORCE, animPropSites, personSites, templateArticles } from './render/propAnims';
 import type { DriveNet } from './net/hooks';
 import { parseFsh, type Fsh } from './formats/fsh';
 import { parseFlareDat } from './formats/flareDat';
@@ -557,7 +557,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     }
   // Анімовані предмети, які запускає дотик (ящики BBOX, render/propAnims.ts), — теж окремо від злитої траси й землі.
   const animSites = params.get('anims') !== '0' ? animPropSites(crp, animDefs) : [];
-  const smackSet = new Set([...smackArts.map((o) => o.a), ...animSites.map((o) => o.article)]);
+  // Люди біля траси рухаються самі (render/propAnims.ts, PropPeople) — теж окремо.
+  const people = params.get('anims') !== '0' ? personSites(crp, animDefs) : [];
+  const smackSet = new Set([...smackArts.map((o) => o.a), ...animSites.map((o) => o.article), ...people.map((o) => o.article)]);
   const staticCrp = smackSet.size ? { ...crp, articles: crp.articles.filter((a) => !smackSet.has(a)) } : crp;
   const trackScene = buildTrack(staticCrp, trackFsh, [...(startText && !course ? sceneObjects(parseScn(startText)) : []), ...missionObjects], { layers });
   // Небо й туман траси (render/sky.ts); `&sky=0` — без них.
@@ -1180,11 +1182,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const smackQ0inv = smack.items.map((it) => it.quat0.clone().invert());
   // Анімовані предмети: матеріали — зі збірки їхніх статей і шаблонів шматків (розставлених через objects).
   let propAnims: PropAnims | null = null;
-  if (animSites.length) {
+  let propPeople: PropPeople | null = null;
+  if (animSites.length || people.length) {
     const codes = new Set(animSites.flatMap((s) => s.def.pieces.map((p) => p.base)).filter((c): c is string => !!c));
     const templates = templateArticles(crp);
     const lib = buildTrack(
-      { ...crp, articles: [...animSites.map((s) => s.article), ...[...codes].map((c) => templates.get(c)).filter((a): a is CrpArticle => !!a)] },
+      { ...crp, articles: [...animSites.map((s) => s.article), ...people.map((s) => s.article), ...[...codes].map((c) => templates.get(c)).filter((a): a is CrpArticle => !!a)] },
       trackFsh,
       [...codes].map((code) => ({ code, scale: [1, 1, 1] as [number, number, number], pos: { x: 0, y: -1e4, z: 0 }, rows: [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }] as [{ x: number; y: number; z: number }, { x: number; y: number; z: number }, { x: number; y: number; z: number }] })),
     );
@@ -1194,11 +1197,12 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !mats.has(m.name)) mats.set(m.name, m);
       if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
     });
-    propAnims = new PropAnims(crp, animSites, (mi) => {
+    const material = (mi: number) => {
       const mat = crp.materials[mi];
       return mat ? mats.get(`${mat.name} ${mat.texture}`) ?? mats.get(`${mat.name} ${mat.texture} (1 бік)`) : undefined;
-    });
-    scene.add(propAnims.root);
+    };
+    if (animSites.length) scene.add((propAnims = new PropAnims(crp, animSites, material)).root);
+    if (people.length) scene.add((propPeople = new PropPeople(crp, people, material)).root);
   }
   /** Дотики анімованих предметів за крок: машини гонки (не мережеві) — запуск і звук (клас кузова, ГІПОТЕЗА). */
   const stepAnims = () => {
@@ -1254,6 +1258,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       v.root.quaternion.copy(it.quat).multiply(smackQ0inv[i]);
     });
     propAnims?.update(camera, viewDistance);
+    propPeople?.update(camera, viewDistance);
     collSound?.flush();
   };
 
@@ -1782,6 +1787,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (!replay) stepSmack();
     if (!replay && props?.props.length) stepProps();
     if (!replay) stepAnims();
+    propPeople?.step(STEP);
   };
   const tickCore = () => {
     if (replay) {
@@ -2704,8 +2710,9 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     /** Збивані предмети (physics/smack.ts) і їхні моделі. */
     smack,
     smackViews,
-    /** Анімовані предмети (render/propAnims.ts): ящики BBOX. */
+    /** Анімовані предмети (render/propAnims.ts): ящики BBOX і люди. */
     propAnims,
+    propPeople,
     slices,
     path,
     race,

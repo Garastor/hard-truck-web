@@ -105,6 +105,7 @@ export function animPropSites(crp: Crp, defs: Map<string, AnimDef>): AnimPropSit
     const code = articleTypeCode(crp, a);
     const def = code ? defs.get(code) : undefined;
     if (!def || !def.pieces.length || def.collide === 'smackable' || def.collide === 'none') continue;
+    // Люди (є кадри вершин) запускаються самі — PropPeople.
     if (def.pieces.some((p) => p.vert)) continue;
     const tr = articleTransform(crp, a, 0);
     if (!tr || isTemplate(crp, a, new THREE.Matrix4().fromArray(tr))) continue;
@@ -307,6 +308,127 @@ export class PropAnims {
       // Усі шматки на місці (без LOOP) — пози більше не міняються.
       const t = this.time - p.t0;
       if (!far) p.done = p.pieces.every((pc) => !pc.piece.loop && t * pc.piece.rate / FRAME_TIME >= pc.frames.length);
+    }
+  }
+}
+
+/**
+ * Люди біля траси (рибалки, робітники, докери, двірники, глядачі з прапорцями): теги з `VertGroup`, у статті групи
+ * яких є кадри вершин. Оригінал запускає їх сам під час завантаження (`0x4772f0`: у групі `Anim/mi[1]` ≠ 0, швидкість
+ * нульова) і зіткнень з ними не рахує (`0x487290`: предмет з анімацією — без удару). Розставлена стаття має лише
+ * кадр вершин 0 і власні кадри руху `tq` у світі гри (DOC3 ходить по колу, решта стоїть); кадри вершин — лише в
+ * шаблоні біля нуля.
+ */
+export interface PersonSite {
+  def: AnimDef;
+  piece: AnimPiece;
+  article: CrpArticle;
+  template: CrpArticle;
+  frames: Float32Array;
+}
+
+/** Кількість кадрів вершин статті (частини `vt` з інфо `рівень | кадр << 4`). */
+export function vertexFrameCount(a: CrpArticle): number {
+  let n = 0;
+  for (const p of a.parts) if (p.tag === 'vt' && p.info < 0x8000) n = Math.max(n, (p.info >> 4) + 1);
+  return n;
+}
+
+export function personSites(crp: Crp, defs: Map<string, AnimDef>): PersonSite[] {
+  const out: PersonSite[] = [];
+  const templates = templateArticles(crp);
+  for (const a of crp.articles) {
+    const code = articleTypeCode(crp, a);
+    const def = code ? defs.get(code) : undefined;
+    const piece = def?.pieces.find((p) => p.vert);
+    if (!def || !piece || def.collide === 'smackable') continue;
+    const tr = articleTransform(crp, a, 0);
+    if (!tr || isTemplate(crp, a, new THREE.Matrix4().fromArray(tr))) continue;
+    const template = templates.get(piece.vert!);
+    const frames = quatFrames(crp, a);
+    if (!template || !frames || vertexFrameCount(template) < 2) continue;
+    out.push({ def, piece, article: a, template, frames });
+  }
+  return out;
+}
+
+interface Person {
+  site: PersonSite;
+  view: THREE.Group;
+  /** Кадри вершин за сітками view (порт, z дзеркально); null — сітки шаблону й статті не збіглися. */
+  morph: Float32Array[][] | null;
+  frame: number;
+  x: number;
+  z: number;
+}
+
+/** Злиті за матеріалом позиції сіток (порядок — як у localModel), z дзеркально. */
+function mergedPositions(meshes: CrpMesh[]): Float32Array[] {
+  const byMat = new Map<number, CrpMesh[]>();
+  for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
+  return [...byMat.values()].map((list) => {
+    const out = new Float32Array(list.reduce((k, m) => k + m.positions.length, 0));
+    let k = 0;
+    for (const m of list) for (let i = 0; i < m.positions.length; i += 3, k += 3) out.set([m.positions[i], m.positions[i + 1], -m.positions[i + 2]], k);
+    return out;
+  });
+}
+
+/** Люди: морфінг вершин за шаблоном і рух за власними кадрами `tq`. */
+export class PropPeople {
+  readonly root = new THREE.Group();
+  readonly people: Person[] = [];
+  time = 0;
+  private readonly m = new THREE.Matrix4();
+  private readonly cam = new THREE.Vector3();
+  private static readonly ZERO = new THREE.Vector3();
+
+  constructor(crp: Crp, sites: PersonSite[], material: (mi: number) => THREE.Material | undefined) {
+    const cache = new Map<CrpArticle, Float32Array[][]>();
+    for (const site of sites) {
+      const meshes = articleMeshes(crp, site.article, 0);
+      const view = localModel(meshes, material);
+      view.matrixAutoUpdate = false;
+      let frames = cache.get(site.template);
+      if (!frames) {
+        frames = [];
+        for (let f = 0, n = vertexFrameCount(site.template); f < n; f++) frames.push(mergedPositions(articleMeshes(crp, site.template, 0, f)));
+        cache.set(site.template, frames);
+      }
+      // Морфінг — лише коли сітки статті й шаблону однакові за будовою (матеріали material() могли відкинути групу).
+      const own = mergedPositions(meshes);
+      const ok = own.length === view.children.length && frames.every((fr) => fr.length === own.length && fr.every((a, i) => a.length === own[i].length));
+      this.root.add(view);
+      this.people.push({ site, view, morph: ok ? frames : null, frame: -1, x: site.frames[4], z: -site.frames[6] });
+    }
+    this.update(null, Infinity);
+  }
+
+  step(dt: number): void {
+    this.time += dt;
+  }
+
+  update(camera: THREE.Camera | null, viewDistance = Infinity): void {
+    if (camera) camera.getWorldPosition(this.cam);
+    for (const p of this.people) {
+      const far = camera !== null && Math.hypot(this.cam.x - p.x, this.cam.z - p.z) > viewDistance;
+      p.view.visible = !far;
+      if (far) continue;
+      piecePose(p.site.frames, p.site.piece, this.time, 0, PropPeople.ZERO, this.m);
+      toPort(this.m, p.view.matrix);
+      p.view.matrixWorldNeedsUpdate = true;
+      p.x = p.view.matrix.elements[12];
+      p.z = p.view.matrix.elements[14];
+      if (!p.morph) continue;
+      // ГІПОТЕЗА: кадри вершин ідуть по колу (ticksPerVertFrame тіків 1/64 с на кадр), без інтерполяції.
+      const f = Math.floor(this.time / ANIM_TICK / p.site.def.ticksPerVertFrame) % p.morph.length;
+      if (f === p.frame) continue;
+      p.frame = f;
+      p.view.children.forEach((c, i) => {
+        const attr = (c as THREE.Mesh).geometry.getAttribute('position') as THREE.BufferAttribute;
+        attr.set(p.morph![f][i]);
+        attr.needsUpdate = true;
+      });
     }
   }
 }

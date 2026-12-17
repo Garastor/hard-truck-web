@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { parseCrp } from '@nfs5/formats/crp';
 import { parseAnimDefs } from '@nfs5/formats/animdefs';
 import { isSolidDef } from '@nfs5/physics/propColliders';
-import { PropAnims, animPropSites, piecePose, piecesForSpeed, quatFrames, templateArticles } from '@nfs5/render/propAnims';
+import { PropAnims, PropPeople, animPropSites, personSites, piecePose, piecesForSpeed, quatFrames, templateArticles } from '@nfs5/render/propAnims';
 import { NFS5_DIR } from '../gameDirs';
 
 const GAME = join(NFS5_DIR, 'GameData');
@@ -96,5 +96,49 @@ describe.skipIf(!has)('NFS5: анімовані предмети', () => {
     const ahead = pos.reduce((k, v) => k + v.z - p.z, 0) / pos.length;
     expect(ahead).toBeGreaterThan(5);
     expect(Math.max(...pos.map((v) => v.x)) - Math.min(...pos.map((v) => v.x))).toBeGreaterThan(1);
+  });
+});
+
+describe.skipIf(!has)('NFS5: люди біля траси', () => {
+  const defs = has ? parseAnimDefs(readFileSync(join(GAME, 'Track/animdefs.txt'), 'latin1')) : new Map();
+  const load = (t: string) => parseCrp(new Uint8Array(readFileSync(join(GAME, `Track/${t}.crp`))));
+
+  it('розставлені люди всіх трас і морфінг за шаблоном', () => {
+    const counts: Record<string, string[]> = {};
+    for (const t of ['industrial', 'coastal', 'farmland', 'forest', 'castle', 'alps']) {
+      const crp = load(t);
+      const sites = personSites(crp, defs);
+      counts[t] = sites.map((s) => s.def.tag).sort();
+      const people = new PropPeople(crp, sites, () => new THREE.MeshBasicMaterial());
+      for (const p of people.people) expect(p.morph?.length, p.site.article.name).toBeGreaterThan(1);
+    }
+    expect(counts).toEqual({
+      industrial: ['DOC3', 'HAMR', 'WELD', 'WELD', 'WELD'],
+      coastal: ['FIS1', 'FIS2'],
+      farmland: ['SWEE', 'SWEE'],
+      forest: ['WAVM', 'WAVW'],
+      castle: [],
+      alps: [],
+    });
+  });
+
+  it('докер ходить по колу, молот б\'є (кадри вершин міняються)', () => {
+    const crp = load('industrial');
+    const people = new PropPeople(crp, personSites(crp, defs), () => new THREE.MeshBasicMaterial());
+    const doc = people.people.find((p) => p.site.def.tag === 'DOC3')!;
+    const ham = people.people.find((p) => p.site.def.tag === 'HAMR')!;
+    const at = (t: number) => {
+      people.time = t;
+      people.update(null);
+      const pos = new THREE.Vector3().setFromMatrixPosition(doc.view.matrix);
+      const v = (ham.view.children[0] as THREE.Mesh).geometry.getAttribute('position').array[1];
+      return { pos, v, frame: ham.frame };
+    };
+    const a = at(0), b = at(16), c = at(0.5);
+    // 326 кадрів по 0,1 с: за 16 с докер пройшов ~половину шляху (z гри −4181 → −4129, у порту +4181 → +4129).
+    expect(a.pos.z).toBeCloseTo(4181.1, 0);
+    expect(b.pos.distanceTo(a.pos)).toBeGreaterThan(20);
+    expect(c.frame).toBe(4); // 0,5 с × 64 / 8 тіків
+    expect(c.v).not.toBe(a.v);
   });
 });
