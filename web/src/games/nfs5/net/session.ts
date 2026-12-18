@@ -6,7 +6,7 @@
  * приєднання). Будова — як у games/ht2/net/session.ts (Docs/ht2/multiplayer.md §2); поля — свої (екрани creategame /
  * joingame NFS5: машина, колір, «готовий», «вилучити гравця», чат).
  */
-import { DEFAULT_SETUP, type CloseReason, type NetBot, type NetCar, type NetMessage, type NetPeer, type NetPlayer, type NetSetup } from './peer';
+import { BOT_ID, DEFAULT_SETUP, type CloseReason, type NetBot, type NetCar, type NetMessage, type NetPeer, type NetPlayer, type NetSetup } from './peer';
 import { FleetMixer, STATE_RATE } from './state';
 
 /** Господар і до 7 гостей: в оригіналі мережева гра — 2…8 гравців, у заїзді — до 8 машин (як решітка швидких перегонів). */
@@ -152,6 +152,11 @@ export class NetSession {
   /** Подія всім (господар) чи господарю (гість). */
   send(m: NetMessage): void {
     for (const p of this.links.values()) p.send(m);
+  }
+
+  /** Удар — власнику машини m.to: гість — через господаря; боти (`BOT_ID`…) — у господаря. */
+  sendHit(m: NetMessage & { t: 'hit' }): void {
+    (this.host ? this.links.get(m.to) : this.links.get(0))?.send(m);
   }
 
   /** Свій пакет машин: гість — господарю; господар — разом з машинами гостей, кожному гостю один пакет. */
@@ -331,6 +336,13 @@ export class NetSession {
         case 'finish':
           relay({ ...m, id: from });
           break;
+        case 'hit': {
+          const x = { ...m, from };
+          if (m.to === from) return;
+          if (m.to === this.myId || m.to >= BOT_ID) this.events.onMessage?.(x);
+          else this.links.get(m.to)?.send(x);
+          return;
+        }
         case 'lobby':
           pl.driving = false;
           pl.ready = false;
@@ -375,6 +387,7 @@ export class NetSession {
         return;
       case 'go':
       case 'finish':
+      case 'hit':
         break;
       default:
         return;

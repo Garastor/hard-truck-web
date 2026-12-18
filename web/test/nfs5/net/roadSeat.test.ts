@@ -110,6 +110,37 @@ describe('мережева гра NFS5: машина друга на полот�
     });
   });
 
+  it('підвіска й крен: запізнілі пакети їх не гасять, а за довгого розриву колеса плавно стають рівно', () => {
+    const f = () => 0;
+    const body = (t: number) => {
+      const s = on(f, t, 1);
+      s.comp.set([0.06, 0.04, -0.03, -0.05]);
+      s.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.05));
+      return s;
+    };
+    // Після першого пакета всі йдуть на 0,2 с довше — новіших за показ немає ніколи.
+    const late = new RemoteView(axis(() => 0), road(f), GEO);
+    late.track.push(body(0), 0);
+    for (let i = 8; i < 60; i++) {
+      const t = i * STEP;
+      late.track.push(body(t - 0.2), t);
+      const s = late.step(t, STEP)!;
+      expect(late.track.ahead).toBeGreaterThan(0);
+      if (i < 20) continue;
+      expect(s.comp[0]).toBeCloseTo(0.06, 3);
+      expect(s.quat.z).toBeCloseTo(Math.sin(0.025), 2);
+    }
+    const lost = new RemoteView(axis(() => 0), road(f), GEO);
+    let prev = 0.06, step = 0;
+    run(lost, 5, body, [2, 4], (s, t) => {
+      if (t > 1) step = Math.max(step, Math.abs(s.comp[0] - prev));
+      prev = s.comp[0];
+      if (t > 3.6 && t < 4) expect(Math.abs(s.comp[0])).toBeLessThan(0.005);
+      if (t > 4.9) expect(s.comp[0]).toBeCloseTo(0.06, 3);
+    });
+    expect(step).toBeLessThan(0.02);
+  });
+
   it('стрибок: висота з пакета, не притиснута до дороги; без пакетів — падає й сідає, не зависає', () => {
     const f = () => 0;
     /** Політ з 1 с: 5 м/с угору. */

@@ -29,6 +29,8 @@ const REACH = 4;
 const AIR_BLEND = 0.15;
 /** Різниця посадки при зникненні й поверненні пакетів згасає з такою сталою часу, с. */
 const SEAT_TAU = 0.13;
+/** Пакет, що просто запізнився, — ще не розрив: стільки посадка й хід підвіски лишаються з останнього, с. */
+const REST_AFTER = 0.25;
 /** Без пакетів кузов вирівнюється на дорозі з такою сталою часу, с. */
 const REST_TAU = 0.3;
 /** Прискорення падіння (як у physics/car.ts: 0,30625 м/с за крок 1/32 с), м/с². */
@@ -49,6 +51,11 @@ const IDENTITY = new THREE.Quaternion();
 export class RoadSeat {
   /** Машина в повітрі (сліди й дим коліс не потрібні). */
   air = false;
+  /** Покриття під колесами показаного місця: матеріал і тип поверхні (пил, дим, сліди). */
+  readonly material = [0, 0, 0, 0];
+  readonly surface = [1, 1, 1, 1];
+  /** Без пакетів колеса повертаються в арки разом з вирівнюванням кузова: частка ходу з пакета. */
+  private travel = 1;
   private readonly offs: [number, number][];
   private readonly hit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
   private readonly from: Frame = { y: 0, q: new THREE.Quaternion(), h: [0, 0, 0, 0] };
@@ -64,6 +71,8 @@ export class RoadSeat {
   private readonly usedRel = new THREE.Quaternion();
   private started = false;
   private held = false;
+  /** Час пакета, з якого взято посадку без новіших. */
+  private anchorTime = NaN;
   /** Без пакетів: політ, що почався до розриву. */
   private falling = false;
   /** Частка «висота з пакета» (1 — у повітрі). */
@@ -88,7 +97,8 @@ export class RoadSeat {
    */
   step(raw: CarState, anchor: CarState, ahead: number, shown: CarState, dt: number, snapped: boolean): void {
     const held = ahead > 0;
-    const turned = held !== this.held;
+    // Новий пакет, хоч і запізнілий, — нова посадка.
+    const turned = held !== this.held || (held && anchor.time !== this.anchorTime);
     if (!held || turned) {
       if (!this.frame(held ? anchor : raw, this.from)) {
         // Під справжнім місцем дороги немає — посадку взяти нізвідки.
@@ -99,6 +109,8 @@ export class RoadSeat {
       this.falling = held && this.air;
     }
     this.held = held;
+    this.anchorTime = held ? anchor.time : NaN;
+    const rest = held && ahead > REST_AFTER;
     if (!this.frame(shown, this.to)) {
       this.started = false;
       return;
@@ -112,12 +124,15 @@ export class RoadSeat {
           this.falling = false;
           this.air = false;
         }
-      } else {
+      } else if (rest) {
         const k = Math.exp(-dt / REST_TAU);
         this.clear *= k;
         this.rel.slerp(IDENTITY, 1 - k);
       }
     }
+    if (rest) this.travel *= Math.exp(-dt / REST_TAU);
+    else this.travel += (1 - this.travel) * (1 - Math.exp(-dt / SEAT_TAU));
+    for (let i = 0; i < 4; i++) shown.comp[i] *= this.travel;
     if (!this.started || snapped) {
       this.resClear = 0;
       this.resRel.identity();
@@ -167,7 +182,7 @@ export class RoadSeat {
     let found = 0;
     for (let i = 0; i < 4; i++) {
       const [ox, oz] = this.offs[i];
-      out.h[i] = this.under(s.pos.x + ox * cos + oz * sin, s.pos.z - ox * sin + oz * cos, ref);
+      out.h[i] = this.under(s.pos.x + ox * cos + oz * sin, s.pos.z - ox * sin + oz * cos, ref, i);
       if (Number.isFinite(out.h[i])) found++;
     }
     if (!found) return false;
@@ -190,7 +205,7 @@ export class RoadSeat {
   }
 
   /** Висота полотна в (x, z), найближчого до y (мости, тунелі — не найвищого); NaN — немає в межах REACH. */
-  private under(x: number, z: number, y: number): number {
+  private under(x: number, z: number, y: number, wheel: number): number {
     let best = NaN;
     let bestD = REACH;
     let top = y + REACH;
@@ -202,6 +217,8 @@ export class RoadSeat {
       if (h.surface !== 0 && d < bestD) {
         bestD = d;
         best = h.y;
+        this.material[wheel] = h.material;
+        this.surface[wheel] = h.surface ?? 1;
       }
       if (h.y < y - bestD) break;
       top = h.y - 0.001;

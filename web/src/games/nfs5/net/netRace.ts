@@ -14,9 +14,11 @@ import { formatTime } from '../fe/records';
 import type { DriveNet, DriveNetCars } from './hooks';
 import { BOT_ID, type NetBot, type NetMessage, type NetPlayer } from './peer';
 import type { NetSession } from './session';
-import { emptyState, FLAG_BRAKE, FLAG_REVERSE, packFleet, readFleet, type CarState } from './state';
+import { emptyState, FLAG_BRAKE, FLAG_REVERSE, FLAG_WHEEL, packFleet, readFleet, type CarState } from './state';
 import { RemoteView } from './remoteView';
 import { LagSim } from './lagSim';
+import { NetHits, type HitMessage } from './netHits';
+import { Damage } from '../physics/damage';
 
 /** Скільки господар чекає, поки всі завантажать трасу, мс (далі — старт без них). */
 export const NET_READY_TIMEOUT = 30000;
@@ -40,6 +42,15 @@ interface Remote {
   root: THREE.Object3D;
   view: RemoteView;
   gone: boolean;
+  /** Зараз без зіткнень (вимкнено, корекція місця, щойно телепорт, вийшов). */
+  ghost: boolean;
+}
+
+/** Пошкодження чужої машини — лише з її пакетів: місцеві удари їх не міняють. */
+class RemoteDamage extends Damage {
+  override hit(): number {
+    return -1;
+  }
 }
 
 export class NetRace implements DriveNet {
@@ -54,6 +65,8 @@ export class NetRace implements DriveNet {
   private clock = performance.now() / 1000;
   /** Зіткнення увімкнено в налаштуваннях сесії. */
   private collide = true;
+  /** Удари об чужі машини (net/netHits.ts). */
+  readonly hitting = new NetHits((m) => this.session.sendHit(m));
   /** Налагодження: штучні запізнення й втрати вхідних пакетів (`?netlag=`). */
   private readonly lag = LagSim.fromUrl((d) => this.receive(d));
   private readonly own: CarState = emptyState();
@@ -90,7 +103,7 @@ export class NetRace implements DriveNet {
       const o = d.opponents[i];
       if (!racer || !o) return;
       racer.remote = true;
-      racer.ghost = !this.session.setup.collision;
+      racer.ghost = true;
       racer.name = p.name;
       this.remotes.set(p.id, this.remote(p.id, racer, o.car, o.root));
     });
@@ -110,6 +123,7 @@ export class NetRace implements DriveNet {
         this.ownList.push({ id, s });
       } else {
         racer.remote = true;
+        racer.ghost = true;
         this.remotes.set(id, this.remote(id, racer, o.car, o.root));
       }
     });
@@ -149,6 +163,10 @@ export class NetRace implements DriveNet {
       const r = this.remotes.get(m.id);
       if (r && Number.isFinite(m.time)) r.racer.finish = m.time;
       if (r && m.id < BOT_ID) this.say(`${r.racer.name}: фініш`);
+    } else if (m.t === 'hit') {
+      // Погана мережа для перевірки — і для ударів (канал з повторами: лише запізнення).
+      if (this.lag) setTimeout(() => this.hit(m), this.lag.p.delay);
+      else this.hit(m);
     } else if (m.t === 'lobby') {
       const r = this.remotes.get(m.id);
       if (r && r.racer.finish === null) this.drop(m.id, 'зійшов');
@@ -193,6 +211,24 @@ export class NetRace implements DriveNet {
     if (this.note && performance.now() > this.noteUntil) this.note.hidden = true;
   }
 
+  /** Після кроку гонки: удари своїх машин (у господаря — і ботів) об машини з мережі. */
+  hits(): void {
+    if (!this.d || this.closed || !this.collide) return;
+    this.hitting.step(this.clock, this.mine(), this.remotes.values());
+  }
+
+  /** Свої машини: гравця й (у господаря) ботів. */
+  private mine(): { id: number; car: Car }[] {
+    return (this.mineList ??= [{ id: this.session.myId, car: this.d!.car }, ...this.hostBots.map((b) => ({ id: b.id, car: b.car }))]);
+  }
+  private mineList: { id: number; car: Car }[] | null = null;
+
+  private hit(m: HitMessage): void {
+    if (!this.d || this.closed || !this.collide || !this.remotes.has(m.from)) return;
+    const c = this.mine().find((x) => x.id === m.to);
+    if (c) this.hitting.receive(this.clock, m, c.car);
+  }
+
   /** Заїзд закінчено (вихід їзди): прибрати своє, звільнити сцену. */
   close(): void {
     if (this.closed) return;
@@ -231,14 +267,15 @@ export class NetRace implements DriveNet {
   }
 
   private remote(id: number, racer: Racer, car: Car, root: THREE.Object3D): Remote {
-    return { id, racer, car, root, view: new RemoteView(this.d?.race.path, this.d?.ground, car.p.geo), gone: false };
+    if (car.damage) car.damage = new RemoteDamage();
+    return { id, racer, car, root, view: new RemoteView(this.d?.race.path, this.d?.ground, car.p.geo), gone: false, ghost: true };
   }
 
   private apply(r: Remote): void {
     // Стрибки стану — плавно за 0,4 с, висота — з полотна; поки похибка велика чи щойно телепорт — без зіткнень.
     const s = r.view.step(this.clock, STEP);
     if (!s) return;
-    r.racer.ghost = !this.collide || r.view.smooth.ghost;
+    r.ghost = !this.collide || r.view.smooth.ghost;
     const c = r.car;
     c.prevPos[0] = c.pos[0];
     c.prevPos[1] = c.pos[1];
@@ -260,19 +297,25 @@ export class NetRace implements DriveNet {
     c.vel[2] = s.vel.z;
     this.fwd.set(0, 0, 1).applyQuaternion(this.q.set(s.quat.x, s.quat.y, s.quat.z, s.quat.w));
     c.yaw = Math.atan2(this.fwd.x, this.fwd.z);
-    c.yawRate = 0;
+    c.yawRate = s.yawRate;
     c.steerAngle = s.steer;
     c.rpm = s.rpm;
     c.gear = s.flags & FLAG_REVERSE ? -1 : 1;
     c.controls.brake = s.flags & FLAG_BRAKE ? 1 : 0;
-    c.controls.throttle = 0;
-    // Колеса крутяться за швидкістю (у пакеті їх немає), ковзання — найбільше з пакета (сліди, дим).
-    const spin = (c.forwardSpeed / Math.max(0.1, c.p.geo.wheelRadius)) * STEP;
-    for (const w of c.wheels) {
-      w.spin += spin;
-      w.contact = !r.view.air;
-      w.slip = s.slip;
-    }
+    c.controls.throttle = s.throttle;
+    // Колеса — як у власника: хід підвіски, оберти (юз, буксування), ковзання, дотик; покриття — з полотна під ними.
+    const seat = r.view.seat;
+    c.wheels.forEach((w, i) => {
+      w.compression = s.comp[i];
+      w.omega = s.omega[i];
+      w.spin += s.omega[i] * STEP;
+      w.slip = s.slip[i];
+      w.contact = (s.flags & (FLAG_WHEEL << i)) !== 0 && !r.view.air;
+      if (!seat) return;
+      w.material = seat.material[i];
+      w.surface = seat.surface[i];
+    });
+    if (c.damage) c.damage.zones.set(s.damage);
   }
 
   /** Свій стан (у господаря — разом з ботами) — у мережу. */
@@ -287,7 +330,7 @@ export class NetRace implements DriveNet {
     if (!r || r.gone) return;
     r.gone = true;
     r.root.visible = false;
-    r.racer.ghost = true;
+    r.ghost = true;
     this.say(`${r.racer.name}: ${why}`);
   }
 
@@ -321,10 +364,16 @@ function fill(s: CarState, c: Car, time: number): void {
   s.vel.set(c.vel[0], c.vel[1], c.vel[2]);
   s.steer = c.steerAngle;
   s.rpm = c.rpm;
-  let slip = 0;
-  for (const w of c.wheels) if (w.contact) slip = Math.max(slip, w.slip);
-  s.slip = slip;
+  s.yawRate = c.yawRate;
+  s.throttle = c.controls.throttle;
   s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0);
+  c.wheels.forEach((w, i) => {
+    s.comp[i] = w.compression;
+    s.slip[i] = w.contact ? w.slip : 0;
+    s.omega[i] = w.omega;
+    if (w.contact) s.flags |= FLAG_WHEEL << i;
+  });
+  if (c.damage) s.damage.set(c.damage.visualZones());
 }
 
 /** Звільнити геометрію, матеріали й текстури сцени заїзду (рендерер спільний для меню й заїздів). */

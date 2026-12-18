@@ -1830,6 +1830,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         if (opts.net.holding()) return;
       }
       race.step(ground, walls, autopilot);
+      opts.net?.hits();
       simTime += STEP;
       if (recorder && race.started && replaySaved === null) recorder.push(replayCars().map(carFrame));
       const me = race.racers.find((r) => r.player)!;
@@ -1977,6 +1978,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       for (const n of o.wheelNodes) {
         const w = c.wheels[(n.userData.front ? 0 : 2) + (n.userData.left ? 0 : 1)];
         n.rotation.set(w.spin, n.userData.front ? c.steerAngle : 0, 0, 'YXZ');
+        n.position.y = n.userData.baseY + w.compression;
       }
       carLighting?.update(o.light, o.root.position);
     }

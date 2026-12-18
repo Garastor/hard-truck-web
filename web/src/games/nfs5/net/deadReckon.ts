@@ -106,7 +106,12 @@ export class PathGuide implements Guide {
     out.vel.set(a1.tx * v, a1.ty * v, a1.tz * v);
     out.steer = from.steer * Math.exp(-dt / HEADING_TAU);
     out.rpm = from.rpm;
-    out.slip = 0;
+    out.yawRate = 0;
+    out.throttle = from.throttle;
+    out.slip.fill(0);
+    out.comp.set(from.comp);
+    out.omega.set(from.omega);
+    out.damage.set(from.damage);
     out.flags = from.flags;
     return true;
   }
