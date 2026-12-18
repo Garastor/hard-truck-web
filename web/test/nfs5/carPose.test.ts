@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as THREE from 'three';
 import { parseSim } from '@nfs5/formats/sim';
@@ -11,7 +11,11 @@ import { COUNTDOWN, Race } from '@nfs5/race/race';
 import { Path, SliceDriver } from '@nfs5/race/driver';
 import { NFS5_DIR } from '../gameDirs';
 
-const sim = parseSim(new Uint8Array(readFileSync(join(NFS5_DIR, 'GameData/Simulation/CarData/996coupe34.sim'))));
+const SIM = join(NFS5_DIR, 'GameData/Simulation/CarData/996coupe34.sim');
+const has = existsSync(SIM);
+/** Без файлів гри (CI) тіло набору не виконувати: `describe.skipIf` його все одно запускає. */
+const suite = has ? describe : (name: string, _body: () => void) => describe.skip(name, () => it('потрібні файли гри', () => undefined));
+const sim = has ? parseSim(new Uint8Array(readFileSync(SIM))) : (null as never);
 const geo = { wheels: [[0.76, 0.32, 1.17], [-0.76, 0.32, 1.17], [0.74, 0.32, -1.21], [-0.74, 0.32, -1.21]], wheelRadius: 0.32, size: [1.95, 1.276, 4.378] } as never;
 /** Дорога з поперечним бугром 4 см на кожні 8 м: підвіска працює. */
 const at = (z: number) => 0.04 * Math.sin((z * Math.PI) / 4);
@@ -20,7 +24,7 @@ const ground = { wheel: hit, height: hit } as never as Ground;
 
 const path = new Path(Array.from({ length: 200 }, (_, i) => ({ x: 0, y: 0, z: i * 6, sx: 1, sz: 0, half: 6, left: 6, right: 6 })) as never, false);
 
-describe('суперник — та сама машина, що й гравець', () => {
+suite('суперник — та сама машина, що й гравець', () => {
   const race = new Race(path, { laps: 1, start: 5 }, () => 0.5);
   const cars = [false, true].map((human, i) => {
     const c = new Car(carSpec(sim, geo));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseSim } from '@nfs5/formats/sim';
 import { carSpec } from '@nfs5/physics/params';
@@ -8,7 +8,11 @@ import { Damage } from '@nfs5/physics/damage';
 import type { Ground, GroundHit, Walls } from '@nfs5/physics/ground';
 import { NFS5_DIR } from '../gameDirs';
 
-const sim = parseSim(new Uint8Array(readFileSync(join(NFS5_DIR, 'GameData/Simulation/CarData/996coupe34.sim'))));
+const SIM = join(NFS5_DIR, 'GameData/Simulation/CarData/996coupe34.sim');
+const has = existsSync(SIM);
+/** Без файлів гри (CI) тіло набору не виконувати: `describe.skipIf` його все одно запускає. */
+const suite = has ? describe : (name: string, _body: () => void) => describe.skip(name, () => it('потрібні файли гри', () => undefined));
+const sim = has ? parseSim(new Uint8Array(readFileSync(SIM))) : (null as never);
 const geo = { wheels: [[0.76, 0.32, 1.17], [-0.76, 0.32, 1.17], [0.74, 0.32, -1.21], [-0.74, 0.32, -1.21]], wheelRadius: 0.32, size: [1.95, 1.276, 4.378] } as never;
 
 /** Рівна дорога при x < edge. */
@@ -31,7 +35,7 @@ function atWall(yaw: number, v: number, depth = 0.05): Car {
   return c;
 }
 
-describe('удар об стіну (0x495020 → 0x494000 → 0x493f10, записи 003253 і 003424)', () => {
+suite('удар об стіну (0x495020 → 0x494000 → 0x493f10, записи 003253 і 003424)', () => {
   it('дотичний на 40 м/с: нормальна швидкість — відскок 0,1, уздовж стіни втрата 0,2 %', () => {
     const yaw = (4 * Math.PI) / 180, c = atWall(yaw, 40), vn = c.vel[0], vt = c.vel[2];
     c.collideWalls(road(0), wall(-1));
