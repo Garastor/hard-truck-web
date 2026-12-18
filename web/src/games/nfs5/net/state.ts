@@ -176,6 +176,13 @@ export class RemoteTrack {
   private offset: number | null = null;
   /** Місцевий час останнього пакета. */
   lastHeard = -Infinity;
+  /** Скільки секунд показ (останній `sample`) іде далі за останній пакет; 0 — між відомими станами. */
+  ahead = 0;
+
+  /** Останній пакет. */
+  get latest(): CarState | null {
+    return this.states[this.states.length - 1] ?? null;
+  }
 
   push(s: CarState, localNow: number): void {
     const last = this.states[this.states.length - 1];
@@ -201,6 +208,7 @@ export class RemoteTrack {
     while (i > 0 && this.states[i - 1].time > t) i--;
     const b = this.states[i];
     const a = i > 0 ? this.states[i - 1] : null;
+    this.ahead = Math.max(0, t - this.states[n - 1].time);
     if (!a || t >= b.time) {
       // Новіших пакетів немає — далі вздовж траси, інакше трохи вперед за швидкістю (не далі за MAX_EXTRAPOLATE).
       const ahead = Math.max(0, t - b.time);

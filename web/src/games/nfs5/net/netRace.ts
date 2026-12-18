@@ -2,7 +2,7 @@
  * Мережевий заїзд (Docs/nfs5/multiplayer.md §3): машини інших гравців — суперники їзди (`DriveOptions.net`), позначені
  * `Racer.remote`: без водія й фізики, стан щокроку — з `RemoteTrack` (запізнення 0,1 с, Ерміт, slerp; без пакетів —
  * далі вздовж траси до 2 с, `PathGuide`), стрибки згладжує `Smoother` (0,4 с, телепорт понад 18 м, без зіткнень,
- * поки похибка велика). Перевірка поганої мережі — `?netlag=…` (`LagSim`). Своя машина — щокроку в мережу (`packFleet`). Відлік чекає, поки трасу завантажать усі (`loaded` → `go`).
+ * поки похибка велика), висоту й нахил дає полотно під показаним місцем (`RoadSeat`). Перевірка поганої мережі — `?netlag=…` (`LagSim`). Своя машина — щокроку в мережу (`packFleet`). Відлік чекає, поки трасу завантажать усі (`loaded` → `go`).
  * Фініш — `finish` усім; результати — таблиця їзди, кнопка «до лобі» — назад у лобі тієї самої сесії.
  * Боти (`NetBot`) — суперники після машин гравців: у господаря їх веде водій гонки, як у швидких перегонах, і їхній
  * стан іде в його пакеті з номерами `BOT_ID + k`; у гостей вони — такі самі машини з мережі.
@@ -14,9 +14,8 @@ import { formatTime } from '../fe/records';
 import type { DriveNet, DriveNetCars } from './hooks';
 import { BOT_ID, type NetBot, type NetMessage, type NetPlayer } from './peer';
 import type { NetSession } from './session';
-import { emptyState, FLAG_BRAKE, FLAG_REVERSE, packFleet, readFleet, RemoteTrack, type CarState } from './state';
-import { PathGuide } from './deadReckon';
-import { Smoother } from './smooth';
+import { emptyState, FLAG_BRAKE, FLAG_REVERSE, packFleet, readFleet, type CarState } from './state';
+import { RemoteView } from './remoteView';
 import { LagSim } from './lagSim';
 
 /** Скільки господар чекає, поки всі завантажать трасу, мс (далі — старт без них). */
@@ -39,9 +38,7 @@ interface Remote {
   racer: Racer;
   car: Car;
   root: THREE.Object3D;
-  track: RemoteTrack;
-  guide: PathGuide | undefined;
-  smooth: Smoother;
+  view: RemoteView;
   gone: boolean;
 }
 
@@ -55,8 +52,6 @@ export class NetRace implements DriveNet {
   private holdSince = performance.now();
   private finishSent = false;
   private clock = performance.now() / 1000;
-  private readonly sample: CarState = emptyState();
-  private readonly shown: CarState = emptyState();
   /** Зіткнення увімкнено в налаштуваннях сесії. */
   private collide = true;
   /** Налагодження: штучні запізнення й втрати вхідних пакетів (`?netlag=`). */
@@ -143,7 +138,7 @@ export class NetRace implements DriveNet {
 
   private receive(data: ArrayBuffer): void {
     const now = performance.now() / 1000;
-    readFleet(data, (id, s) => this.remotes.get(id)?.track.push(s, now));
+    readFleet(data, (id, s) => this.remotes.get(id)?.view.track.push(s, now));
   }
 
   /** Подія сесії під час заїзду. */
@@ -236,17 +231,14 @@ export class NetRace implements DriveNet {
   }
 
   private remote(id: number, racer: Racer, car: Car, root: THREE.Object3D): Remote {
-    const path = this.d?.race.path;
-    return { id, racer, car, root, track: new RemoteTrack(), guide: path ? new PathGuide(path) : undefined, smooth: new Smoother(), gone: false };
+    return { id, racer, car, root, view: new RemoteView(this.d?.race.path, this.d?.ground, car.p.geo), gone: false };
   }
 
   private apply(r: Remote): void {
-    const raw = r.track.sample(this.clock, this.sample, r.guide);
-    if (!raw) return;
-    // Стрибки стану — плавно за 0,4 с; поки похибка велика чи щойно телепорт — без зіткнень.
-    const snapped = r.smooth.step(raw, STEP, this.shown);
-    r.racer.ghost = !this.collide || r.smooth.ghost;
-    const s = this.shown;
+    // Стрибки стану — плавно за 0,4 с, висота — з полотна; поки похибка велика чи щойно телепорт — без зіткнень.
+    const s = r.view.step(this.clock, STEP);
+    if (!s) return;
+    r.racer.ghost = !this.collide || r.view.smooth.ghost;
     const c = r.car;
     c.prevPos[0] = c.pos[0];
     c.prevPos[1] = c.pos[1];
@@ -256,7 +248,7 @@ export class NetRace implements DriveNet {
     c.pos[1] = s.pos.y;
     c.pos[2] = s.pos.z;
     c.q = [s.quat.x, s.quat.y, s.quat.z, s.quat.w];
-    if (snapped) {
+    if (r.view.snapped) {
       // Телепорт — без проміжних кадрів між старим і новим місцем.
       c.prevPos[0] = c.pos[0];
       c.prevPos[1] = c.pos[1];
@@ -278,7 +270,7 @@ export class NetRace implements DriveNet {
     const spin = (c.forwardSpeed / Math.max(0.1, c.p.geo.wheelRadius)) * STEP;
     for (const w of c.wheels) {
       w.spin += spin;
-      w.contact = true;
+      w.contact = !r.view.air;
       w.slip = s.slip;
     }
   }

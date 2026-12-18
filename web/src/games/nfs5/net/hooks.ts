@@ -5,6 +5,7 @@
 import type * as THREE from 'three';
 import type { Car } from '../physics/car';
 import type { Race } from '../race/race';
+import type { Ground } from '../physics/ground';
 import type { DriveOptions } from '../drive';
 import type { Layout, LayItem } from '../formats/lay';
 import type { Bindings, Choice } from '../fe/screen';
@@ -18,6 +19,8 @@ export interface DriveNetCars {
   car: Car;
   /** Суперники заїзду: i-й — `race.racers[i]` (гравець — останній у `race.racers`). */
   opponents: { car: Car; root: THREE.Object3D }[];
+  /** Полотно траси — машини інших гравців сідають на нього (net/roadSeat.ts). */
+  ground: Ground;
   /** Сцена заїзду (після виходу мережа звільняє її геометрію й текстури — заїзди йдуть один за одним на тій самій сторінці). */
   scene: THREE.Scene;
   /** Вийти із заїзду (як «вихід у меню» паузи): їзда прибирає своє й кличе `DriveOptions.onExit`. */

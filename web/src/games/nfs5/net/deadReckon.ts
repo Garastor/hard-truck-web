@@ -29,6 +29,8 @@ interface At {
   /** Одиничний напрямок траси в площині XZ. */
   tx: number;
   tz: number;
+  /** Ухил (підйом на метр плану). */
+  ty: number;
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -63,14 +65,16 @@ export class PathGuide implements Guide {
     const u = seg > 1e-6 ? Math.max(0, Math.min(1, (s - p.dist[i]) / seg)) : 0;
     let dx = b.x - a.x;
     let dz = b.z - a.z;
+    let dy = b.y - a.y;
     if (i === j) {
       // Кінець відкритого шляху — напрямок останнього відрізка.
       const pa = p.pts[Math.max(0, i - 1)];
       dx = a.x - pa.x;
       dz = a.z - pa.z;
+      dy = a.y - pa.y;
     }
     const l = Math.hypot(dx, dz) || 1;
-    return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u, tx: dx / l, tz: dz / l };
+    return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u, tx: dx / l, tz: dz / l, ty: dy / l };
   }
 
   follow(from: CarState, dt: number, out: CarState): boolean {
@@ -90,14 +94,16 @@ export class PathGuide implements Guide {
     const carHeading = Math.atan2(this.fwd.x, this.fwd.z);
     const off = wrap(carHeading - Math.atan2(a0.tx, a0.tz));
     if (Math.abs(off) > MAX_HEADING_OFF) return false;
-    const a1 = this.at(s + v * dt);
+    // Відстань шляху — уздовж ухилу, швидкість v — на плані.
+    const a1 = this.at(s + v * Math.hypot(1, a0.ty) * dt);
     const dy = y - a0.y;
     out.time = from.time + dt;
     out.pos.set(a1.x + -a1.tz * lat, a1.y + dy, a1.z + a1.tx * lat);
     const heading = Math.atan2(a1.tx, a1.tz) + off * Math.exp(-dt / HEADING_TAU);
     // Поворот навколо вертикалі на зміну курсу — нахили кузова з останнього пакета лишаються.
     out.quat.setFromAxisAngle(this.up, wrap(heading - carHeading)).multiply(from.quat);
-    out.vel.set(a1.tx * v, 0, a1.tz * v);
+    // Вертикальна швидкість — за ухилом: з нулем згладжування вважало б підйом стрибком і топило б машину.
+    out.vel.set(a1.tx * v, a1.ty * v, a1.tz * v);
     out.steer = from.steer * Math.exp(-dt / HEADING_TAU);
     out.rpm = from.rpm;
     out.slip = 0;
