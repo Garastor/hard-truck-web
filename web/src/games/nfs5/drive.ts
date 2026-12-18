@@ -68,6 +68,7 @@ import { buildCarParticles, type CarParticles } from './render/carParticles';
 import { buildPrecipitation } from './render/precipitation';
 import { buildTrackParticles, trackEmitterPoints } from './render/trackParticles';
 import { BurstFx } from './render/burstFx';
+import { SparkFx } from './render/sparkFx';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
@@ -1381,6 +1382,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     playerFx.particles?.dispose();
     trackFx?.dispose();
     burstFx?.dispose();
+    sparkFx?.dispose();
     for (const o of opponents) o.fx.particles?.dispose();
     skidMarks?.dispose();
     countdown?.dispose();
@@ -1789,8 +1791,13 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   let recorded = false;
   let usedAutopilot = params.has('auto');
+  // Іскри від стін і землі (`CSPK`, render/sparkFx.ts) — гравець і суперники, один меш; контакти — `car.spark`.
+  const sparkSys = partSystems?.find((s) => s.tag === 'CSPK');
+  const sparkFx = sparkSys && !replay ? new SparkFx(sparkSys, [car, ...opponents.map((o) => o.car)], [carRoot, ...opponents.map((o) => o.root)]) : null;
+  if (sparkFx) scene.add(sparkFx.object);
   const tick = () => {
     tickCore();
+    sparkFx?.step();
     if (!replay) stepSmack();
     if (!replay && props?.props.length) stepProps();
     if (!replay) stepAnims();
@@ -2551,6 +2558,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     precip?.update(camera, dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0);
     trackFx?.update(camera, dt, viewDistanceAt(viewKey, cameraSlice(), viewLevel), h);
     burstFx?.update(camera, dt, h);
+    sparkFx?.update();
     rainDrops?.update(dt, st?.atmosphere.precip1 ?? 0, st?.atmosphere.precip2 ?? 0, Math.max(0, car.forwardSpeed), camMode === 'cockpit' && !flyover);
     // Мигалка на дорозі: найближча до камери машина в погоні ближче 180 м.
     let cop: { x: number; y: number; z: number; yaw: number } | null = null;
@@ -2722,6 +2730,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     propAnims,
     propPeople,
     burstFx,
+    sparkFx,
     slices,
     path,
     race,
