@@ -15,6 +15,8 @@ import { collideCarPair } from '../physics/carHit';
  * До того — стартовий проліт (≈4 с) і відлік 3-2-1 з 4-ї секунди (race/countdown.ts).
  */
 export const COUNTDOWN = 448 / 64;
+/** До цього часу суперники на решітці ріжуть паливо на обмежувачі довго (тік 416, `0x49e440`). */
+const GRID_REV = 416 / 64;
 
 export interface Racer {
   car: Car;
@@ -175,20 +177,10 @@ export class Race {
       if (!r.player) r.driver.rubber = this.rubber(r);
       // Гравець після фінішу не кермує й водія не має: машина гальмує з застиглим кермом (`Car.finished`).
       if (!r.player || (autopilot && r.finish === null)) r.driver.drive(c, c.controls);
-      if (!go && r.player && !autopilot) {
-        // Відлік: гравець стоїть на нейтралі — газ крутить оберти, кермо повертає колеса (`Car.held`).
-        c.held = true;
-        c.step(ground, walls);
-        continue;
-      }
-      c.held = false;
-      if (!go) {
-        // Відлік: суперники стоять на решітці (в оригіналі гальмо притиснуте; тут без кроку фізики — інакше автомат
-        // вмикає задню від гальма на місці).
-        c.prevPos.splice(0, 3, ...c.pos);
-        c.prevQ = c.q;
-        continue;
-      }
+      // Відлік (`0x49dd20`: до тіку 448 гальмо до упору): усі стоять на нейтралі тим самим кроком — газ крутить оберти,
+      // кермо повертає колеса, колеса стоять на дорозі (`Car.held`). Суперник газує й б'ється об обмежувач.
+      c.held = !go;
+      c.gridRev = this.time < GRID_REV;
       if (r.finish !== null && !r.player) {
         // Суперник після фінішу: кермо водія, газу немає — котиться по інерції на гальмах (ГІПОТЕЗА v/30).
         c.controls.throttle = 0;

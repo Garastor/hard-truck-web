@@ -87,6 +87,7 @@ import { EngineSound, cabinMuffle, engineView } from './audio/engineSound';
 import { NFS5_ENGINE_SOUNDS } from './physics/carSpecs';
 import { Car, STEP } from './physics/car';
 import { Ground, Walls, type GroundHit } from './physics/ground';
+import { poseCar } from './render/carPose';
 import { carSpec, type CarGeometry } from './physics/params';
 import { aisPath, pickCar, simPath } from './physics/carSpecs';
 import { parseAis } from './formats/ais';
@@ -1236,9 +1237,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     if (!smack.items.length) return;
     for (const h of smack.step(STEP, smackHitters())) {
       const it = smack.items[h.item];
-      if (h.player) {
-        car.impact = Math.max(car.impact, h.force / 3);
-        car.damage?.hit(h.nx, h.nz, car.yaw, h.force);
+      // Пошкодження — гравцю й суперникам однаково (`0x4980d0` → `0x494500`); трафік їх не має.
+      const hitCar = h.player ? car : opponents[h.hitter - 1]?.car;
+      if (hitCar) {
+        hitCar.impact = Math.max(hitCar.impact, h.force / 3);
+        hitCar.damage?.hit(h.nx, h.nz, hitCar.yaw, h.force);
       }
       // Звук — з черги машини гравця й найближчих (тут — гравця й суперників у 60 м; ГІПОТЕЗА).
       const hc = h.player ? car : null;
@@ -1952,32 +1955,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
 
   const q = new THREE.Quaternion();
-  const qPrev = new THREE.Quaternion();
   /** Малювання між тіками фізики (32 Гц): a — частка кроку від попереднього стану. */
   // −1 — намалювати косметичний знос (`visualZones`) уже в першому кадрі.
   let playerDmgSum = car.damage?.wear.cosmetic ? -1 : 0;
   const updateVisuals = (a = 1) => {
-    const pp = car.prevPos, cp = car.pos;
-    carRoot.position.set(pp[0] + (cp[0] - pp[0]) * a, pp[1] + (cp[1] - pp[1]) * a, pp[2] + (cp[2] - pp[2]) * a);
-    qPrev.set(car.prevQ[0], car.prevQ[1], car.prevQ[2], car.prevQ[3]);
-    q.set(car.q[0], car.q[1], car.q[2], car.q[3]);
-    q.copy(qPrev.slerp(q, a));
-    carRoot.quaternion.copy(q);
-    for (const n of wheelNodes) {
-      const w = car.wheels[(n.userData.front ? 0 : 2) + (n.userData.left ? 0 : 1)];
-      n.rotation.set(w.spin, n.userData.front ? car.steerAngle : 0, 0, 'YXZ');
-      n.position.y = n.userData.baseY + w.compression;
-    }
+    poseCar(carRoot, wheelNodes, car, a);
+    q.copy(carRoot.quaternion);
     for (const o of opponents) {
-      const c = o.car, pp = c.prevPos, cp = c.pos;
-      o.root.position.set(pp[0] + (cp[0] - pp[0]) * a, pp[1] + (cp[1] - pp[1]) * a, pp[2] + (cp[2] - pp[2]) * a);
-      qPrev.set(c.prevQ[0], c.prevQ[1], c.prevQ[2], c.prevQ[3]);
-      o.root.quaternion.set(c.q[0], c.q[1], c.q[2], c.q[3]);
-      o.root.quaternion.copy(qPrev.slerp(o.root.quaternion, a));
-      for (const n of o.wheelNodes) {
-        const w = c.wheels[(n.userData.front ? 0 : 2) + (n.userData.left ? 0 : 1)];
-        n.rotation.set(w.spin, n.userData.front ? c.steerAngle : 0, 0, 'YXZ');
-      }
+      poseCar(o.root, o.wheelNodes, o.car, a);
       carLighting?.update(o.light, o.root.position);
     }
     carLighting?.update(carScene.light, carRoot.position);

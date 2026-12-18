@@ -60,6 +60,8 @@ export interface SmackHit {
   item: number;
   /** Чи це машина гравця (`hitters[0]`). */
   player: boolean;
+  /** Номер машини в `hitters`. */
+  hitter: number;
   /** Сила удару на машину (`car+0x430`): ≤ 10 — без пошкоджень. */
   force: number;
   /** Нормаль від предмета до машини (XZ). */
@@ -148,7 +150,7 @@ export class SmackWorld {
         if (near) {
           hitters.forEach((h, hi) => {
             const r = this.collide(it, h);
-            if (r) out.push({ item: i, player: hi === 0, ...r });
+            if (r) out.push({ item: i, player: hi === 0, hitter: hi, ...r });
           });
         }
         if (!it.hooked) return;
@@ -252,7 +254,7 @@ export class SmackWorld {
    * осі-добутки ребер `0x497b10` не перебираємо), нормаль — вісь найменшого проникнення (може бути й вертикальна: знак,
    * що падає на машину, злітає через дах). Точка удару — найглибша опорна точка предмета, висота — у межах кузова.
    */
-  private collide(it: SmackItem, h: SmackHitter): Omit<SmackHit, 'item' | 'player'> | null {
+  private collide(it: SmackItem, h: SmackHitter): Omit<SmackHit, 'item' | 'player' | 'hitter'> | null {
     const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
     const lx = fz, lz = -fx; // уліво (+x локально)
     const [W, H, L] = h.half;
