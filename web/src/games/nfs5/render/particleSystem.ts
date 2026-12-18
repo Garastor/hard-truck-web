@@ -45,7 +45,7 @@ export class ParticleSim {
   protected parts: Particle[] = [];
   private acc = 0;
   /** Лічильник тіків для periodOn/periodOff (+0xC емітера). */
-  private phase = 0;
+  protected phase = 0;
   readonly max: number;
   private readonly rate: number;
 
@@ -60,6 +60,17 @@ export class ParticleSim {
     if (off === 0 || life < on) this.rate = this.max / life;
     else if (on + off < life) this.rate = this.max / ((life / (on + off)) * Math.max(1, on));
     else this.rate = this.max / Math.max(1, on);
+  }
+
+  /** Запуск одноразової системи наново (vtable+0xC, 0x454420): лічильник фази — з нуля. */
+  restart(): void {
+    this.phase = 0;
+    this.intensity = 1;
+  }
+
+  /** Колір частинки віком `age` тіків (RGBA 0…1) у `out` з `o`. */
+  protected color(age: number, out: Float32Array, o: number): void {
+    colorAt(this.sys, age / Math.max(1, this.sys.lifetime), out, o);
   }
 
   get alive(): number {

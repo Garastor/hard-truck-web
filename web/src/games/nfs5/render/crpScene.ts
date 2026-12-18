@@ -351,6 +351,14 @@ export function sceneObjects(elements: { kind: string; pos: TrackObject['pos']; 
   return out;
 }
 
+/** Матриця екземпляра об'єкта сцени (система гри): вершини шаблону → світ, без зсуву на центр шаблону. */
+export function objectMatrix(o: TrackObject): THREE.Matrix4 {
+  const [f, u, sd] = o.rows;
+  return new THREE.Matrix4()
+    .fromArray([f.x, f.y, f.z, 0, u.x, u.y, u.z, 0, sd.x, sd.y, sd.z, 0, o.pos.x, o.pos.y, o.pos.z, 1])
+    .multiply(new THREE.Matrix4().makeScale(...o.scale));
+}
+
 /** Розмір клітинки злиття сіток траси, м (див. buildTrack): компроміс викликів малювання й відсікання. */
 const TRACK_CELL = 500;
 /** Матеріали з меншою кількістю трикутників не ділимо: клітинки лише додали б викликів (Monaco). */
@@ -602,27 +610,22 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   const midArt: number[] = [];
   const baseView = new DataView(crp.data.buffer, crp.data.byteOffset, crp.data.byteLength);
   let triangles = 0;
-  // Шаблони за типом: вершини шаблону — у просторі бібліотеки навколо його `tr` (FinishLine — 0…6 м навколо (3, 0, 3),
-  // конус уже масштабований), тож локальна геометрія — вершина мінус горизонтальне перенесення `tr` (ГІПОТЕЗА: висоту
-  // не віднімаємо — опора шаблону на землі; інакше фініш тоне в дорозі, а стрілки ARW — наполовину під землею).
-  // Розставляє їх матриця елемента сцени (рядки: уперед, угору, убік — як Direct3D, вектор-рядок × матриця).
+  // Шаблони за типом. Як в оригіналі (`0x46d1d0` → `0x482ea0`): екземпляр об'єкта сцени — вершини шаблону як є, матриця
+  // елемента (рядки: уперед, угору, убік — як Direct3D, вектор-рядок × матриця) з масштабом і його позиція. `tr` шаблону
+  // (його центр) гра сюди не підставляє: у FinishLine вершини — 0…6 м від КУТА, і позиція елемента — саме кут плитки.
   if (objects.length) {
-    const templates = new Map<string, { article: CrpArticle; offset: THREE.Vector3 }>();
+    const templates = new Map<string, CrpArticle>();
     for (const a of crp.articles) {
       const tr = articleTransform(crp, a, 0);
       const matrix = tr ? new THREE.Matrix4().fromArray(tr) : null;
       const code = isTemplate(crp, a, matrix) ? articleTypeCode(crp, a) : null;
-      if (code && matrix && !templates.has(code)) templates.set(code, { article: a, offset: new THREE.Vector3().setFromMatrixPosition(matrix) });
+      if (code && !templates.has(code)) templates.set(code, a);
     }
     for (const o of objects) {
-      const t = templates.get(o.code);
-      if (!t) continue;
-      const [f, u, sd] = o.rows;
-      const place = new THREE.Matrix4()
-        .fromArray([f.x, f.y, f.z, 0, u.x, u.y, u.z, 0, sd.x, sd.y, sd.z, 0, o.pos.x, o.pos.y, o.pos.z, 1])
-        .multiply(new THREE.Matrix4().makeScale(...o.scale))
-        .multiply(new THREE.Matrix4().makeTranslation(-t.offset.x, 0, -t.offset.z));
-      const placed = articleMeshes(crp, t.article, 0);
+      const template = templates.get(o.code);
+      if (!template) continue;
+      const place = objectMatrix(o);
+      const placed = articleMeshes(crp, template, 0);
       for (const m of placed) bake(m, place);
       for (const m of splitOneSided(placed, isAlpha, oneSided)) addMesh(m);
     }
