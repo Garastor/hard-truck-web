@@ -201,6 +201,11 @@ export class Car {
    * вмикається (`d98 = 0` — педалі не міняються місцями). Знімає `place`.
    */
   finished = false;
+  /**
+   * Контакт цього тіку для іскор (`car+0x430`/`0x438`/`0x440`): стіна чи кузов об землю; null — не було. Точка — у
+   * системі порту, м; поріг сили 1,5 — у того, хто малює.
+   */
+  spark: { x: number; y: number; z: number; force: number; kind: 'wall' | 'ground' } | null = null;
   readonly controls: CarControls = { steer: 0, throttle: 0, brake: 0, handbrake: false };
   /** Сумарні сили минулого тіку (бічна, поздовжня), м/с² — для перенесення ваги й кузова. */
   private lastLat = 0;
@@ -568,6 +573,7 @@ export class Car {
   }
 
   step(ground: Ground, walls: Walls | null): void {
+    this.spark = null;
     if (!this.held) {
       // Старт (тік > 448, `0x49dd20`): автомат сам вмикає першу (час перемикання f5 — двигун від'єднаний, оберти
       // старту переходять у рушання через зчеплення, що ковзає); ручна лишається на нейтралі.
@@ -1180,6 +1186,9 @@ export class Car {
         pos[k] += nrm[k] * pen;
         w[k] = clamp(w[k], OMEGA_MAX);
       }
+      // Іскри (`0x496610`): середня точка дотику, сила — 4·|v·n| після поштовху.
+      const sv = 4 * Math.abs(v[0] * nrm[0] + v[1] * nrm[1] + v[2] * nrm[2]);
+      this.spark = { x: pos[0] + r[0], y: pos[1] + r[1], z: pos[2] + r[2], force: sv, kind: 'ground' };
       // Удар кузовом об землю на нахилі: відскок за поверхнею, ковзання й обертання гаснуть (`0x49bd40`).
       if (upn < 0.707 && v[1] < -2) {
         v[1] -= BOUNCE[this.wheels[0].surface & 15] * v[1];
@@ -1408,6 +1417,8 @@ export class Car {
     const cy = c0[1];
     let back = -1; // зсув початку променя: 0 — центр на дорозі, 1/32 — поза нею
     let vf = this.vel[0] * fx + this.vel[2] * fz;
+    const bottom = this.pos[1] - this.p.geo.wheelRadius;
+    let sx0 = 0, sy0 = 0, sz0 = 0, sf = 0;
     for (let k = 0; k < 8; k++) {
       const sv = k < 4 ? -H : H, sl = (k & 2 ? -1 : 1) * (k < 4 ? L : L / 2), sw = k & 1 ? -W : W;
       const kx = c0[0] + up[0] * sv + f[0] * sl + l[0] * sw;
@@ -1432,6 +1443,10 @@ export class Car {
         if (dy < best) (best = dy), (e = o);
       }
       if (e < 0 || this.onRoad(ground, kx, kz, cy)) continue;
+      // Точка іскор (`0x495020`): останній кут за стіною, ще до виштовхування, навіть якщо машина вже відходить.
+      sx0 = kx;
+      sy0 = k < 4 ? bottom : bottom + h;
+      sz0 = kz;
       const ax = s[e], az = s[e + 1], ex = s[e + 2] - ax, ez = s[e + 3] - az;
       const el = Math.hypot(ex, ez);
       const nx = ez / el, nz = -ex / el;
@@ -1440,6 +1455,7 @@ export class Car {
       const depth = ((ax - kx) * nx + (az - kz) * nz) * 1.01;
       const v = approxLen(this.vel[0], this.vel[2]);
       const force = c >= 0.125 * v ? 3 * c : (3 * v) / 12;
+      sf = Math.max(sf, force);
       this.vel[0] += nx * c * 1.1;
       this.vel[2] += nz * c * 1.1;
       if (this.onRoad(ground, kx + nx * depth, kz + nz * depth, cy)) {
@@ -1463,5 +1479,6 @@ export class Car {
         this.kick(Damage.zoneOf(nx, nz, this.yaw), force, false);
       }
     }
+    if (sf > 0) this.spark = { x: sx0, y: sy0, z: sz0, force: sf, kind: 'wall' };
   }
 }

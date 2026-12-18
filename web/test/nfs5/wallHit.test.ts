@@ -55,6 +55,23 @@ describe('удар об стіну (0x495020 → 0x494000 → 0x493f10, запи
     expect(d.vel[0]).toBeLessThan(0);
   });
 
+  it('іскри: точка кута до виштовхування, сила — найбільша; наступний крок без контакту — null', () => {
+    const c = atWall(0.07, 40), vn = c.vel[0], z = c.pos[2];
+    c.collideWalls(road(0), wall(-1));
+    expect(c.spark).toMatchObject({ kind: 'wall' });
+    expect(c.spark!.x).toBeCloseTo(0.05, 6);
+    expect(c.spark!.y).toBeCloseTo(0, 6);
+    expect(c.spark!.z).toBeCloseTo(z + 2.189 * Math.cos(0.07) - 0.975 * Math.sin(0.07), 6);
+    expect(c.spark!.force).toBeCloseTo((3 * (Math.max(vn, 40 * Math.cos(0.07)) + 0.25 * Math.min(vn, 40 * Math.cos(0.07)))) / 12, 1);
+    // Відходить від стіни — удару немає, іскор теж.
+    const d = atWall(0.07, -40);
+    d.collideWalls(road(0), wall(-1));
+    expect(d.spark).toBeNull();
+    c.held = true;
+    c.step({ wheel: () => null, height: () => null } as never, null);
+    expect(c.spark).toBeNull();
+  });
+
   it('точка над дорогою стіни не зачіпає; стіна однобічна', () => {
     for (const [g, w] of [[road(1), wall(-1)], [road(0), wall(1)]] as const) {
       const c = atWall(0.07, 40), v = [...c.vel];
