@@ -10,7 +10,7 @@ import { decodeSignal, encodeSignal, sdpFromSignal, sdpMid, signalFromSdp, Signa
 import type { DrivePaint } from '../driveUrl';
 
 /** Версія протоколу: різні версії порту не з'єднуються (повідомлення гравцям). Коди `NFS5:` іншим іграм не підходять. */
-export const NET_VERSION = 1;
+export const NET_VERSION = 2;
 /** Скільки чекати збору адрес (у локальній мережі — частки секунди), мс. */
 const GATHER_TIMEOUT = 4000;
 /**
@@ -49,6 +49,11 @@ export type NetMessage =
   | { t: 'go' }
   /** Гравець id фінішував: час від старту, с (як `Racer.finish`). */
   | { t: 'finish'; time: number; id: number }
+  /**
+   * Удар машини from об машину to, порахований на телефоні from (net/netHits.ts): зміна швидкості to (x, z, м/с) і
+   * рискання, нормаль (від перешкоди до to) і сила для пошкоджень.
+   */
+  | { t: 'hit'; from: number; to: number; dv: [number, number]; dw: number; n: [number, number]; force: number }
   /** Гравець id повернувся із заїзду до лобі. */
   | { t: 'lobby'; id: number };
 

@@ -133,6 +133,23 @@ describe('сесія мережевої гри NFS5', () => {
     host.close();
   });
 
+  it('удар отримує лише власник машини: гість — через господаря, з номером від господаря; боти — в господаря', async () => {
+    const { host, ira, taras } = await threeWay();
+    const got: Record<string, NetMessage[]> = { host: [], ira: [], taras: [] };
+    for (const [k, s] of Object.entries({ host, ira, taras })) s.events = { onMessage: (m) => got[k].push(m) };
+    const hit = (from: number, to: number) => ({ t: 'hit' as const, from, to, dv: [1, 2] as [number, number], dw: 0.1, n: [0, 1] as [number, number], force: 9 });
+    ira.sendHit(hit(7, 2));
+    expect(got).toEqual({ host: [], ira: [], taras: [hit(1, 2)] });
+    ira.sendHit(hit(1, 0));
+    ira.sendHit(hit(1, 16));
+    expect(got.host).toEqual([hit(1, 0), hit(1, 16)]);
+    // Бот господаря вдарив гостя.
+    host.sendHit(hit(17, 1));
+    expect(got.ira).toEqual([hit(17, 1)]);
+    expect(got.taras).toHaveLength(1);
+    host.close();
+  });
+
   it('вилучений гість дізнається, що його вилучили; господар вийшов — сесію закрито', async () => {
     vi.useFakeTimers();
     const { host, ira, taras, h2 } = await threeWay();

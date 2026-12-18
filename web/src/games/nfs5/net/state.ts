@@ -24,6 +24,8 @@ const BUFFER = 32;
 export const FLAG_LIGHTS = 1;
 export const FLAG_BRAKE = 2;
 export const FLAG_REVERSE = 4;
+/** Колесо i торкається дороги: `FLAG_WHEEL << i` (порядок `Car.wheels`). */
+export const FLAG_WHEEL = 8;
 
 export interface CarState {
   /** Час відправника, с (його performance.now). */
@@ -36,21 +38,47 @@ export interface CarState {
   /** Кут передніх коліс, рад (+ — уліво; `Car.steerAngle`). */
   steer: number;
   rpm: number;
-  /** Найбільше ковзання коліс (сліди й дим з-під коліс). */
-  slip: number;
+  /** Рискання, рад/с (удари: швидкість точок кузова). */
+  yawRate: number;
+  /** Газ 0…1. */
+  throttle: number;
+  /** Колеса (порядок `Car.wheels`): хід підвіски, м; ковзання 0…1 (сліди й дим); оберти, рад/с. */
+  comp: Float32Array;
+  slip: Float32Array;
+  omega: Float32Array;
+  /** Зони пошкоджень 0…100 (`Damage.visualZones`). */
+  damage: Float32Array;
   flags: number;
 }
 
 /**
  * Пакет кількох машин: тип 3 (1 байт), кількість (1), далі для кожної — номер (1 байт), час її відправника (float64),
- * 13 чисел float32 (позиція, поворот, швидкість, кут коліс, оберти, ковзання) і прапорці (1 байт) — 62 байти на
- * машину. Час — у кожної машини свій: господар збирає в один пакет машини різних телефонів (FleetMixer), у кожного —
+ * 12 чисел float32 (позиція, поворот, швидкість, кут коліс, оберти), прапорці й газ (по байту), рискання (int16),
+ * на кожне колесо — хід підвіски (int8), ковзання (байт) й оберти (int16), 10 зон пошкоджень (по байту) — 87 байтів
+ * на машину (2,7 КБ/с). Час — у кожної машини свій: господар збирає в один пакет машини різних телефонів (FleetMixer), у кожного —
  * свій годинник. Номер — номер гравця (місце на старті).
  */
 const KIND_FLEET = 3;
 const HEAD = 2;
-const FLOATS = 13;
-const CAR = 1 + 8 + FLOATS * 4 + 1;
+const FLOATS = 12;
+const ZONES = 10;
+/** Після чисел float32: прапорці, газ, рискання, хід ×4, ковзання ×4, оберти ×4, зони. */
+const TAIL = 9 + FLOATS * 4;
+const AT_COMP = TAIL + 4;
+const AT_SLIP = AT_COMP + 4;
+const AT_OMEGA = AT_SLIP + 4;
+const AT_DAMAGE = AT_OMEGA + 8;
+export const CAR_BYTES = AT_DAMAGE + ZONES;
+const CAR = CAR_BYTES;
+/** Масштаби цілих: рискання, рад/с; хід, м; оберти, рад/с. */
+const YAW_SCALE = 1000;
+const COMP_SCALE = 400;
+const OMEGA_SCALE = 50;
+
+/** Ціле з масштабом у межах ±max (не число — 0). */
+function fixed(x: number, scale: number, max: number): number {
+  return Math.max(-max, Math.min(max, Math.round(x * scale) || 0));
+}
 
 /** Пакет машин; час кожної — s.time (час її відправника). */
 export function packFleet(cars: { id: number; s: CarState }[]): ArrayBuffer {
@@ -76,8 +104,15 @@ export function packFleet(cars: { id: number; s: CarState }[]): ArrayBuffer {
     f(9, s.vel.z);
     f(10, s.steer);
     f(11, s.rpm);
-    f(12, s.slip);
-    v.setUint8(at + CAR - 1, s.flags);
+    v.setUint8(at + TAIL, s.flags);
+    v.setUint8(at + TAIL + 1, Math.max(0, fixed(s.throttle, 255, 255)));
+    v.setInt16(at + TAIL + 2, fixed(s.yawRate, YAW_SCALE, 32767), true);
+    for (let i = 0; i < 4; i++) {
+      v.setInt8(at + AT_COMP + i, fixed(s.comp[i], COMP_SCALE, 127));
+      v.setUint8(at + AT_SLIP + i, Math.max(0, fixed(s.slip[i], 255, 255)));
+      v.setInt16(at + AT_OMEGA + i * 2, fixed(s.omega[i], OMEGA_SCALE, 32767), true);
+    }
+    for (let i = 0; i < ZONES; i++) v.setUint8(at + AT_DAMAGE + i, Math.max(0, fixed(s.damage[i], 1, 100)));
   }
   return buf;
 }
@@ -104,9 +139,16 @@ export function readFleet(buf: ArrayBuffer, each: (id: number, s: CarState) => v
     s.vel.set(f(7), f(8), f(9));
     s.steer = f(10);
     s.rpm = f(11);
-    s.slip = f(12);
-    s.flags = v.getUint8(at + CAR - 1);
-    if (Number.isFinite(s.time + s.pos.x + s.pos.y + s.pos.z + s.quat.w + s.vel.x + s.vel.y + s.vel.z + s.steer + s.rpm + s.slip)) each(v.getUint8(at), s);
+    s.flags = v.getUint8(at + TAIL);
+    s.throttle = v.getUint8(at + TAIL + 1) / 255;
+    s.yawRate = v.getInt16(at + TAIL + 2, true) / YAW_SCALE;
+    for (let i = 0; i < 4; i++) {
+      s.comp[i] = v.getInt8(at + AT_COMP + i) / COMP_SCALE;
+      s.slip[i] = v.getUint8(at + AT_SLIP + i) / 255;
+      s.omega[i] = v.getInt16(at + AT_OMEGA + i * 2, true) / OMEGA_SCALE;
+    }
+    for (let i = 0; i < ZONES; i++) s.damage[i] = v.getUint8(at + AT_DAMAGE + i);
+    if (Number.isFinite(s.time + s.pos.x + s.pos.y + s.pos.z + s.quat.w + s.vel.x + s.vel.y + s.vel.z + s.steer + s.rpm)) each(v.getUint8(at), s);
   }
   return true;
 }
@@ -116,7 +158,7 @@ export function unpackFleet(buf: ArrayBuffer): { id: number; s: CarState }[] | n
   const out: { id: number; s: CarState }[] = [];
   const ok = readFleet(buf, (id, s) => {
     const c = emptyState();
-    copy(c, s);
+    copyState(c, s);
     out.push({ id, s: c });
   });
   return ok ? out : null;
@@ -137,7 +179,7 @@ export class FleetMixer {
       let c = this.cars.get(id);
       if (!c) this.cars.set(id, (c = { s: emptyState(), fresh: false }));
       else if (s.time <= c.s.time) return; // запізнілий (канал без порядку)
-      copy(c.s, s);
+      copyState(c.s, s);
       c.fresh = true;
     });
   }
@@ -176,12 +218,19 @@ export class RemoteTrack {
   private offset: number | null = null;
   /** Місцевий час останнього пакета. */
   lastHeard = -Infinity;
+  /** Скільки секунд показ (останній `sample`) іде далі за останній пакет; 0 — між відомими станами. */
+  ahead = 0;
+
+  /** Останній пакет. */
+  get latest(): CarState | null {
+    return this.states[this.states.length - 1] ?? null;
+  }
 
   push(s: CarState, localNow: number): void {
     const last = this.states[this.states.length - 1];
     if (last && s.time <= last.time) return; // запізнілий чи повтор
     const slot = this.states.length >= BUFFER ? this.states.shift()! : emptyState();
-    copy(slot, s);
+    copyState(slot, s);
     this.states.push(slot);
     this.offsets[this.offsetAt] = localNow - s.time;
     this.offsetAt = (this.offsetAt + 1) % OFFSET_WINDOW;
@@ -201,6 +250,7 @@ export class RemoteTrack {
     while (i > 0 && this.states[i - 1].time > t) i--;
     const b = this.states[i];
     const a = i > 0 ? this.states[i - 1] : null;
+    this.ahead = Math.max(0, t - this.states[n - 1].time);
     if (!a || t >= b.time) {
       // Новіших пакетів немає — далі вздовж траси, інакше трохи вперед за швидкістю (не далі за MAX_EXTRAPOLATE).
       const ahead = Math.max(0, t - b.time);
@@ -209,7 +259,7 @@ export class RemoteTrack {
         return out;
       }
       const dt = Math.min(ahead, MAX_EXTRAPOLATE);
-      copy(out, b);
+      copyState(out, b);
       out.pos.addScaledVector(b.vel, dt);
       out.time = t;
       return out;
@@ -221,25 +271,39 @@ export class RemoteTrack {
     out.vel.lerpVectors(a.vel, b.vel, u);
     out.steer = a.steer + (b.steer - a.steer) * u;
     out.rpm = a.rpm + (b.rpm - a.rpm) * u;
-    out.slip = u < 0.5 ? a.slip : b.slip;
-    out.flags = u < 0.5 ? a.flags : b.flags;
+    out.yawRate = a.yawRate + (b.yawRate - a.yawRate) * u;
+    const near = u < 0.5 ? a : b;
+    out.throttle = near.throttle;
+    out.slip.set(near.slip);
+    out.damage.set(near.damage);
+    out.flags = near.flags;
+    for (let k = 0; k < 4; k++) {
+      out.comp[k] = a.comp[k] + (b.comp[k] - a.comp[k]) * u;
+      out.omega[k] = a.omega[k] + (b.omega[k] - a.omega[k]) * u;
+    }
     out.time = t;
     return out;
   }
 }
 
 export function emptyState(): CarState {
-  return { time: 0, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), vel: new THREE.Vector3(), steer: 0, rpm: 0, slip: 0, flags: 0 };
+  return { time: 0, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), vel: new THREE.Vector3(), steer: 0, rpm: 0, yawRate: 0, throttle: 0,
+    comp: new Float32Array(4), slip: new Float32Array(4), omega: new Float32Array(4), damage: new Float32Array(ZONES), flags: 0 };
 }
 
-function copy(out: CarState, s: CarState): void {
+export function copyState(out: CarState, s: CarState): void {
   out.time = s.time;
   out.pos.copy(s.pos);
   out.quat.copy(s.quat);
   out.vel.copy(s.vel);
   out.steer = s.steer;
   out.rpm = s.rpm;
-  out.slip = s.slip;
+  out.yawRate = s.yawRate;
+  out.throttle = s.throttle;
+  out.comp.set(s.comp);
+  out.slip.set(s.slip);
+  out.omega.set(s.omega);
+  out.damage.set(s.damage);
   out.flags = s.flags;
 }
 

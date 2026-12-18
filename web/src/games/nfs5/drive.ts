@@ -1423,7 +1423,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       : null,
   }, volumes().sound);
   // Мережа: заїзд зібрано — машини інших гравців стають машинами з мережі (net/netRace.ts).
-  if (opts.net && race) opts.net.attach({ race, car, opponents, scene, exit });
+  if (opts.net && race) opts.net.attach({ race, car, opponents, ground, scene, exit });
   const viewReplay = async () => {
     if (!recorder || replay) return exit();
     if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);
@@ -1833,6 +1833,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         if (opts.net.holding()) return;
       }
       race.step(ground, walls, autopilot);
+      opts.net?.hits();
       simTime += STEP;
       if (recorder && race.started && replaySaved === null) recorder.push(replayCars().map(carFrame));
       const me = race.racers.find((r) => r.player)!;

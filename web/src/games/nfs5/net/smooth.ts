@@ -6,7 +6,7 @@
  * Поки похибка велика чи щойно був телепорт — машина «привид» (`ghost`): не штовхає гравця тим, чого він не бачив.
  */
 import * as THREE from 'three';
-import type { CarState } from './state';
+import { copyState, type CarState } from './state';
 
 /** Похибка згасає до ~5 % за стільки, с. */
 export const CORRECT_TIME = 0.4;
@@ -86,14 +86,3 @@ export class Smoother {
 }
 
 const IDENTITY = new THREE.Quaternion();
-
-function copyState(out: CarState, s: CarState): void {
-  out.time = s.time;
-  out.pos.copy(s.pos);
-  out.quat.copy(s.quat);
-  out.vel.copy(s.vel);
-  out.steer = s.steer;
-  out.rpm = s.rpm;
-  out.slip = s.slip;
-  out.flags = s.flags;
-}
