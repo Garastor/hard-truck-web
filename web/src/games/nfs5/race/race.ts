@@ -8,7 +8,7 @@
 import type { Ground, Walls } from '../physics/ground';
 import { Car, STEP } from '../physics/car';
 import { SliceDriver, type Path } from './driver';
-import { collideCars, hitBody, newHitBody } from '../physics/carHit';
+import { collideCarPair } from '../physics/carHit';
 
 /**
  * Старт заїзду, с від початку: тік 448 базового лічильника 64 Гц (`0x49b090`, `0x49dd20`, `0x40bfe0` — рух з тіку 449).
@@ -57,8 +57,6 @@ export const RUBBER_LEAD = [1.0, 0.07, 0.03];
 export const RUBBER_SCALE = [1.0, 0.98, 0.95];
 export const RUBBER_PLAYER_SPEED = 10;
 
-const hitA = newHitBody();
-const hitB = newHitBody();
 export class Race {
   readonly racers: Racer[] = [];
   /** Час від початку відліку, с (гонка — після COUNTDOWN). */
@@ -199,7 +197,7 @@ export class Race {
       }
       c.step(ground, walls);
     }
-    this.collide();
+    this.collide(ground, walls);
     for (const r of this.racers) {
       this.track(r);
       if (!go || r.finish !== null) continue;
@@ -219,7 +217,7 @@ export class Race {
   }
 
   /** Машини між собою — коробки кузовів і імпульс за масами (physics/carHit.ts, `0x4980d0` → `0x496860`). */
-  private collide(): void {
+  private collide(ground: Ground, walls: Walls | null): void {
     const rs = this.racers;
     for (let i = 0; i < rs.length; i++)
       for (let j = i + 1; j < rs.length; j++) {
@@ -227,15 +225,7 @@ export class Race {
         const a = rs[i].car, b = rs[j].car;
         const dx0 = b.pos[0] - a.pos[0], dz0 = b.pos[2] - a.pos[2];
         if (dx0 * dx0 + dz0 * dz0 > 64 || Math.abs(b.pos[1] - a.pos[1]) > 3) continue;
-        const h = collideCars(hitBody(a, true, hitA), hitBody(b, true, hitB));
-        if (!h) continue;
-        a.yawRate = hitA.yawRate;
-        b.yawRate = hitB.yawRate;
-        // Пошкодження: нормаль — від перешкоди до машини.
-        a.damage?.hit(-h.nx, -h.nz, a.yaw, h.forceA);
-        b.damage?.hit(h.nx, h.nz, b.yaw, h.forceB);
-        a.impact = Math.max(a.impact, h.dvA);
-        b.impact = Math.max(b.impact, h.dvB);
+        collideCarPair(a, b, ground, walls);
       }
   }
 

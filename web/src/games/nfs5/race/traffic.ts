@@ -29,7 +29,7 @@
 import type { Car } from '../physics/car';
 import type { Ground, GroundHit } from '../physics/ground';
 import type { Path } from './driver';
-import { collideCars, hitBody, newHitBody } from '../physics/carHit';
+import { applyHit, collideCars, hitBody, newHitBody, storeBody } from '../physics/carHit';
 
 export interface TrafficCar {
   /** Відстань уздовж шляху, м. */
@@ -125,6 +125,9 @@ export const TRAFFIC_BLOCKED = 4;
 export const TRAFFIC_STUN_HIT = 1;
 /** Удар (для звуку/пошкоджень): машина гонки, швидкість удару вздовж нормалі, м/с, нормаль (від машини). */
 export type TrafficImpact = (car: Car, speed: number, nx: number, nz: number) => void;
+
+/** Пів висоти коробки трафіку, м (ГІПОТЕЗА: моделі машин — 1,2…1,4 м заввишки). */
+const TRAFFIC_HALF_HEIGHT = 0.65;
 
 export class Traffic {
   readonly cars: TrafficCar[] = [];
@@ -587,17 +590,14 @@ export class Traffic {
     const fc = [Math.sin(c.yaw), Math.cos(c.yaw)];
     // Швидкість трафіку — уздовж його курсу (курс уже враховує напрямок).
     const tb = this.hitT;
-    tb.pos = [c.x, c.y, c.z];
+    tb.pos = [c.x, c.y + TRAFFIC_HALF_HEIGHT, c.z];
     tb.vel = [fc[0] * c.speed, 0, fc[1] * c.speed];
-    tb.yaw = c.yaw;
-    tb.yawRate = 0;
-    tb.half = [c.halfWid, c.halfLen];
+    tb.left = [fc[1], 0, -fc[0]];
+    tb.fwd = [fc[0], 0, fc[1]];
+    tb.half = [c.halfWid, TRAFFIC_HALF_HEIGHT, c.halfLen];
     tb.mass = 2 * a.p.mass;
-    const h = collideCars(hitBody(a, true, this.hitR), tb);
-    if (!h) return;
-    a.yawRate = this.hitR.yawRate;
-    a.impact = Math.max(a.impact, h.dvA);
-    a.damage?.hit(-h.nx, -h.nz, a.yaw, h.forceA);
+    const h = collideCars(hitBody(a, this.hitR), tb, (r) => applyHit(a, this.hitR, r, true));
+    if (!h) return storeBody(a, this.hitR);
     if (c.chase < 0) c.speed *= 0.3;
     if (c.chase >= 0) c.stunned = 0;
     else if (h.closing >= TRAFFIC_STUN_HIT) c.stunned = 2;
