@@ -6,7 +6,7 @@
  *   обертання), бере свою половину (швидкість, рискання, пошкодження), а чужу шле її власнику (`hit`);
  * - показ чужої машини відлітає одразу (`RemoteView.impulse`), не чекаючи її пакетів, — без повторних ударів об стару
  *   швидкість;
- * - власник застосовує отриману половину, якщо сам цього удару не порахував (OWN_WINDOW), і сам об цю машину якийсь
+ * - власник застосовує отриману половину, якщо сам цього (чи сильнішого) удару не порахував (OWN_WINDOW), і сам об цю машину якийсь
  *   час не вдаряється (GOT_HOLD) — один удар не рахується двічі.
  * `Race` чужих машин не чіпає (`Racer.ghost`).
  */
@@ -18,6 +18,12 @@ import type { RemoteView } from './remoteView';
 
 /** Свій удар об цю машину був не раніше — отриманий той самий, не рахувати, с. */
 export const OWN_WINDOW = 0.7;
+/**
+ * …крім значно сильнішого: машини щойно терлись боками, а потім друг таранить — це новий удар. Отримана зміна швидкості
+ * понад NEW_DV м/с і в NEW_RATIO разів більша за свої дотики у вікні.
+ */
+const NEW_DV = 1;
+const NEW_RATIO = 3;
 /** Після отриманого удару сам об цю машину не вдаряється, с. */
 export const GOT_HOLD = 0.35;
 /** Тривалий дотик — повідомлення не частіше, с (імпульси складаються). */
@@ -41,6 +47,8 @@ interface Pair {
   /** Час останнього свого й отриманого удару. */
   own: number;
   got: number;
+  /** Зміна швидкості своєї машини від своїх ударів, м/с (старіші згасають). */
+  ownDv: number;
   sent: number;
   /** Ще не надіслане. */
   wait: HitMessage | null;
@@ -58,7 +66,7 @@ export class NetHits {
   private pair(mine: number, other: number): Pair {
     const k = mine * 256 + other;
     let p = this.pairs.get(k);
-    if (!p) this.pairs.set(k, (p = { own: -Infinity, got: -Infinity, sent: -Infinity, wait: null }));
+    if (!p) this.pairs.set(k, (p = { own: -Infinity, got: -Infinity, ownDv: 0, sent: -Infinity, wait: null }));
     return p;
   }
 
@@ -80,6 +88,7 @@ export class NetHits {
     const a = m.car, b = r.car;
     const dx = b.pos[0] - a.pos[0], dz = b.pos[2] - a.pos[2];
     if (dx * dx + dz * dz > 64 || Math.abs(b.pos[1] - a.pos[1]) > 3) return;
+    const ax = a.vel[0], az = a.vel[2];
     const A = hitBody(a, this.a), B = hitBody(b, this.b);
     const [px, , pz] = B.pos, [vx, vy, vz] = b.vel, w = B.omega[1];
     const h = collideCars(A, B, (q) => applyHit(a, A, q, true));
@@ -92,6 +101,7 @@ export class NetHits {
     b.vel[1] = vy;
     if (mx || mz || h) r.view.impulse(dvx, dvz, mx, mz);
     if (!h) return;
+    p.ownDv = p.ownDv * Math.exp((p.own - now) / OWN_WINDOW) + Math.hypot(a.vel[0] - ax, a.vel[2] - az);
     p.own = now;
     this.stats.own++;
     const q = (p.wait ??= { t: 'hit', from: m.id, to: r.id, dv: [0, 0], dw: 0, n: [0, 0], force: 0 });
@@ -109,13 +119,14 @@ export class NetHits {
     const v = [m.dv?.[0], m.dv?.[1], m.dw, m.n?.[0], m.n?.[1], m.force].map(Number);
     if (!v.every(Number.isFinite)) return false;
     const p = this.pair(m.to, m.from);
-    if (now - p.own < OWN_WINDOW) {
+    const dv = Math.hypot(v[0], v[1]);
+    if (now - p.own < OWN_WINDOW && (dv < NEW_DV || dv < NEW_RATIO * p.ownDv)) {
       this.stats.same++;
       return false;
     }
     p.got = now;
     this.stats.got++;
-    const k = Math.min(1, MAX_DV / Math.max(1e-6, Math.hypot(v[0], v[1])));
+    const k = Math.min(1, MAX_DV / Math.max(1e-6, dv));
     car.vel[0] += v[0] * k;
     car.vel[2] += v[1] * k;
     car.addOmega([0, v[2], 0]);
@@ -124,7 +135,7 @@ export class NetHits {
       car.damage?.hit(v[3], v[4], car.yaw, force);
       car.kick(Damage.zoneOf(v[3], v[4], car.yaw), force, true);
     }
-    car.impact = Math.max(car.impact, Math.hypot(v[0], v[1]) * k);
+    car.impact = Math.max(car.impact, dv * k);
     return true;
   }
 }

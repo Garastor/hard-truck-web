@@ -126,6 +126,20 @@ describe('мережева гра NFS5: удар машин двох гравц�
     expect(p.other.vel[2]).toBeCloseTo(q.car.vel[2], 1);
   });
 
+  it('легкий дотик не ховає сильного удару одразу після нього, а такий самий — ховає', () => {
+    const trial = (vx: number, dv: number) => {
+      const me = body({ x: 0, z: 0, vx, vz: 20, yaw: 0, mass: 1300 });
+      const other = body({ x: 1.79, z: 0, vx: 0, vz: 20, yaw: 0, mass: 1300 });
+      const h = new NetHits(() => undefined);
+      h.step(1, [{ id: 0, car: me }], [{ id: 1, car: other, view: { impulse: () => undefined }, ghost: false }]);
+      expect(h.stats.own).toBe(1);
+      return h.receive(1.2, { t: 'hit', from: 1, to: 0, dv: [-dv, 0], dw: 0, n: [-1, 0], force: dv * 4 }, me);
+    };
+    expect(trial(0.3, 6)).toBe(true);
+    expect(trial(0.3, 0.5)).toBe(false);
+    expect(trial(6, 3)).toBe(false);
+  });
+
   it('зіпсоване повідомлення не ламає машину', () => {
     const c = body(REAR[0]);
     const h = new NetHits(() => undefined);
