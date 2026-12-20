@@ -29,6 +29,8 @@ import { parseAnimDefs, type AnimDef } from './formats/animdefs';
 import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
 import { PropColliders, collectProps } from './physics/propColliders';
 import { CollisionSound, ITEM_SLOTS } from './audio/collisionSound';
+import { trackBlockers } from './render/cameraBlockers';
+import { ChaseCamera } from './render/chaseCamera';
 import { PropAnims, PropPeople, TRIGGER_FORCE, animPropSites, personSites, templateArticles } from './render/propAnims';
 import type { DriveNet } from './net/hooks';
 import { parseFsh, type Fsh } from './formats/fsh';
@@ -596,6 +598,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     : null;
   const walls = edgRaw ? new Walls(parseEdges(edgRaw)) : null;
   const { slices, branches } = parseSlices(crp);
+  // Камера переслідування й видимі перешкоди для неї (`&camwalls=0` — без перешкод, порівняння).
+  const chaseCam = new ChaseCamera(ground, params.get('camwalls') !== '0' ? trackBlockers(trackScene.group, slices.map((s) => ({ x: s.pos.x, z: -s.pos.z }))) : null);
   const start = startText ? parseStart(startText) : { start: null, finish: null };
   // Маршрут заїзду: від старту до фінішу (у `_bstart` матриця та сама, що в прямому, — рух проти рядка 0), кола — від 0-го зрізу.
   // Напрям старту — уздовж дороги, знак з тригера (race/startDir.ts).
@@ -1349,15 +1353,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   /** Телекамери повтору (є лише в повторі). */
   let tvCams: ReplayCameraDirector | null = null;
   let paused = false;
-  const camPos = new THREE.Vector3();
   /** Стан водія гравця (перемикання, прискорення для нахилів). */
   const playerRider = riderState(car);
   /** Відстаючий зсув камера − машина у світі (`0x627e88`) і тіки після зміни виду (усталення 50 тіків). */
   const camOff = new THREE.Vector3();
   const camWant = new THREE.Vector3();
-  const camOrigin = new THREE.Vector3();
-  const camEye = new THREE.Vector3();
-  let camSettle = 0;
   let camInit = false;
   /** Машину — на найближчу точку маршруту, курсом уздовж нього (вилетіла, перекинулась, R). */
   const resetOnPath = (c: Car) => {
@@ -2049,46 +2049,31 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       camera.fov = tv.fov;
       camInit = false;
     } else if (camMode === 'chase' || camMode === 'far' || camMode === 'tv') {
-      // Переслідування (`0x461e80` — близько, режим 2; `0x4623d0` — далеко, режим 5; варіант 0): ціль — зсув із
-      // таблиці `0x5cf610`, повернутий ПОВНОЮ орієнтацією кузова (з тангажем і креном); відстаючий світовий зсув іде
-      // до цілі на 0,1 (xz) і 0,05 (y) за тік ~64 Гц (ГІПОТЕЗА частоти), перші 50 тіків — 0,1 на всіх осях.
-      // Курс — кузова, не вектора швидкості; запізнення на поворотах дає саме згладжування.
+      // Переслідування: близько — режим 2 оригіналу (0; 1,15; −3,3), далеко — режим 3 (0; 1,35 + 0,25; −4,5), обидва
+      // мінус пів довжини машини. Запізнення, висота над дорогою, обхід стін і навісів — render/chaseCamera.ts.
       const far = camMode === 'far';
       const vf = Math.abs(car.forwardSpeed), vl = Math.abs(car.speed ** 2 - car.forwardSpeed ** 2) ** 0.5;
-      const sv = Math.max(vf, vl) + 0.25 * Math.min(vf, vl);
-      // Близько — режим 2 (0; 1,15; −3,3), далеко — режим 3 (0; 1,35 + 0,25; −4,5), обидва мінус пів довжини машини.
-      // Режим 3 — варіант 1: схил траси піднімає камеру на Δ/3 у межах [0,25; 1] (тут — нижня межа, ГІПОТЕЗА),
-      // горизонтальне згладжування clamp(s/900; 0,02; 0,1). Записи 225753 (режим 2) і 230117 (режим 3) — до 4 см.
       const phoneCam = coarsePointer();
-      const z = (far ? -4.5 : -3.3) - geo.size[2] / 2 - (phoneCam ? PHONE_CAM_BACK : 0);
-      camWant.set(0, (far ? 1.35 + 0.25 : 1.15) + (phoneCam ? PHONE_CAM_UP : 0), z).applyQuaternion(q);
-      const ticks = dt * 64;
-      if (!camInit) {
-        camOff.copy(camWant);
-        camSettle = 0;
-        camInit = true;
-      }
-      const kxz = 1 - (1 - (far && camSettle >= 50 ? Math.min(0.1, Math.max(0.02, sv / 900)) : 0.1)) ** ticks;
-      const ky = 1 - (1 - (camSettle < 50 ? 0.1 : 0.05)) ** ticks;
-      camSettle += ticks;
-      camOff.x += (camWant.x - camOff.x) * kxz;
-      camOff.z += (camWant.z - camOff.z) * kxz;
-      camOff.y += (camWant.y - camOff.y) * ky;
-      // Після усталення зсув не коротший за 4,94 м (режими 2–4).
-      const minLen = 4.94;
-      const len = camOff.length();
-      if (camSettle >= 50 && len > 1e-3 && len < minLen) camOff.multiplyScalar(minLen / len);
-      camOrigin.set(0, lift, 0).applyQuaternion(q).add(carRoot.position);
-      camPos.copy(camOrigin).add(camOff);
-      // Земля під камерою — не нижче +1 м (`0x464330`, лише для кадру; стан відставання не змінюється).
-      const g = ground.height(camPos.x, camPos.z, camPos.y + 2, { y: 0, nx: 0, ny: 1, nz: 0, material: 0 });
-      if (g && camPos.y < g.y + 1) camPos.y = g.y + 1;
-      camera.position.copy(camPos);
+      const tanH = Math.tan((viewFov(camera.aspect, camMode) * Math.PI) / 360);
+      if (!camInit) chaseCam.reset();
+      camInit = true;
+      camWant.set(0, lift, 0).applyQuaternion(q).add(carRoot.position);
+      chaseCam.update(dt, {
+        x: camWant.x,
+        y: camWant.y,
+        z: camWant.z,
+        q,
+        vx: car.vel[0],
+        vz: car.vel[2],
+        speed: Math.max(vf, vl) + 0.25 * Math.min(vf, vl),
+        back: (far ? 4.5 : 3.3) + geo.size[2] / 2 + (phoneCam ? PHONE_CAM_BACK : 0),
+        up: (far ? 1.35 + 0.25 : 1.15) + (phoneCam ? PHONE_CAM_UP : 0),
+        far,
+        near: 0.2 * Math.hypot(1, tanH, tanH * camera.aspect),
+      });
+      camera.position.copy(chaseCam.pos);
       camera.up.set(0, 1, 0);
-      // Погляд (`0x464bf0`): уперед = (машина − камера)·0,25, y += 0,325 (режими 2–4); «верх» світовий.
-      camEye.copy(camOrigin).sub(camPos).multiplyScalar(0.25);
-      camEye.y += 0.325;
-      camera.lookAt(camEye.add(camPos));
+      camera.lookAt(chaseCam.look.x, chaseCam.look.y, chaseCam.look.z);
       camera.fov = viewFov(camera.aspect, camMode);
     } else {
       // Від центру оригіналу; матриця — повна копія кузова (з креном і тангажем). Капот (режим 0, `0x461d50`) —
@@ -2707,6 +2692,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     car,
     ground,
     walls,
+    /** Камера переслідування: reach, swing, rise (render/chaseCamera.ts). */
+    chaseCam,
     /** Тверді предмети траси (physics/propColliders.ts). */
     props,
     /** Збивані предмети (physics/smack.ts) і їхні моделі. */
