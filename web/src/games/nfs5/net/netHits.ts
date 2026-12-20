@@ -11,7 +11,7 @@
  * `Race` чужих машин не чіпає (`Racer.ghost`).
  */
 import type { Car } from '../physics/car';
-import { applyHit, collideCars, hitBody, newHitBody, storeBody } from '../physics/carHit';
+import { applyHit, collideCars, contact, hitBody, newHitBody, separate, storeBody } from '../physics/carHit';
 import { Damage } from '../physics/damage';
 import type { NetMessage } from './peer';
 import type { RemoteView } from './remoteView';
@@ -20,11 +20,13 @@ import type { RemoteView } from './remoteView';
 export const OWN_WINDOW = 0.7;
 /**
  * …крім значно сильнішого: машини щойно терлись боками, а потім друг таранить — це новий удар. Отримана зміна швидкості
- * понад NEW_DV м/с і в NEW_RATIO разів більша за свої дотики у вікні.
+ * понад NEW_DV м/с і в NEW_RATIO разів більша за найсильніший свій удар у вікні (не за суму: у терті дотиків десятки на
+ * секунду). Так само й навпаки: після отриманих дотиків свій удар рахується одразу (попри GOT_HOLD), якщо швидкість
+ * зближення настільки ж більша за отримане. Власне рішення порту.
  */
 const NEW_DV = 1;
 const NEW_RATIO = 3;
-/** Після отриманого удару сам об цю машину не вдаряється, с. */
+/** Після отриманого удару сам об цю машину не вдаряється, с (крім значно сильнішого — вище). */
 export const GOT_HOLD = 0.35;
 /** Тривалий дотик — повідомлення не частіше, с (імпульси складаються). */
 const SEND_EVERY = 0.1;
@@ -47,8 +49,13 @@ interface Pair {
   /** Час останнього свого й отриманого удару. */
   own: number;
   got: number;
-  /** Зміна швидкості своєї машини від своїх ударів, м/с (старіші згасають). */
+  /** Найсильніший свій удар вікна — зміна швидкості своєї машини, м/с (згасає); удар — усі дотики за SEND_EVERY. */
   ownDv: number;
+  /** Поточний удар: початок і сума дотиків. */
+  burstAt: number;
+  burst: number;
+  /** Найсильніший отриманий удар, м/с (так само згасає). */
+  gotDv: number;
   sent: number;
   /** Ще не надіслане. */
   wait: HitMessage | null;
@@ -66,7 +73,10 @@ export class NetHits {
   private pair(mine: number, other: number): Pair {
     const k = mine * 256 + other;
     let p = this.pairs.get(k);
-    if (!p) this.pairs.set(k, (p = { own: -Infinity, got: -Infinity, ownDv: 0, sent: -Infinity, wait: null }));
+    if (!p) {
+      p = { own: -Infinity, got: -Infinity, ownDv: 0, burstAt: -Infinity, burst: 0, gotDv: 0, sent: -Infinity, wait: null };
+      this.pairs.set(k, p);
+    }
     return p;
   }
 
@@ -75,7 +85,10 @@ export class NetHits {
     for (const m of mine)
       for (const r of others) {
         const p = this.pair(m.id, r.id);
-        if (!r.ghost && now - p.got >= GOT_HOLD) this.collide(now, m, r, p);
+        if (!r.ghost) {
+          if (now - p.got >= GOT_HOLD || this.stronger(now, m.car, r.car, p)) this.collide(now, m, r, p);
+          else this.part(m, r);
+        }
         if (p.wait && now - p.sent >= SEND_EVERY) {
           this.send(p.wait);
           p.wait = null;
@@ -84,10 +97,38 @@ export class NetHits {
       }
   }
 
+  private static far(a: Car, b: Car): boolean {
+    const dx = b.pos[0] - a.pos[0], dz = b.pos[2] - a.pos[2];
+    return dx * dx + dz * dz > 64 || Math.abs(b.pos[1] - a.pos[1]) > 3;
+  }
+
+  /** Машини зближуються значно швидше, ніж пояснюють отримані дотики, — це новий удар, а не той самий. */
+  private stronger(now: number, a: Car, b: Car, p: Pair): boolean {
+    if (NetHits.far(a, b)) return false;
+    const A = hitBody(a, this.a), B = hitBody(b, this.b), c = contact(A, B);
+    if (!c) return false;
+    const closing = (b.vel[0] - a.vel[0]) * c.n[0] + (b.vel[2] - a.vel[2]) * c.n[2];
+    return closing > NEW_DV && closing > NEW_RATIO * p.gotDv * Math.exp((p.got - now) / OWN_WINDOW);
+  }
+
+  /**
+   * Щойно отримано удар — свого не рахуємо, але чужу машину крізь свою не показуємо: відсувається лише її показ
+   * (власне рішення порту). Інакше притиснута машина, що весь час лише отримує удари, бачила б сусідів у собі.
+   */
+  private part(m: { car: Car }, r: HitRemote): void {
+    if (NetHits.far(m.car, r.car)) return;
+    const A = hitBody(m.car, this.a), B = hitBody(r.car, this.b), [px, , pz] = B.pos;
+    A.mass = 1e9;
+    if (!separate(A, B)) return;
+    const mx = B.pos[0] - px, mz = B.pos[2] - pz;
+    r.car.pos[0] += mx;
+    r.car.pos[2] += mz;
+    r.view.impulse(0, 0, mx, mz);
+  }
+
   private collide(now: number, m: { id: number; car: Car }, r: HitRemote, p: Pair): void {
     const a = m.car, b = r.car;
-    const dx = b.pos[0] - a.pos[0], dz = b.pos[2] - a.pos[2];
-    if (dx * dx + dz * dz > 64 || Math.abs(b.pos[1] - a.pos[1]) > 3) return;
+    if (NetHits.far(a, b)) return;
     const ax = a.vel[0], az = a.vel[2];
     const A = hitBody(a, this.a), B = hitBody(b, this.b);
     const [px, , pz] = B.pos, [vx, vy, vz] = b.vel, w = B.omega[1];
@@ -101,7 +142,12 @@ export class NetHits {
     b.vel[1] = vy;
     if (mx || mz || h) r.view.impulse(dvx, dvz, mx, mz);
     if (!h) return;
-    p.ownDv = p.ownDv * Math.exp((p.own - now) / OWN_WINDOW) + Math.hypot(a.vel[0] - ax, a.vel[2] - az);
+    if (now - p.burstAt >= SEND_EVERY) {
+      p.burstAt = now;
+      p.burst = 0;
+    }
+    p.burst += Math.hypot(a.vel[0] - ax, a.vel[2] - az);
+    p.ownDv = Math.max(p.ownDv * Math.exp((p.own - now) / OWN_WINDOW), p.burst);
     p.own = now;
     this.stats.own++;
     const q = (p.wait ??= { t: 'hit', from: m.id, to: r.id, dv: [0, 0], dw: 0, n: [0, 0], force: 0 });
@@ -124,6 +170,7 @@ export class NetHits {
       this.stats.same++;
       return false;
     }
+    p.gotDv = Math.max(p.gotDv * Math.exp((p.got - now) / OWN_WINDOW), dv);
     p.got = now;
     this.stats.got++;
     const k = Math.min(1, MAX_DV / Math.max(1e-6, dv));
