@@ -28,21 +28,62 @@ describe('NFS5: тінь машини (SHAD, FESH)', () => {
     expect(cellsForDistance(100)).toBe(1);
   });
 
-  it('прямокутник під машиною лягає на дорогу, далекі відхилення (> 1,5 м) — площина машини', () => {
+  const flat = (y: number) => ({ y, nx: 0, ny: 1, nz: 0 });
+  const ys = (s: ReturnType<typeof buildCarShadow>, n: number) => {
+    const pos = s.object.geometry.attributes.position.array as Float32Array;
+    return Array.from({ length: n }, (_, i) => pos[i * 3 + 1]);
+  };
+
+  it('прямокутник лягає на дорогу під вузлом, а де вона далі 1,5 м — на площину дороги під центром', () => {
     const s = buildCarShadow(null);
     const matrix = new THREE.Matrix4().makeTranslation(10, 2, 5);
-    s.update({ matrix, halfWidth: 1, halfLength: 2, cameraDistance: 0, ground: (x) => (x < 10 ? 1.5 : -5) });
+    s.update({ matrix, halfWidth: 1, halfLength: 2, cameraDistance: 0, ground: (x) => flat(x <= 10.01 ? 1.5 : -5) });
     const pos = s.object.geometry.attributes.position.array as Float32Array;
     expect(s.object.geometry.drawRange.count).toBe(6 * 6 * 6);
     expect([pos[0], pos[2]]).toEqual([9, 3]);
-    expect(pos[1]).toBeCloseTo(1.52); // дорога 1,5 + підйом
-    expect(pos[6 * 3 + 1]).toBeCloseTo(2.02); // x = 11: дорога −5 далеко — площина машини
+    for (const y of ys(s, 49)) expect(y).toBeCloseTo(1.52); // край моста: і над прірвою — рівень дороги
     // Сфера меж — лише за записаними вузлами (не за нульовими з решти буфера).
     const bs = s.object.geometry.boundingSphere!;
-    expect(bs.center.distanceTo(new THREE.Vector3(10, 1.77, 5))).toBeLessThan(0.3);
+    expect(bs.center.distanceTo(new THREE.Vector3(10, 1.52, 5))).toBeLessThan(0.01);
     expect(bs.radius).toBeLessThan(2.5);
     expect(s.object.frustumCulled).toBe(true);
-    s.update({ matrix, halfWidth: 1, halfLength: 2 });
+    s.update({ matrix, halfWidth: 1, halfLength: 2, floor: -0.5 });
     expect(s.object.geometry.drawRange.count).toBe(6);
+    expect(ys(s, 4)[0]).toBeCloseTo(1.52); // меню: підлога машини
+  });
+
+  it('у повітрі, на боці й на даху тінь лишається на схилі під машиною', () => {
+    const slope = (x: number) => 3 + 0.2 * x;
+    const n = new THREE.Vector3(-0.2, 1, 0).normalize();
+    const ground = (x: number, _z: number, top: number) => (slope(x) <= top ? { y: slope(x), nx: n.x, ny: n.y, nz: n.z } : null);
+    for (const height of [0.5, 3, 12])
+      for (const roll of [0, 0.7, Math.PI / 2, Math.PI])
+        for (const pitch of [0, 1, Math.PI])
+          for (const cameraDistance of [0, 50]) {
+            const s = buildCarShadow(null);
+            const matrix = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pitch, 0.4, roll)).setPosition(4, slope(4) + height, -7);
+            s.update({ matrix, halfWidth: 1, halfLength: 2, floor: -0.5, cameraDistance, ground });
+            const pos = s.object.geometry.attributes.position.array as Float32Array;
+            const count = cameraDistance ? 4 : 49;
+            let cx = 0;
+            for (let i = 0; i < count; i++) {
+              expect(pos[i * 3 + 1]).toBeCloseTo(slope(pos[i * 3]) + 0.02, 3);
+              cx += pos[i * 3] / count;
+            }
+            expect(cx).toBeCloseTo(4, 3); // рівно під центром
+          }
+  });
+
+  it('над провалом без землі тримається остання площина дороги, далі 10 м тіні немає', () => {
+    const s = buildCarShadow(null);
+    const at = (x: number) => s.update({ matrix: new THREE.Matrix4().makeTranslation(x, 1, 0), halfWidth: 1, halfLength: 2, cameraDistance: 0, ground: (gx) => (gx < 0 ? flat(0) : null) });
+    at(5);
+    expect(s.object.visible).toBe(false);
+    at(-0.5);
+    at(3);
+    expect(s.object.visible).toBe(true);
+    for (const y of ys(s, 49)) expect(y).toBeCloseTo(0.02);
+    at(12);
+    expect(s.object.visible).toBe(false);
   });
 });

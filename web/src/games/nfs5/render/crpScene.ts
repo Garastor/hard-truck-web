@@ -488,6 +488,8 @@ export interface TrackBuildOptions {
  * номер матеріалу | ONE_SIDED. Такі малюються лише лицьовим боком — зворот дає сама пара.
  */
 const ONE_SIDED = 0x100000;
+/** Додаток до назви матеріалу таких трикутників (render/smackModels.ts шукає за ним). */
+export const ONE_SIDED_NAME = ' (1 бік)';
 const MATERIAL_MASK = ONE_SIDED - 1;
 /** Ключ `byMaterial` накладених на полотно плиток (render/drape.ts): номер матеріалу | DRAPED — свій зсув глибини. */
 const DRAPED = 0x200000;
@@ -495,7 +497,7 @@ const DRAPED = 0x200000;
 /**
  * Відокремити трикутники матеріалів з альфою, які мають зворотну пару в межах статті (та сама площина, протилежна
  * нормаль, ≥ 2 спільні вершини — зворот квада буває розбитий по іншій діагоналі). Знаки (Alps `*_SGN`: лице `sgn1`
- * і зворот `sgn2`; збивані — `drive.ts smackViews`), на трасі — `lite`, `chpr`: у двобічному матеріалі лице билося
+ * і зворот `sgn2`; збивані — render/smackModels.ts), на трасі — `lite`, `chpr`: у двобічному матеріалі лице билося
  * глибиною з власним зворотом — знак мерехтів (скарга 2026-12-13). Кущі й листя зворотних пар не мають і лишаються
  * двобічними (`trackSide`). Повертає сітки статті; відокремлені — у `oneSided` (малювати лише лицьовим боком).
  */
@@ -729,7 +731,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       depthWrite: !mode.blend,
       side: oneSidedMat ? THREE.FrontSide : trackSide(mode),
     });
-    material.name = mat ? `${mat.name} ${mat.texture}${oneSidedMat ? ' (1 бік)' : ''}${mi & DRAPED ? ' (на полотні)' : ''}` : `#${mi}`;
+    material.name = mat ? `${mat.name} ${mat.texture}${oneSidedMat ? ONE_SIDED_NAME : ''}${mi & DRAPED ? ' (на полотні)' : ''}` : `#${mi}`;
     if (mi & DRAPED) {
       material.polygonOffset = true;
       [material.polygonOffsetFactor, material.polygonOffsetUnits] = DRAPE_OFFSET;
