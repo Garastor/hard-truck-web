@@ -18,7 +18,7 @@ import { carLodIndex, carScreenSize } from './carLod';
 import { buildCarDriver, driverTypes, type CarDriver, type DriverMode } from './carDriver';
 import type { CarGlares } from './carGlares';
 import { attachRoadLights, createRoadLights, type RoadLights } from './roadLights';
-import { buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
+import { articleCenter, buildTrackFlares, trackFlarePoints, trackOccluders, type TrackFlarePoint } from './trackFlares';
 import { trackEmitterPoints, type TrackEmitterPoint } from './trackParticles';
 import { articleVisibility, type ArticleVisibility } from './trackOcclusion';
 import { articleSort } from './trackSort';
@@ -607,7 +607,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   };
   const byMaterial = new Map<number, CrpMesh[]>();
   const road: THREE.Vector3[] = [];
-  // Статті для відсікання оклюдерами (render/trackOcclusion.ts): номер статті сітки й центр габариту (x, z порту).
+  // Статті для відсікання оклюдерами (render/trackOcclusion.ts): номер статті сітки й центр сфери (x, z порту).
   const artOf = new Map<CrpMesh, number>();
   const centers: number[] = [];
   // Статті середнього плану (`Base` & 0x6000: гори, пагорби, лінії дерев) — інший набір стін (trackOcclusion.ts).
@@ -670,7 +670,8 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       addMesh(m);
     }
     if (meshes.length) {
-      centers.push((x0 + x1) / 2, -(z0 + z1) / 2);
+      const c = articleCenter(crp, a, matrix);
+      centers.push(c ? c.x : (x0 + x1) / 2, -(c ? c.z : (z0 + z1) / 2));
       const base = a.parts.find((p) => p.tag === 'Base');
       midArt.push(base && base.length >= 2 && baseView.getUint16(base.offset, true) & 0x6000 ? 1 : 0);
     }

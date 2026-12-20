@@ -5,7 +5,7 @@
  * текстура видимості статей (1 байт на статтю), яку CPU перераховує, коли камера зрушила.
  *
  * Відступ від оригіналу: перевіряються всі стіни (оригінал щокадру вимикає стіни, далі від центру п'ятикутника
- * огляду, ніж його радіус, і для частини екземплярів — лише стіни з A.y ≠ 0); центр статті — центр габариту вершин.
+ * огляду, ніж його радіус). Центр статті — центр сфери з `Base`, як у грі (trackFlares.ts `articleCenter`).
  */
 import * as THREE from 'three';
 import { occluded } from './trackFlares';
@@ -19,6 +19,8 @@ export interface ArticleVisibility {
   attach(material: THREE.Material): void;
   /** Щокадру: позиція камери (світ порту). */
   update(x: number, z: number): void;
+  /** Видимість статей після `update`: індекс — атрибут `trackArt` (номер + 1), 0 — сховано. */
+  readonly visible: Uint8Array;
   /** Скільки статей сховано зараз. */
   hidden(): number;
   /** Вимкнути відсікання (налагодження: `nfs5drive.trackScene.occlusion.enabled = false`). */
@@ -81,6 +83,7 @@ export function articleVisibility(centers: Float32Array, occ: Float32Array, mid?
       }
       texture.needsUpdate = true;
     },
+    visible: data,
     hidden: () => hiddenCount,
   };
 }

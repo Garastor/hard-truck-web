@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import type { Crp, CrpArticle } from '../formats/crp';
-import { articleMeshes } from '../formats/crp';
 import { flareTag, type FlareDef } from '../formats/flareDat';
 
 /**
@@ -47,6 +46,22 @@ export function trackOccluders(crp: Crp, raisedOnly = false): Float32Array {
     }
   }
   return new Float32Array(out);
+}
+
+/** Центр описаної сфери в `Base` статті: vec3 з +0x2C (радіус — +0x3C). */
+const BASE_CENTER = 0x2c;
+
+/**
+ * Точка статті, за якою гра відсікає її оклюдерами, — центр сфери з `Base` (`0x477db0`, його кличе `0x47f890`); у системі
+ * гри, `m` — матриця `tr` статті чи null. Це не центр габариту: у шматків зі спорудами сфера — біля землі, і за центром
+ * габариту (на кілька метрів убік) стіна ховала цілий шматок дороги під машиною (Industrial, `CNK0512R`).
+ */
+export function articleCenter(crp: Crp, a: CrpArticle, m: THREE.Matrix4 | null): THREE.Vector3 | null {
+  const base = a.parts.find((p) => p.tag === 'Base');
+  if (!base || base.length < BASE_CENTER + 12) return null;
+  const v = new DataView(crp.data.buffer, crp.data.byteOffset + base.offset + BASE_CENTER, 12);
+  const c = new THREE.Vector3(v.getFloat32(0, true), v.getFloat32(4, true), v.getFloat32(8, true));
+  return m ? c.applyMatrix4(m) : c;
 }
 
 /** Чи перетинає відрізок P → Q (план XZ) хоч один оклюдер. */
@@ -96,16 +111,7 @@ export function trackFlarePoints(crp: Crp, articles: Iterable<CrpArticle>, matri
       if (seen.has(key)) continue;
       seen.add(key);
       if (!center) {
-        const box = new THREE.Box3();
-        const q = new THREE.Vector3();
-        for (const mesh of articleMeshes(crp, a, 0)) {
-          for (let i = 0; i < mesh.positions.length; i += 3) {
-            q.fromArray(mesh.positions, i);
-            if (m) q.applyMatrix4(m);
-            box.expandByPoint(q);
-          }
-        }
-        const c = box.isEmpty() ? p.clone() : box.getCenter(new THREE.Vector3());
+        const c = articleCenter(crp, a, m) ?? p;
         center = new THREE.Vector3(c.x, c.y, -c.z);
       }
       out.push({ pos: new THREE.Vector3(p.x, p.y, -p.z), dir: new THREE.Vector3(d.x, d.y, -d.z), id, center });

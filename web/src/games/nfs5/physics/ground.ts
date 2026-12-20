@@ -39,6 +39,22 @@ export function materialFlags(crp: Crp): Uint32Array {
   return Uint32Array.from(mt, (m) => v.getUint32(m.offset, true));
 }
 
+/**
+ * Чи опуклий чотирикутник у плані XZ. Увігнутий не можна тримати цілим: належність точки перевіряється знаками за
+ * ребрами (`contains`), і клин біля увігнутого кута випадав би — діра у фізиці на намальованій землі. Оригінал
+ * (`0x4750b0`) цілими бере лише грані, що є чотирикутниками в даних; порт зшиває й пари трикутників.
+ */
+export function convexXZ(q: readonly (readonly number[])[]): boolean {
+  let pos = false, neg = false;
+  for (let c = 0; c < 4; c++) {
+    const a = q[c], b = q[(c + 1) % 4], d = q[(c + 2) % 4];
+    const cr = (b[0] - a[0]) * (d[2] - b[2]) - (b[2] - a[2]) * (d[0] - b[0]);
+    if (cr > 1e-7) pos = true;
+    else if (cr < -1e-7) neg = true;
+  }
+  return !(pos && neg);
+}
+
 const trackCode = (a: CrpArticle) => (a.base && a.base.geometry ? String.fromCharCode(a.base.geometry, a.base.type) : '');
 
 /** Сітка з ключем клітинки (ix, iz) → номери елементів. */
@@ -130,7 +146,7 @@ export class Ground {
           // Чотирикутник CRP порт розрізає на (0,1,2) + (0,2,3) — збираємо назад.
           if (t + 1 < nTri) {
             const w0 = at(t * 3 + 3), w1 = at(t * 3 + 4), v3 = at(t * 3 + 5);
-            if (same(w0, v0) && same(w1, v2) && flat(v0, v1, v2, v3)) {
+            if (same(w0, v0) && same(w1, v2) && flat(v0, v1, v2, v3) && convexXZ([v0, v1, v2, v3])) {
               verts.push(...v0, ...v1, ...v2, ...v3);
               nCorners.push(4);
               mats.push(m.material);
