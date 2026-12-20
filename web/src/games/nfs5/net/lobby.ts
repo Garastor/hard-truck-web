@@ -33,7 +33,10 @@ const NAME_KEY = 'nfs5.netName';
 /** Як часто лобі перечитує вибір меню (машина, траса) і розсилає зміни, мс. */
 const SYNC_EVERY = 400;
 const LAPS = [1, 2, 3, 4, 5, 6, 7, 8];
-/** Екрани лобі: поки відкрито один з них — сесія жива; вийшли нижче (local, protocol, головне) — сесію закрито. */
+/**
+ * Екрани лобі: поки відкрито один з них чи екран, відкритий з лобі (гараж, фарбування, опції — `api.inLobby`), — сесія
+ * жива; вийшли нижче (local, protocol, головне) — сесію закрито.
+ */
 const LOBBY = ['mpcreate', 'mpjoin', 'mpsettings', 'mplocation'];
 /** Усі екрани мережевої гри: прив'язки лобі діють лише на них (одиночні екрани мають ті самі `Track1.Laps`…). */
 const NET_SCREENS = [...LOBBY, 'mplocal', 'protocol'];
@@ -97,12 +100,19 @@ const rowItem = (id: number): LayItem => {
   return it;
 };
 
-/** Лобі: одне на сторінку (меню перебудовується після кожного заїзду, сесія — ні). */
 /**
- * Що обгортка мережі ховає на екрані `screen`: «гараж...» (`ID_MERGEDLISTCARSETUP`) — лише в лобі (вихід з лобі закриває
- * сесію); у швидких перегонах і нокаутах кнопка лишається, як в оригіналі.
+ * «гараж...» оригіналу (`ID_MERGEDLISTCARSETUP`, destination=garage) у лобі — завжди, на вільній сходинці ліворуч: в
+ * оригіналі вона — лише для машини з гаража, на місці кольору (109,68). Там, де обидві кнопки потрібні разом, місця мало.
  */
-export const lobbyHides = (screen: string, name: string) => name === 'ID_MERGEDLISTCARSETUP' && LOBBY.includes(screen);
+export const GARAGE_BUTTON = 'ID_MERGEDLISTCARSETUP';
+export const GARAGE_AT: Record<string, [string, string][] | undefined> = {
+  mpcreate: [['pos', '2,131'], ['width', '138']],
+  mpjoin: [['pos', '31,110'], ['width', '152'], ['stemrightheight', '15']],
+};
+/** Екрани, що стану «у гаражі» не змінюють (опції нижньої смуги). */
+const NEUTRAL = ['options', 'display'];
+
+/** Лобі: одне на сторінку (меню перебудовується після кожного заїзду, сесія — ні). */
 
 export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (screens?: string[]) => Promise<void>): FeNetFactory {
   let api: FeNetApi | null = null;
@@ -162,7 +172,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   /** Вийти з екранів лобі (сесії більше немає). */
   const leaveLobbyScreens = () => {
     if (!api || !feAlive) return;
-    for (let k = 0; k < 4 && LOBBY.includes(api.current()); k++) api.back();
+    for (let k = 0; k < 16 && (LOBBY.includes(api.current()) || api.inLobby()); k++) api.back();
   };
 
   const attach = (s: NetSession) => {
@@ -196,8 +206,9 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     session = null;
     selected = -1;
     if (race) return;
-    say(why, 4000);
+    // Спершу вийти (з гаража теж), потім повідомлення: перехід його прибирає.
     leaveLobbyScreens();
+    say(why, 4000);
   };
 
   const createGame = () => {
@@ -420,6 +431,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   const status = (p: NetPlayer): string => {
     if (p.stalled) return NET_OWN.stalled;
     if (p.driving) return NET_OWN.driving;
+    if (p.garage) return NET_OWN.garage;
     if (p.id === 0) return NET_OWN.host;
     return p.ready ? NET_OWN.ready : NET_OWN.notReady;
   };
@@ -505,6 +517,30 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     });
   };
 
+  /** Останній рядок чату, який гравець уже бачив (у лобі чи повідомленням у гаражі). */
+  let seenChat: unknown = null;
+  /** У гаражі (і далі від лобі): зв'язок — рядком унизу ліворуч, нові рядки чату — повідомленням меню. */
+  const drawAway = (g: CanvasRenderingContext2D) => {
+    if (!api || !session) return;
+    const f = api.fonts.small;
+    const host = session.players.get(0);
+    const rtt = session.host ? null : session.rtt(0);
+    const down = session.list.some((p) => p.stalled && (session!.host || p.id === 0));
+    const t = down
+      ? `${session.host ? `${session.list.find((p) => p.stalled)!.name}: ` : `${host?.name ?? ''}: `}${NET_OWN.stalled}`
+      : `${NET_OWN.players}: ${session.players.size}${rtt === null ? '' : ` · ${NET_OWN.ping} ${Math.round(rtt)}`}`;
+    const w = f.measure(t);
+    g.fillStyle = 'rgba(0,0,0,0.6)';
+    g.fillRect(4, 440, w + 8, 13);
+    f.draw(g, t, 8, 442, down ? '#ff5040' : '#d8d8d8');
+  };
+  const chatToast = (away: boolean) => {
+    const c = session?.chat[session.chat.length - 1];
+    if (!c || c === seenChat) return;
+    seenChat = c;
+    if (away && c.id !== session!.myId) say(c.id < 0 ? c.text : `${session!.players.get(c.id)?.name ?? ''}: ${c.text}`, 4000);
+  };
+
   // ——— Плагін меню ———
 
   const plugin = (screenApi: FeNetApi): FeNet => {
@@ -514,13 +550,18 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
     return {
       layout(screen: string, layout: Layout) {
         if (screen === 'mpcreate' && !layout.items.includes(INVITE)) layout.items.unshift(INVITE);
+        const garage = GARAGE_AT[screen] && layout.items.find((i) => i.name === GARAGE_BUTTON);
+        if (garage) for (const [k, v] of GARAGE_AT[screen]!) garage.props.set(k, v);
         if (screen === 'mplocation' && !layout.items.includes(BOT_COUNT)) layout.items.unshift(BOT_CAR, BOT_COUNT);
         if (screen === 'mpsettings' && !layout.items.includes(BOT_SKILL)) layout.items.unshift(BOT_SKILL);
       },
       wrap(screen: string, bind: Bindings): Bindings {
-        // Вийшли з лобі нижче (local, protocol, головне меню) — сесію закрито.
+        // Вийшли з лобі нижче (local, protocol, головне меню) — сесію закрито; гараж над лобі — сесія жива.
+        const away = !LOBBY.includes(screen) && screenApi.inLobby();
         if (LOBBY.includes(screen)) restoring = false;
-        else if (session && !restoring) closeSession(NET_OWN.left);
+        else if (session && !restoring && !away) closeSession(NET_OWN.left);
+        if (session && (away || LOBBY.includes(screen)) && !NEUTRAL.includes(screen)) session.setGarage(away);
+        lastSync = 0;
         return {
           ...bind,
           choice: (acc) => {
@@ -570,9 +611,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
             return bind.selected?.(it) ?? false;
           },
           visible: (it) => {
-            // «гараж...» (налаштування машини кар'єри) у лобі — ні: вихід з лобі закриває сесію. Швидкі перегони й
-            // нокаути (обгортка діє на всіх екранах) — показує меню.
-            if (lobbyHides(screen, it.name)) return false;
+            // «гараж...» у лобі — завжди (заводську машину теж вибирають у гаражі); деінде — вирішує меню.
+            if (it.name === GARAGE_BUTTON && GARAGE_AT[screen]) return true;
             // Складність ботів — вибір господаря: гостю не показувати.
             if (it === BOT_SKILL) return session?.host !== false;
             return bind.visible ? bind.visible(it) : true;
@@ -591,6 +631,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
               lastSync = now;
               sync();
             }
+            chatToast(away);
+            if (away) drawAway(g);
             bind.overlay?.(g, t);
           },
         };
@@ -615,8 +657,8 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
           if (session && !session.host) session.setReady(!session.me.ready);
           return true;
         }
-        if (cb === 'PLAYGAME' && LOBBY.includes(screen)) {
-          if (session?.host) startRace();
+        if (cb === 'PLAYGAME' && (LOBBY.includes(screen) || screenApi.inLobby())) {
+          if (session?.host && LOBBY.includes(screen)) startRace();
           return true;
         }
         if ((it.id === 'NFS5.ComboBoxSlider' || it.id === 'NFS5.ColorBox') && api) {
@@ -630,7 +672,7 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
       },
       playVisible(screen: string): boolean | undefined {
         if (screen === 'mpcreate') return true;
-        if (LOBBY.includes(screen) || screen === 'mplocal' || screen === 'protocol') return false;
+        if (LOBBY.includes(screen) || screenApi.inLobby() || screen === 'mplocal' || screen === 'protocol') return false;
         return undefined;
       },
     };

@@ -597,7 +597,14 @@ export async function runFrontEnd(
       }),
       (x) => x.c,
     );
-  const ownedCar = () => (cs && cs.current >= 0 ? cs.garage[cs.current] : undefined);
+  /** Під поточним екраном — мережеве лобі (гараж, фарбування, опції… відкриті з нього). */
+  const inLobby = () => stack.some((n) => n === 'mpcreate' || n === 'mpjoin');
+  /**
+   * Гараж, відкритий з мережевого лобі, показує вибір лобі — злитий список «ВЛАСНІ»/«ЗАВОДСЬКІ» (`zMergedList`), а не
+   * лише машини кар'єри: заводську теж вибирають, бачачи її. Вибрано заводську — дії з власною машиною недоступні.
+   */
+  const lobbyFactory = () => inLobby() && !pickedOwned();
+  const ownedCar = () => (cs && cs.current >= 0 && !lobbyFactory() ? cs.garage[cs.current] : undefined);
   const ownedRec = () => {
     const o = ownedCar();
     return o ? carById(o.carId) : undefined;
@@ -1020,8 +1027,13 @@ export async function runFrontEnd(
   /** Машина-нагорода, яку показує екран FactoryVictory. */
   const prizeCar = () => (fs?.prizes[0] !== undefined ? carById(fs.prizes[0]) : undefined);
 
-  const choice = (acc: string): Choice | null => {
+  /** Список машин гаража, відкритого з мережевого лобі, — злитий, як у самому лобі. */
+  const listAcc = (acc: string) => {
     const base = acc.replace(/\(.*\)$/, '');
+    return base === 'OwnedCars.Car' && current === 'garage' && inLobby() ? 'zMergedList.Car' : base;
+  };
+  const choice = (acc: string): Choice | null => {
+    const base = listAcc(acc);
     switch (base) {
       case 'zMergedList.Car': {
         // Злитий список (0x4f45c0): спершу машини гаража профілю («OWNED», зі своєю фарбою), далі заводські.
@@ -1160,7 +1172,7 @@ export async function runFrontEnd(
   };
 
   const select = (acc: string, i: number): void => {
-    const base = acc.replace(/\(.*\)$/, '');
+    const base = listAcc(acc);
     switch (base) {
       case 'zMergedList.Car':
       case 'GenericCar.Car': {
@@ -1252,6 +1264,8 @@ export async function runFrontEnd(
       case 'OwnedCars.Car': {
         const x = garageOrder()[i];
         if (cs && x) cs.current = x.i;
+        // Фарбування, деталі… з лобі: інша машина списку — і машина лобі.
+        if (x && inLobby()) s.owned = x.i;
         break;
       }
       case 'UsedCar.Car':
@@ -1339,7 +1353,7 @@ export async function runFrontEnd(
     if (acc === 'Account.Cash') return cs && careerScreen() ? money(cs.cash) : ''; // рік — у вкладці ери (як в оригіналі)
     const tm = /^Tournament\.Tournament(?:\((\w+)\))?$/.exec(acc);
     if (tm && (current === 'career' || current === 'prerace')) return tournamentWatch(tm[1] ?? '');
-    if (acc === 'OwnedCars.Car') return ownedRec()?.name ?? OWN.careerEmptyGarage;
+    if (acc === 'OwnedCars.Car') return (lobbyFactory() ? car() : ownedRec())?.name ?? OWN.careerEmptyGarage;
     // Вікна тест-драйву: назва машини салону / ринку над списком трас.
     if (acc === 'UsedCar.Car' && current === 'tdused') return usedRec()?.name ?? '';
     if (acc === 'DealerCar.Car' && current === 'tdnew') return dealerCar()?.name ?? '';
@@ -1917,6 +1931,7 @@ export async function runFrontEnd(
       show: (sc, push = true) => void show(sc as ScreenName, push),
       back,
       current: () => current,
+      inLobby,
       say: (text, ms) => say(text, ms),
       quickOpts: () => quickOpts(),
       carLabel: (id) => {
@@ -1998,7 +2013,7 @@ export async function runFrontEnd(
     }
     // Вітрина: машина з екрана, звідки прийшли (гараж, салон, вживані); вкладки — панелі general/performance/….
     if (cb === 'SHOWCASE.OWNEDCAR' || cb === 'SHOWCASE.DEALERCAR' || cb === 'SHOWCASE.USEDCAR') {
-      const c = cb === 'SHOWCASE.OWNEDCAR' ? ownedRec() : cb === 'SHOWCASE.DEALERCAR' ? dealerCar() : usedRec();
+      const c = cb === 'SHOWCASE.OWNEDCAR' ? (lobbyFactory() ? car() : ownedRec()) : cb === 'SHOWCASE.DEALERCAR' ? dealerCar() : usedRec();
       if (!c) return;
       showcaseCar = c;
       showcaseLoc = null;
@@ -2379,6 +2394,10 @@ export async function runFrontEnd(
   };
 
   const liftedPanels = new WeakSet<Layout>();
+  const LOBBY_COLOR = 'ID_OWN_LOBBYCOLOR';
+  /** Гараж із мережевого лобі: без торгівлі й тест-драйву (він залишає сторінку — з'єднання пропало б); «налаштування» — у лобі. */
+  const LOBBY_GARAGE_HIDDEN = ['ID_SELLCARBUTTON', 'ID_NEWCARSBUTTON', 'ID_USEDCARSBUTTON', 'ID_SETTINGSBUTTON'];
+  const LOBBY_OWNED_ONLY = ['repair', 'carsetup', 'parts', 'paintshop'];
   /**
    * Кімната за оригіналом (0x4d1bd0, 0x4d2100): її дає НИЖНІЙ екран стеку. Кнопка з `offset` > 0 кладе екран на
    * стек — його `room=` не діє (одиночна гра `room=ID_NONE`, відкрита з GameSetup з `offset=1`, лишає гараж).
@@ -2416,6 +2435,13 @@ export async function runFrontEnd(
     const layout = name === 'options' ? optionsLayout(base) : name === 'display' ? displayLayout(base) : name === 'showcase' ? await showcaseLayout(base) : base;
     if (current !== name) return;
     screenRoom.set(name, roomOf(base.screen.props.get('room')));
+    if (name === 'mpcreate' || name === 'mpjoin') car3d.release(); // машини на екранах лобі немає — модель гаража звільнити
+    if (name === 'garage' && inLobby() && !layout.items.some((i) => i.name === LOBBY_COLOR)) {
+      // Колір заводської машини в гаражі з лобі — поле «колір» самого лобі на місці «нові машини».
+      const src = (await assets.layout(LAYOUT.mpcreate)).items.find((i) => i.name === 'ID_MERGEDLISTCOLOR');
+      if (current !== name) return;
+      if (src) layout.items.unshift({ ...src, name: LOBBY_COLOR, props: new Map(src.props).set('pos', '109,69').set('stringID', '15008') });
+    }
     menuRoom.setScreen(baseRoom());
     const optFields = name === 'options' ? OPTION_FIELDS : name === 'display' ? DISPLAY_FIELDS : null;
     const optField = (it: LayItem) => (optFields ? Object.values(optFields).find((o) => `ID_OWN_${o.label}` === it.name) : undefined);
@@ -2474,6 +2500,7 @@ export async function runFrontEnd(
       custom: (g, it, x, y, hits, st) => drawCustom(g, name, it, x, y, hits, st),
       selected: (it) => name === 'chronicle' && !!it.props.get('callback') && it.props.get('callback') === chrFam,
       level: (src) => {
+        if (name === 'garage' && lobbyFactory() && src === 'OwnedCars.Car(OVERALLDAMAGE)') return 1; // заводська — ціла
         const dw = damageWatch(src);
         return dw ? dw.cond / 100 : (metric(src)?.level ?? null);
       },
@@ -2519,6 +2546,10 @@ export async function runFrontEnd(
           : // «гараж...» — для машини з гаража, колір — для заводської (одне місце 101,71).
             (it.name !== 'ID_MERGEDLISTCARSETUP' || (it.id === 'NFS5.GOTOBUTTON' && !!pickedOwned())) &&
             (it.name !== 'ID_MERGEDLISTCOLOR' || !pickedOwned()) &&
+            (it.name !== LOBBY_COLOR || lobbyFactory()) &&
+            // Заводська машина в гаражі з лобі: «куплено за», «вартість» — лише для своїх.
+            !(name === 'garage' && lobbyFactory() && ['12503', '12504'].includes(it.props.get('stringID') ?? '')) &&
+            (!inLobby() || ((name !== 'garage' || !LOBBY_GARAGE_HIDDEN.includes(it.name ?? '')) && it.props.get('callback') !== 'TESTDRIVECHECK')) &&
             // Гараж: «зняти з продажу» на місці «продати» (продаж у порту миттєвий); салон: колір салону — немає даних.
             it.name !== 'ID_REMOVEFMBUTTON' &&
             // Вживані: панелі «деталі»/«пошкодження» (вставлені з usedcardamage/usedcarparts) перемикають ці кнопки.
@@ -2541,6 +2572,7 @@ export async function runFrontEnd(
             (name !== 'repair' || !it.name?.startsWith('ID_BAR') || quickfix.has(it.name.slice(6) as Group | 'OVERALL')),
       enabled: (it) =>
         !isSoon(it) && !(it.name === 'ID_QUICKFIXBUTTON' && !quickfix.size) &&
+        !(name === 'garage' && lobbyFactory() && LOBBY_OWNED_ONLY.includes(it.props.get('destination') ?? '')) &&
         // Повтори: «дивитися» й «вилучити» — коли є що.
         !((it.name === 'ID_LOADREPLAYBUTTON' || it.name === 'ID_REMOVEREPLAYBUTTON') && !replays.length) &&
         // Деталі: як в оригіналі, кнопки бляклі, доки дія неможлива (знімки 2026-12-13): «купити» — вибрано деталь
@@ -2701,7 +2733,7 @@ export async function runFrontEnd(
     const second2Paint = { crp: '', paint: null as Paint | null };
     const showSlot = (sl: (typeof slots)[number]) => {
       const acc = sl.item.props.get('accessor');
-      if (acc === 'OwnedCars.Car') {
+      if (acc === 'OwnedCars.Car' && !lobbyFactory()) {
         const o = ownedCar();
         const c = ownedRec();
         if (!o || !c) return sl.view3d.hide();

@@ -106,7 +106,7 @@ export class NetSession {
 
   /** Господар: усі гості натиснули «готовий» (і є хоч один гість). */
   get allReady(): boolean {
-    return this.players.size > 1 && this.list.every((p) => p.ready || p.id === 0);
+    return this.players.size > 1 && this.list.every((p) => (p.ready && !p.garage) || p.id === 0);
   }
 
   /** Затримка до гравця id, мс (у гостя — до господаря для всіх). */
@@ -193,6 +193,18 @@ export class NetSession {
     this.events.onChange?.();
   }
 
+  /** Відкрив чи закрив гараж: гість там — «не готовий» (старт господаря недоступний), інші бачать «у гаражі». */
+  setGarage(on: boolean): void {
+    if (!!this.me.garage === on) return;
+    this.me.garage = on;
+    if (this.host) this.sendRoster();
+    else {
+      if (on) this.me.ready = false;
+      this.send({ t: 'ready', id: this.myId, on: this.me.ready, garage: on });
+    }
+    this.events.onChange?.();
+  }
+
   /** Господар: вибір заїзду. */
   setSetup(setup: NetSetup): void {
     if (JSON.stringify(setup) === JSON.stringify(this.setup)) return;
@@ -222,7 +234,7 @@ export class NetSession {
 
   /** Господар: старт заїзду — усім вибір, гравці з машинами й боти; усі вважаються на трасі. */
   start(bots: NetBot[] = []): NetMessage & { t: 'start' } {
-    for (const p of this.players.values()) p.driving = true;
+    for (const p of this.players.values()) (p.driving = true), (p.garage = false);
     this.loaded.clear();
     this.loaded.add(0);
     const m = { t: 'start' as const, setup: { ...this.setup }, players: this.list.map((p) => ({ ...p })), bots };
@@ -283,6 +295,11 @@ export class NetSession {
           if (!stalled) this.sendSetup();
           this.sendRoster();
           this.events.onChange?.();
+        } else {
+          // Гість: завис зв'язок із господарем — видно в списку й у гаражі.
+          const p = this.players.get(0);
+          if (p) p.stalled = stalled;
+          this.events.onChange?.();
         }
         this.events.onStall?.(this.host ? id : 0, stalled);
       },
@@ -321,6 +338,7 @@ export class NetSession {
           return;
         case 'ready':
           pl.ready = !!m.on;
+          pl.garage = !!m.garage;
           this.sendRoster();
           this.events.onChange?.();
           return;
@@ -346,6 +364,7 @@ export class NetSession {
         case 'lobby':
           pl.driving = false;
           pl.ready = false;
+          pl.garage = false;
           relay({ ...m, id: from });
           this.sendRoster();
           this.events.onChange?.();
@@ -363,7 +382,7 @@ export class NetSession {
         const mine = this.players.get(this.myId);
         this.players.clear();
         for (const p of m.players) this.players.set(p.id, p);
-        if (mine) this.players.set(this.myId, { ...(this.players.get(this.myId) ?? mine), car: mine.car, ready: mine.ready });
+        if (mine) this.players.set(this.myId, { ...(this.players.get(this.myId) ?? mine), car: mine.car, ready: mine.ready, garage: mine.garage });
         this.events.onChange?.();
         return;
       }
@@ -375,7 +394,7 @@ export class NetSession {
         this.addChat({ id: m.id, text: String(m.text) });
         return;
       case 'start':
-        for (const p of this.players.values()) p.driving = true;
+        for (const p of this.players.values()) (p.driving = true), (p.garage = false);
         break;
       case 'lobby': {
         const p = this.players.get(m.id);

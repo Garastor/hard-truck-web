@@ -51,6 +51,8 @@ export interface FeNetApi {
   back(): void;
   /** Поточний екран. */
   current(): string;
+  /** Поточний екран відкрито з лобі (creategame/joingame лишився нижче в історії «назад»): гараж, фарбування, опції… */
+  inLobby(): boolean;
   /** Повідомлення внизу екрана (тост меню). */
   say(text: string, ms?: number): void;
   /**

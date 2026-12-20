@@ -105,6 +105,42 @@ describe('сесія мережевої гри NFS5', () => {
     host.close();
   });
 
+  it('гараж: гість там «не готовий», старт недоступний; інші бачать стан; фарба, смуги й номер доходять усім', async () => {
+    const { host, ira: a, taras: b } = await threeWay();
+    a.setReady(true);
+    b.setReady(true);
+    expect(host.allReady).toBe(true);
+    a.setGarage(true);
+    expect(host.allReady).toBe(false);
+    expect(a.me.ready).toBe(false);
+    for (const s of [host, a, b]) expect(s.players.get(a.myId)).toMatchObject({ garage: true, ready: false });
+    const paint = { colors: [1, 2, 3, 4].map((r) => ({ r, g: 20, b: 30 })), package: 3, raceNumber: 77 };
+    a.pickCar({ ...P959, paint, parts: [5, 9] });
+    for (const s of [host, b]) expect(s.players.get(a.myId)!.car).toMatchObject({ carId: 30, paint, parts: [5, 9] });
+    // Повернувся в лобі — готовність тисне сам.
+    a.setGarage(false);
+    expect(host.players.get(a.myId)).toMatchObject({ garage: false, ready: false });
+    a.setReady(true);
+    expect(host.allReady).toBe(true);
+    // Господар у гаражі — видно гостям; старт прибирає стан у всіх.
+    host.setGarage(true);
+    expect(b.players.get(0)!.garage).toBe(true);
+    host.setGarage(false);
+    const m = host.start();
+    expect(m.players.find((p) => p.id === a.myId)!.car!.paint).toEqual(paint);
+    for (const s of [host, a, b]) expect(s.list.every((p) => p.driving && !p.garage)).toBe(true);
+  });
+
+  it('старт, що розминувся з входом гостя в гараж, однаково забирає його в заїзд', async () => {
+    const { host, ira: a } = await threeWay();
+    const got: string[] = [];
+    a.events.onMessage = (m) => got.push(m.t);
+    a.setGarage(true);
+    host.start();
+    expect(got).toContain('start');
+    expect(a.me).toMatchObject({ driving: true, garage: false });
+  });
+
   it('чат: рядки всім, новий гість отримує історію; службові — від господаря', async () => {
     const { host, ira, taras } = await threeWay();
     ira.say('  привіт  ');
