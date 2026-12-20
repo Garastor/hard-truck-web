@@ -70,6 +70,8 @@ export interface SurfaceCache {
 
 /** Найбільше вертикальне відхилення четвертої вершини, за якого чотирикутник лишається цілим (`0x5b2418`). */
 const QUAD_FLAT = 0.04;
+/** Грань не нижче цього над точкою — «стеля» (`0x5b38ec`). */
+const CEIL_MIN = 3.5;
 
 export class Ground {
   /**
@@ -82,6 +84,8 @@ export class Ground {
   private readonly centerY: Float32Array;
   private readonly material: Uint16Array;
   private readonly surfaceType: Uint8Array;
+  /** Чи має матеріал грані бодай один із молодших 16 прапорців (`0x473330` повертає саме їх). */
+  private readonly flagged: Uint8Array;
   private readonly grid = new Grid(CELL);
   readonly count: number;
 
@@ -147,6 +151,7 @@ export class Ground {
     this.centerY = new Float32Array(n);
     this.material = new Uint16Array(mats);
     this.surfaceType = Uint8Array.from(mats, (m) => (flags[m] ?? 0) & 0xf);
+    this.flagged = Uint8Array.from(mats, (m) => ((flags[m] ?? 0) & 0xffff ? 1 : 0));
     const V = this.vert;
     let kept = 0;
     for (let e = 0; e < n; e++) {
@@ -260,6 +265,19 @@ export class Ground {
       }
     cache.elem = bestE;
     return bestE < 0 ? null : this.fill(bestE, x, z, out);
+  }
+
+  /** Чи є над точкою грань — міст, стеля тунелю (`0x473330`: найближча за висотою центру, вище ніж на `CEIL_MIN`). */
+  ceiling(x: number, z: number, y: number): boolean {
+    let bestE = -1, best = Infinity;
+    for (const e of this.grid.at(x, z) ?? []) {
+      const d = this.centerY[e] - y;
+      if (d > CEIL_MIN && d < best && this.contains(e, x, z)) {
+        best = d;
+        bestE = e;
+      }
+    }
+    return bestE >= 0 && this.flagged[bestE] === 1;
   }
 }
 

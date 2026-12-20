@@ -151,6 +151,8 @@ const approxLen = (a: number, b: number) => {
 
 /** Робочі місця для перевірки дороги під точками кузова (стіни). */
 const wallCache = { elem: -1 };
+/** Дорога далі від машини за висотою — інший ярус, м (`0x5b2404`). */
+const LEVEL_GAP = 4;
 const wallHit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
 
 export class Car {
@@ -261,6 +263,14 @@ export class Car {
   private readonly wheelAir = [false, false, false, false];
   /** Поточний елемент поверхні на колесо (трекер `car+0x7bc + i·0xc4`). */
   private readonly surf = [{ elem: -1 }, { elem: -1 }, { elem: -1 }, { elem: -1 }];
+  /**
+   * Площина дороги під центром машини (`0x499520`: `car+0x3e8` — нормаль, `+0x400` — точка) — з останньої дорожньої
+   * грані під ним; поки грані немає, лишається попередня. На ній стоять колеса, під якими дороги немає.
+   */
+  private readonly centre = { elem: -1 };
+  private readonly base = { known: false, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+  /** Скільки секунд під машиною немає взагалі нічого (поза світом траси). */
+  private lostTime = 0;
   /** Стан нерівностей на колесо: попередній і наступний рівні, фаза (м). */
   private readonly bumps = [0, 1, 2, 3].map(() => ({ prev: 0, next: 0, phase: 0 }));
   /** Нормаль дороги під машиною. */
@@ -352,18 +362,45 @@ export class Car {
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     let n = 0;
     const top = this.pos[1] + 1.2;
+    const sticky = this.bodyMotion && 'wheel' in ground;
+    const b = this.base;
+    let road = false;
+    if (sticky) {
+      const h = ground.wheel(this.pos[0], this.pos[2], this.pos[1], this.hit, this.centre);
+      if (h) {
+        road = b.known = true;
+        b.x = this.pos[0];
+        b.y = h.y;
+        b.z = this.pos[2];
+        // Надто крута грань (`0x5b2604`) — горизонтальна площина.
+        const flat = h.ny <= 0.1;
+        b.nx = flat ? 0 : h.nx;
+        b.ny = flat ? 1 : h.ny;
+        b.nz = flat ? 0 : h.nz;
+      }
+    }
     for (let i = 0; i < 4; i++) {
       const [ox, oz] = this.offs[i];
       // Ліво = (cos ψ, 0, −sin ψ), уперед = (sin ψ, 0, cos ψ).
       const x = this.pos[0] + ox * c + oz * s;
       const z = this.pos[2] - ox * s + oz * c;
-      // Поверхня з «липким» елементом на колесо (`0x474060`) — гравець і суперники; запасна (`0x494480`) — якщо
-      // елемента немає чи він далі за 4 м від кузова. Без `bodyMotion` (спрощена машина) — промінь униз.
+      // Поверхня з «липким» елементом на колесо (`0x474060`) — гравець і суперники. Якщо елемента немає чи він далі
+      // за 4 м від кузова (`0x494480`) — площина дороги під центром машини. Променем її шукати не можна: за стіною він
+      // знаходив грань парапету, дорога «стрибала» на пів метра за тік, і жорстка посадка підкидала машину вгору.
+      // Без `bodyMotion` (спрощена машина) — промінь униз.
       let h: GroundHit | null = null;
-      if (this.bodyMotion && 'wheel' in ground) {
+      if (sticky) {
         const wy = this.pos[1] + rotY(this.q, ox, -this.p.geo.wheelRadius, oz);
         h = ground.wheel(x, z, wy, this.hit, this.surf[i]);
-        if (h && Math.abs(h.y - this.pos[1]) > 4) h = null;
+        if (h && Math.abs(h.y - this.pos[1]) > LEVEL_GAP) h = null;
+        if (h) road = true;
+        else if (b.known) {
+          this.hits[i] = true;
+          this.heights[i] = b.y - (b.nx * (x - b.x) + b.nz * (z - b.z)) / b.ny;
+          if (this.surf[i].elem < 0) this.wheels[i].surface = 0;
+          n++;
+          continue;
+        }
       }
       if (!h) h = ground.height(x, z, top, this.hit);
       this.hits[i] = !!h;
@@ -375,6 +412,13 @@ export class Car {
         this.heights[i] = h.y + (this.bodyMotion ? this.bump(i, w.surface) : 0);
         n++;
       }
+    }
+    if (sticky) {
+      // ГІПОТЕЗА (запобіжник порту): площина нескінченна, тож машина, що опинилася поза світом траси, їхала б нею
+      // вічно. 2,5 с без жодної грані внизу — на дорогу; раніше так само спрацьовувало падіння (`airTime`).
+      const lost = !road && !ground.height(this.pos[0], this.pos[2], Infinity, this.hit);
+      this.lostTime = lost ? this.lostTime + STEP : 0;
+      if (this.lostTime > 2.5) this.needsReset = true;
     }
     return n;
   }
@@ -429,6 +473,9 @@ export class Car {
     this.yaw = Math.atan2(dirX, dirZ);
     this.vel.fill(0);
     this.yawRate = 0;
+    this.centre.elem = -1;
+    this.base.known = false;
+    this.lostTime = 0;
     if (this.sample(ground)) this.pos[1] = this.plane(this.up) + this.p.geo.wheelRadius;
     else this.up.splice(0, 3, 0, 1, 0);
     this.roadPrev = null;
@@ -619,6 +666,9 @@ export class Car {
     if (this.bodyMotion) {
       if (this.free) this.rigid(n, road, up);
       else this.vertical(n, road, up);
+      // Під мостом чи в тунелі, вище 8 м над дорогою — назад униз (кінець `0x49bd40`).
+      if (this.vel[1] > 0 && this.base.known && this.pos[1] - this.base.y > 8 && 'ceiling' in ground && ground.ceiling(this.pos[0], this.pos[2], this.pos[1]))
+        this.vel[1] = -this.vel[1];
       this.overturn();
     } else if (n && this.pos[1] <= target + (this.onGround ? 0.25 : 0)) {
       if (!this.onGround) {
@@ -1214,7 +1264,8 @@ export class Car {
     if (this.overturnLeft <= 0 && upY < 0.1) this.overturnLeft = OVERTURN_WAIT;
     if (this.overturnLeft <= 0) return;
     if (upY > 0.75 && !this.stalled) this.overturnLeft = 0;
-    else if ((this.overturnLeft -= STEP) <= 0) {
+    // Без дороги під центром лічильник іде вдесятеро швидше (`car+0x464` = 0).
+    else if ((this.overturnLeft -= this.base.known && this.centre.elem < 0 ? 10 * STEP : STEP) <= 0) {
       this.overturnLeft = 0;
       this.needsReset = true;
     }
@@ -1315,7 +1366,9 @@ export class Car {
       this.rearAir = true;
       return;
     }
-    const vg = this.roadPrev === null ? 0 : (road - this.roadPrev) * 32;
+    // ГІПОТЕЗА (запобіжник порту, в оригіналі межі не знайдено): дорога, що за тік змінилася більш як на 4 м, — інший
+    // ярус (політ під мостом, повернення з-за меж світу), а не підйом: без межі це давало vy у сотні м/с.
+    const vg = this.roadPrev === null || Math.abs(road - this.roadPrev) > LEVEL_GAP ? 0 : (road - this.roadPrev) * 32;
     this.roadPrev = road;
     const q = this.q;
     const P: number[][] = [];
@@ -1392,7 +1445,7 @@ export class Car {
   private onRoad(ground: Ground, x: number, z: number, y: number): boolean {
     wallCache.elem = -1;
     const h = ground.wheel(x, z, y, wallHit, wallCache);
-    return !!h && Math.abs(h.y - y) <= 4;
+    return !!h && Math.abs(h.y - y) <= LEVEL_GAP;
   }
 
   /**

@@ -112,3 +112,72 @@ suite('удар об стіну (0x495020 → 0x494000 → 0x493f10, запис�
     expect(c.yaw).toBeLessThan(0.07);
   });
 });
+
+suite('зліт після удару об стіну (0x494500, 0x499a70 → 0x494480, запис 004228)', () => {
+  /** Дорога y = slope·x до стіни x = 0, за нею — лише парапет на метр вище (грань без типу поверхні). */
+  const parapet = (slope: number): Ground => {
+    const l = Math.hypot(slope, 1);
+    const at = (x: number, out: GroundHit) => Object.assign(out, { y: slope * x, nx: -slope / l, ny: 1 / l, nz: 0, material: 1, surface: 1 });
+    return {
+      wheel: (x: number, _z: number, _y: number, out: GroundHit) => (x < 0 ? at(x, out) : null),
+      height: (x: number, _z: number, _top: number, out: GroundHit) => (x < 0 ? at(x, out) : Object.assign(at(x, out), { y: 1, nx: 0, ny: 1, surface: 0 })),
+    } as never;
+  };
+  /** Розгін у стіну: найбільша vy, висота над дорогою й число поштовхів за 4 с. */
+  const fly = (kmh: number, deg: number, slope = 0) => {
+    const c = new Car(carSpec(sim, geo)), g = parapet(slope), yaw = (deg * Math.PI) / 180, v = kmh / 3.6;
+    c.damage = new Damage(0);
+    c.random = () => 0.5;
+    c.place(g, -8, -8 * slope, 0, Math.sin(yaw), Math.cos(yaw));
+    c.vel[0] = v * Math.sin(yaw);
+    c.vel[2] = v * Math.cos(yaw);
+    c.vel[1] = slope * c.vel[0];
+    const kick = c.kick.bind(c);
+    let n = 0, F = 0, vy = 0, h = 0;
+    c.kick = (z, f, car) => (n++, (F = Math.max(F, f)), kick(z, f, car));
+    for (let k = 0; k < 128; k++) {
+      c.step(g, wall(-1));
+      vy = Math.max(vy, c.vel[1]);
+      h = Math.max(h, c.pos[1] - 0.32 - slope * c.pos[0]);
+    }
+    return { n, F, vy, h };
+  };
+
+  it('100–300 км/год, 30–90°: vy — лише поштовх F/24, висота — його балістика', () => {
+    for (const kmh of [100, 150, 200, 250, 300])
+      for (const deg of [30, 45, 60, 75, 90]) {
+        const r = fly(kmh, deg), up = r.F > 80 ? r.F / 24 : 0, at = `${kmh} км/год, ${deg}°: ${JSON.stringify(r)}`;
+        expect(r.F, at).toBeGreaterThan(0);
+        expect(r.vy, at).toBeLessThan(up + 0.5);
+        expect(r.h, at).toBeLessThan((up * up) / 19.6 + 0.7);
+      }
+  });
+
+  it('на підйомі 15 % додається лише набрана вгору швидкість', () => {
+    for (const kmh of [150, 300]) {
+      const r = fly(kmh, 90, 0.15), v = kmh / 3.6;
+      expect(r.vy, JSON.stringify(r)).toBeLessThan(0.15 * v + r.F / 24 + 1);
+    }
+  });
+
+  it('дорога за тік змінила ярус (понад 4 м) — машину не підкидає', () => {
+    let y = 0;
+    const g = { wheel: (_x: number, _z: number, _y: number, out: GroundHit) => Object.assign(out, { y, nx: 0, ny: 1, nz: 0, material: 1, surface: 1 }) } as never as Ground;
+    const c = new Car(carSpec(sim, geo));
+    c.place(g, 0, 0, 0, 0, 1);
+    for (let k = 0; k < 4; k++) c.step(g, null);
+    y = 7.4;
+    c.step(g, null);
+    expect(Math.abs(c.vel[1])).toBeLessThan(1);
+  });
+
+  it('під мостом вище 8 м над дорогою vy змінює знак', () => {
+    const g = { ...(parapet(0) as object), ceiling: () => true } as never as Ground;
+    const c = new Car(carSpec(sim, geo));
+    c.place(g, -50, 0, 0, 0, 1);
+    c.pos[1] = 9;
+    c.vel[1] = 10;
+    c.step(g, null);
+    expect(c.vel[1]).toBeLessThan(-9);
+  });
+});
