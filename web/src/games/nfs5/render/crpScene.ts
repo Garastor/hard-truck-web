@@ -8,6 +8,7 @@
  * кутів лишаємо як є — у Three.js лицьова якраз та, що проти годинникової.
  */
 import * as THREE from 'three';
+import { DRAPE_OFFSET, drapeTile, isFlatTile } from './drape';
 import { createCarLight, litCarMaterial, type CarLight } from './carLight';
 import { articleMeshes, articleTransform, meshLod, type Crp, type CrpArticle, type CrpMaterial, type CrpMesh } from '../formats/crp';
 import { parseFsh, type Fsh, type FshImage } from '../formats/fsh';
@@ -396,6 +397,7 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
   const buckets = new Map<string, Bucket>();
   const alpha = new Map<string, { cut: boolean; blend: boolean }>();
   for (const [mi, meshes] of byMaterial) {
+    if (mi & DRAPED) continue;
     const mat = crp.materials[mi & MATERIAL_MASK];
     const oneSided = (mi & ONE_SIDED) !== 0;
     const im = mat ? fsh.get(mat.texture) : null;
@@ -487,6 +489,8 @@ export interface TrackBuildOptions {
  */
 const ONE_SIDED = 0x100000;
 const MATERIAL_MASK = ONE_SIDED - 1;
+/** Ключ `byMaterial` накладених на полотно плиток (render/drape.ts): номер матеріалу | DRAPED — свій зсув глибини. */
+const DRAPED = 0x200000;
 
 /**
  * Відокремити трикутники матеріалів з альфою, які мають зворотну пару в межах статті (та сама площина, протилежна
@@ -594,8 +598,8 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     return v;
   };
   const oneSided = new Set<CrpMesh>();
-  const addMesh = (m: CrpMesh) => {
-    const key = oneSided.has(m) ? m.material | ONE_SIDED : m.material;
+  const addMesh = (m: CrpMesh, flag = 0) => {
+    const key = m.material | flag | (oneSided.has(m) ? ONE_SIDED : 0);
     const list = byMaterial.get(key) ?? [];
     list.push(m);
     byMaterial.set(key, list);
@@ -613,6 +617,8 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
   // Шаблони за типом. Як в оригіналі (`0x46d1d0` → `0x482ea0`): екземпляр об'єкта сцени — вершини шаблону як є, матриця
   // елемента (рядки: уперед, угору, убік — як Direct3D, вектор-рядок × матриця) з масштабом і його позиція. `tr` шаблону
   // (його центр) гра сюди не підставляє: у FinishLine вершини — 0…6 м від КУТА, і позиція елемента — саме кут плитки.
+  // Пласкі плитки (FNSH) оригінал так і лишає висіти над дорогою; порт кладе їх на полотно (render/drape.ts).
+  const tiles: { mesh: CrpMesh; place: THREE.Matrix4; center: THREE.Vector3; radius: number; surfaces: CrpMesh[] }[] = [];
   if (objects.length) {
     const templates = new Map<string, CrpArticle>();
     for (const a of crp.articles) {
@@ -626,6 +632,13 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       if (!template) continue;
       const place = objectMatrix(o);
       const placed = articleMeshes(crp, template, 0);
+      if (isFlatTile(placed)) {
+        for (const mesh of placed) {
+          const s = new THREE.Box3().setFromArray(mesh.positions).getBoundingSphere(new THREE.Sphere()).applyMatrix4(place);
+          tiles.push({ mesh, place, center: s.center, radius: s.radius, surfaces: [] });
+        }
+        continue;
+      }
       for (const m of placed) bake(m, place);
       for (const m of splitOneSided(placed, isAlpha, oneSided)) addMesh(m);
     }
@@ -649,6 +662,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
         z1 = Math.max(z1, m.positions[i + 2]);
       }
     }
+    for (const t of tiles)
+      if (t.center.x + t.radius > x0 && t.center.x - t.radius < x1 && t.center.z + t.radius > z0 && t.center.z - t.radius < z1)
+        t.surfaces.push(...meshes.filter((m) => !isAlpha(m.material)));
     for (const m of splitOneSided(meshes, isAlpha, oneSided)) {
       artOf.set(m, art);
       addMesh(m);
@@ -662,6 +678,14 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       const b = new THREE.Box3();
       for (const m of meshes) for (let i = 0; i < m.positions.length; i += 3) b.expandByPoint(new THREE.Vector3(m.positions[i], m.positions[i + 1], -m.positions[i + 2]));
       road.push(b.getCenter(new THREE.Vector3()));
+    }
+  }
+  for (const t of tiles) {
+    const m = drapeTile(t.mesh, t.place, t.surfaces);
+    if (m) addMesh(m, DRAPED);
+    else {
+      bake(t.mesh, t.place);
+      addMesh(t.mesh);
     }
   }
   const textures = new Map<string, { tex: THREE.Texture; alpha: { cut: boolean; blend: boolean } }>();
@@ -704,7 +728,11 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       depthWrite: !mode.blend,
       side: oneSidedMat ? THREE.FrontSide : trackSide(mode),
     });
-    material.name = mat ? `${mat.name} ${mat.texture}${oneSidedMat ? ' (1 бік)' : ''}` : `#${mi}`;
+    material.name = mat ? `${mat.name} ${mat.texture}${oneSidedMat ? ' (1 бік)' : ''}${mi & DRAPED ? ' (на полотні)' : ''}` : `#${mi}`;
+    if (mi & DRAPED) {
+      material.polygonOffset = true;
+      [material.polygonOffsetFactor, material.polygonOffsetUnits] = DRAPE_OFFSET;
+    }
     // Злиття за матеріалом і клітинкою TRACK_CELL м (за центром підсітки — трикутники не ріжуться): злита на всю
     // трасу сітка не відсікається, і GPU обробляв 30–45 тис. трикутників замість ≈ 5 тис. у межах дальності виду
     // (Alps); викликів малювання — стільки ж (40–55).
