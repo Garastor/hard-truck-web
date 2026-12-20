@@ -268,6 +268,17 @@ export class Car3d {
     return this.backdropTex;
   }
 
+  /** Звільнити модель (екран без машини); наступний `show` збере її знову. */
+  release(): void {
+    this.wanted = '';
+    this.rect = null;
+    if (!this.current) return;
+    this.current.removeFromParent();
+    dispose(this.current);
+    this.current = null;
+    this.currentScene = null;
+  }
+
   destroy(): void {
     this.backdropTex?.dispose();
     this.backdropTex = null;
@@ -282,7 +293,12 @@ function dispose(o: THREE.Object3D): void {
   o.traverse((n) => {
     if (n instanceof THREE.Mesh) {
       n.geometry.dispose();
-      for (const m of Array.isArray(n.material) ? n.material : [n.material]) m.dispose();
+      for (const m of Array.isArray(n.material) ? n.material : [n.material]) {
+        // Текстури — теж: кожна зібрана машина має свої, і гортання накопичувало їх у відеопам'яті. Спільні (відблиски)
+        // three.js завантажить знову, коли знадобляться.
+        for (const t of Object.values(m)) if (t instanceof THREE.Texture) t.dispose();
+        m.dispose();
+      }
     }
   });
 }

@@ -35,8 +35,8 @@ export type NetMessage =
   | { t: 'roster'; players: NetPlayer[] }
   /** Машина гравця id (екран joingame/creategame: «машина», «колір», налаштування). */
   | { t: 'pick'; car: NetCar; id: number }
-  /** Кнопка «готовий» гостя (joingame `READY`). */
-  | { t: 'ready'; id: number; on: boolean }
+  /** Кнопка «готовий» гостя (joingame `READY`); `garage` — він у гаражі (тоді й «не готовий»). */
+  | { t: 'ready'; id: number; on: boolean; garage?: boolean }
   /** Господар вилучив гостя (creategame `EJECTPLAYER`) — гість закриває з'єднання. */
   | { t: 'eject' }
   /** Чат лобі (CHATINPUTBOX → CHATDISPLAYBOX): гравець id написав text; від господаря без id — службовий рядок. */
@@ -120,6 +120,8 @@ export interface NetPlayer {
   /** Гість натиснув «готовий» (господар — завжди). */
   ready: boolean;
   driving: boolean;
+  /** Вибирає машину в гаражі (лише показ у списку; поле необов'язкове — версії протоколу не змінює). */
+  garage?: boolean;
   /** Зв'язок сервера з цим гравцем завис (чекаємо відновлення, STALL_AFTER…LOST_AFTER). */
   stalled?: boolean;
 }
