@@ -219,10 +219,11 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   };
 
   const joinGame = async () => {
-    if (busy || !api) return;
+    const skin = api?.painter();
+    if (busy || !api || !skin) return;
     busy = true;
     try {
-      const peer = await connectPanel(netName(), 'join');
+      const peer = await connectPanel(netName(), 'join', skin);
       if (!peer || !api) return;
       const s = await NetSession.join(peer, netName(), carOf(api.quickOpts()));
       attach(s);
@@ -235,11 +236,12 @@ export function netLobby(ctx: GameContext, source: FileSource, rerunMenu: (scree
   };
 
   const invite = async () => {
-    if (busy || !session?.host) return;
+    const skin = api?.painter();
+    if (busy || !session?.host || !skin) return;
     if (session.full) return say(NET_OWN.full);
     busy = true;
     try {
-      const peer = await connectPanel(session.me.name, 'host');
+      const peer = await connectPanel(session.me.name, 'host', skin);
       if (!peer) return;
       if (!session || session.closed || !session.addGuest(peer)) {
         peer.close();

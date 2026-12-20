@@ -131,7 +131,7 @@ const TIP_FADE = 0.5;
 const TIP_WRAP = 310;
 
 /** Перенос слів за шириною. */
-function wrap(f: FeFont, text: string, width: number): string[] {
+export function wrap(f: FeFont, text: string, width: number): string[] {
   const out: string[] = [];
   let line = '';
   for (const w of text.split(/\s+/)) {
@@ -730,6 +730,51 @@ export class ScreenPainter {
     column(left, area.l0, area.l1, true);
     column(right, area.r0, area.r1, false);
     return hits;
+  }
+
+  // ——— Частини меню для панелей на весь екран (net/codes.ts): той самий вигляд, координати — css-пікселі ———
+
+  private backdropCanvas: HTMLCanvasElement | null = null;
+  /** Підкладка цього екрана (`screen=`, без кнопок і нижньої смуги) — на весь прямокутник w×h, зайве обрізано. */
+  backdrop(g: CanvasRenderingContext2D, w: number, h: number): void {
+    if (!this.backdropCanvas) {
+      const c = (this.backdropCanvas = document.createElement('canvas'));
+      c.width = W;
+      c.height = H;
+      const cg = c.getContext('2d')!;
+      for (const l of this.prep.layouts.slice(1)) {
+        if (l.items.some((it) => it.id === 'NFS5.BOTTOMBARBUTTON')) continue;
+        for (let k = l.items.length - 1; k >= 0; k--) this.item(cg, l.items[k], { time: 0, hover: null, down: null }, []);
+      }
+    }
+    const k = Math.max(w / W, h / H);
+    g.drawImage(this.backdropCanvas, (w - W * k) / 2, (h - H * k) / 2, W * k, H * k);
+  }
+
+  /** «Назад» нижньої смуги (`bottombar.lay`) лівим верхнім кутом у x, y, у k раз більше; повертає розмір. */
+  backButton(g: CanvasRenderingContext2D, x: number, y: number, k: number, down: boolean): { w: number; h: number } {
+    const it = this.prep.layouts.flatMap((l) => l.items).find((i) => i.name === 'ID_BACKBUTTON');
+    if (!it) return { w: 0, h: 0 };
+    const hits: Hit[] = [];
+    g.save();
+    g.translate(x - layNum(it, 'posx', 0) * k, y - (layNum(it, 'posy', 0) + layNum(it, 'picoffy', 0)) * k);
+    g.scale(k, k);
+    this.bottomButton(g, it, { time: 0, hover: down ? it : null, down: down ? it : null }, hits);
+    g.restore();
+    return { w: (hits[0]?.w ?? 0) * k, h: (hits[0]?.h ?? 0) * k };
+  }
+
+  /** Кнопка меню: червона, вибрана чи натиснута — жовта, неактивна — бліда (як бічні кнопки телефона). */
+  panelButton(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, text: string, look: 'on' | 'hot' | 'off', k: number): void {
+    bar(g, BAR_RAIL, x, y, w, h, look === 'off' ? RAIL_OFF : look === 'hot' ? 0xffffbb00 : 0xffbc0000);
+    const f = this.font(FONT_BUTTON);
+    const fit = Math.min(k, (w - 16) / Math.max(1, f.measure(text)));
+    g.save();
+    g.translate(x + 8, y + (h - f.height * fit) / 2);
+    g.scale(fit, fit);
+    f.draw(g, text, 1, 1, 'rgba(0,0,0,0.6)');
+    f.draw(g, text, 0, 0, look === 'off' ? 'rgba(255,255,255,0.45)' : '#ffffff');
+    g.restore();
   }
 
   /** Картинка з `weeicons.fsh` за назвою (▼ списку, стрілки прокрутки). */

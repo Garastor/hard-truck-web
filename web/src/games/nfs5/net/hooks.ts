@@ -9,7 +9,7 @@ import type { Roads } from '../race/roadTracker';
 import type { Ground } from '../physics/ground';
 import type { DriveOptions } from '../drive';
 import type { Layout, LayItem } from '../formats/lay';
-import type { Bindings, Choice } from '../fe/screen';
+import type { Bindings, Choice, ScreenPainter } from '../fe/screen';
 import type { FeView } from '../fe/view';
 import type { FeFont } from '../fe/font';
 
@@ -71,6 +71,8 @@ export interface FeNetApi {
   /** Прибрати меню (вікно, 3D-машини, кімнату, музику, відео) — перед заїздом на тій самій сторінці. */
   leave(): void;
   view: FeView;
+  /** Малювання поточного екрана: шрифти, підкладка, кнопки — для панелі з'єднання (net/codes.ts). */
+  painter(): ScreenPainter | null;
   /** Рядок `festrings.loc` українською. */
   text(id: number): string;
   fonts: { small: FeFont; tiny: FeFont; button: FeFont };

@@ -1,11 +1,20 @@
 /**
  * Обмін кодами з'єднання (Docs/nfs5/multiplayer.md §1): QR на екрані й камера, або код текстом. Господар показує
- * запрошення й сканує відповідь гостя; гість сканує запрошення й показує відповідь. Власна панель порту (в оригіналі
- * — DirectPlay: список ігор у мережі, IP-адреса) у кольорах меню NFS5: чорне скло, бурштинова рамка й текст.
- * Логіка — як у HT2 (games/ht2/ui/netScreens.ts `connectPanel`).
+ * запрошення й сканує відповідь гостя; гість сканує запрошення й показує відповідь. В оригіналі цього немає (DirectPlay:
+ * список ігор, IP-адреса), тож розкладка своя, а вигляд — з ресурсів меню: підкладка екрана, кнопки, шрифти, «назад»
+ * малює `ScreenPainter`.
+ *
+ * На екрані завжди один крок: великий квадрат (свій код чи камера; у «код текстом» — ті самі кроки з текстом), поруч —
+ * кроки, підказка й кнопки (net/codesLayout.ts). Малюнок — одне полотно; кнопки — прозорі `<button>` над намальованими.
+ * Поворот телефона лише переставляє елементи: камера, код і з'єднання лишаються.
  */
+import { FONT_BUTTON, FONT_HEADER, wrap, type ScreenPainter } from '../fe/screen';
+import type { FeFont } from '../fe/font';
+import { playSfx, SFX } from '../fe/sfx';
+import { codesLayout, type Box, type Insets } from './codesLayout';
 import { NetPeer, type CloseReason } from './peer';
 import { cameraAvailable, qrCanvas, QrScanner } from './qr';
+import { decodeSignal } from './signal';
 
 /** Скільки чекати з'єднання після обміну кодами, мс (далі — підказка про Wi-Fi). */
 const CONNECT_TIMEOUT = 15000;
@@ -18,149 +27,410 @@ const CLOSE_TEXT: Record<CloseReason, string> = {
   local: '',
 };
 
+const WORDS = {
+  host: {
+    title: 'запросити гравця',
+    steps: ['1. покажіть свій код', '2. скануйте відповідь друга'],
+    stepsText: ['1. надішліть свій код', '2. вставте відповідь друга'],
+    show: 'Коли на екрані друга з’явиться відповідь, натисніть «далі».',
+    showText: 'Надішліть цей код другу. Отримаєте відповідь — натисніть «далі».',
+    scan: 'Наведіть камеру на код, що з’явився в друга.',
+    scanText: 'Вставте код, який надіслав друг.',
+  },
+  join: {
+    title: 'приєднатися до гри',
+    steps: ['1. скануйте код господаря', '2. покажіть свій код'],
+    stepsText: ['1. вставте код господаря', '2. надішліть свій код'],
+    show: 'Покажіть цей код господарю. Гра з’єднається сама, щойно він його відсканує.',
+    showText: 'Надішліть цей код господарю. Гра з’єднається сама, щойно він його вставить.',
+    scan: 'Наведіть камеру на код того, хто створив гру.',
+    scanText: 'Вставте код, який надіслав господар.',
+  },
+};
+const T = {
+  making: 'готую код...',
+  connecting: 'з’єдную...',
+  cameraStart: 'вмикаю камеру...',
+  cameraOff: 'камеру вимкнено',
+  paste: 'торкніться й вставте код',
+  timeout: 'Не з’єднується. Перевірте, що обидва пристрої в одній Wi-Fi мережі, і почніть знову.',
+  noCamera: 'Камера тут недоступна — обміняйтеся кодами текстом.',
+  next: 'далі...',
+  own: 'показати свій код',
+  again: 'почати знову',
+  cameraOn: 'увімкнути камеру',
+  pasteButton: 'вставити',
+  share: 'надіслати...',
+  copy: 'копіювати',
+  copied: 'Код скопійовано.',
+  qr: 'код QR',
+  camera: 'камера',
+  text: 'код текстом',
+  back: 'назад',
+};
+
+const GOLD = '#ffbb00';
+const WHITE = '#ffffff';
+const DIM = '#9a9a9a';
+const ERROR = '#ff6a50';
+
 const CSS = `
-.nfs5-codes { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
-  background: #0009; font: 600 13px system-ui, sans-serif; color: #fff; }
-.nfs5-codes-box { display: flex; flex-direction: column; gap: 8px; max-width: min(96vw, 620px); max-height: 96vh;
-  box-sizing: border-box; padding: 10px 14px; background: linear-gradient(#000e, #101828ee); border: 1px solid #ffbb00;
-  box-shadow: 0 0 0 1px #0008, 0 6px 30px #000; overflow: auto; }
-.nfs5-codes-title { color: #fff; font: 700 17px system-ui, sans-serif; letter-spacing: .02em; text-transform: lowercase; }
-.nfs5-codes-sub { color: #ccc; font-weight: 500; }
-.nfs5-codes-body { display: flex; gap: 12px; align-items: flex-start; }
-.nfs5-codes-qr { flex: none; width: 170px; height: 170px; background: #fff; cursor: zoom-in; }
-.nfs5-codes-qr canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
-.nfs5-codes-right { display: flex; flex-direction: column; gap: 4px; min-width: 220px; flex: 1; }
-.nfs5-codes-right video { width: 100%; height: 130px; object-fit: cover; background: #000; border: 1px solid #ffbb0066; }
-.nfs5-codes-right label { color: #ffbb00; text-transform: lowercase; }
-.nfs5-codes-right textarea { height: 42px; resize: none; font: 11px monospace; color: #fff; background: #000c;
-  border: 1px solid #ffbb0088; padding: 3px; word-break: break-all; }
-.nfs5-codes-status { color: #ffbb00; min-height: 1.2em; }
-.nfs5-codes-foot { display: flex; gap: 10px; justify-content: flex-end; }
-.nfs5-codes button { font: 700 13px system-ui, sans-serif; color: #ffbb00; background: #000; border: 1px solid #ffbb00;
-  padding: 5px 16px; text-transform: lowercase; cursor: pointer; }
-.nfs5-codes button:active { color: #fff; border-color: #fff; }
-.nfs5-codes [hidden] { display: none !important; }
-.nfs5-codes-big { position: fixed; inset: 0; z-index: 60; background: #fff; display: flex; align-items: center; justify-content: center; }
-.nfs5-codes-big canvas { image-rendering: pixelated; }
-@media (max-height: 430px) {
-  .nfs5-codes-box { padding: 6px 10px; gap: 4px; }
-  .nfs5-codes-qr { width: 150px; height: 150px; }
-  .nfs5-codes-right video { height: 96px; }
-  .nfs5-codes-right textarea { height: 34px; }
-}
+.nfs5-codes { position: fixed; inset: 0; z-index: 50; background: #000; overflow: hidden; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none; }
+.nfs5-codes > * { position: absolute; margin: 0; padding: 0; border: 0; border-radius: 0; box-sizing: border-box; }
+.nfs5-codes button { background: none; -webkit-tap-highlight-color: transparent; cursor: pointer; outline: none; }
+.nfs5-codes video { object-fit: cover; background: none; pointer-events: none; }
+.nfs5-codes textarea { resize: none; background: none; color: transparent; caret-color: ${GOLD}; outline: none;
+  font: 16px monospace; -webkit-user-select: text; user-select: text; }
+.nfs5-codes [hidden] { display: none; }
+.nfs5-codes > .nfs5-codes-safe { inset: 0; visibility: hidden; pointer-events: none;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+.nfs5-codes > .nfs5-codes-live { width: 1px; height: 1px; overflow: hidden; opacity: 0; }
 `;
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+/** Чому цей код не підходить для кроку (null — підходить): перевірка до того, як вимкнути камеру. */
+export function codeError(code: string, mode: 'host' | 'join'): string | null {
+  try {
+    const kind = decodeSignal(code).kind;
+    if (mode === 'join' && kind !== 'offer') return 'Це відповідь гравця, а потрібен код того, хто створив гру';
+    if (mode === 'host' && kind !== 'answer') return 'Це запрошення, а потрібен код друга, що приєднується';
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+/** Перенос коду (без пробілів) за шириною. */
+function wrapCode(f: FeFont, code: string, width: number): string[] {
+  const out: string[] = [];
+  let line = '';
+  for (const ch of code) {
+    if (line && f.measure(line + ch) > width) {
+      out.push(line);
+      line = ch;
+    } else line += ch;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
   return e;
 }
 
-function button(text: string, action: () => void): HTMLButtonElement {
-  const b = el('button', '', text);
-  b.type = 'button';
-  b.addEventListener('click', action);
-  return b;
+interface Btn {
+  el: HTMLButtonElement;
+  text: string;
+  /** Червона, жовта (вибрана), бліда (неактивна). */
+  look: 'on' | 'hot' | 'off';
 }
 
 /**
- * Панель з'єднання: `host` — запрошення для нового гравця, `join` — приєднання до гри. Повертає з'єднання, коли друг
- * привітався, чи null («скасувати»).
+ * Панель з'єднання: `host` — запрошення для нового гравця, `join` — приєднання до гри; `skin` — малювання екрана меню
+ * під нею. Повертає з'єднання, коли друг привітався, чи null («назад»).
  */
-export function connectPanel(name: string, mode: 'host' | 'join'): Promise<NetPeer | null> {
+export function connectPanel(name: string, mode: 'host' | 'join', skin: ScreenPainter): Promise<NetPeer | null> {
   return new Promise((resolve) => {
     const style = el('style');
     style.textContent = CSS;
     const root = el('div', 'nfs5-codes');
-    const box = el('div', 'nfs5-codes-box');
-    const title = el('div', 'nfs5-codes-title', mode === 'host' ? 'запросити гравця' : 'приєднатися до гри');
-    const sub = el('div', 'nfs5-codes-sub', mode === 'host'
-      ? 'Покажіть код другу, потім відскануйте його відповідь'
-      : 'Відскануйте код того, хто створив гру, і покажіть йому свій');
-    const body = el('div', 'nfs5-codes-body');
-    const qrBox = el('div', 'nfs5-codes-qr');
-    const right = el('div', 'nfs5-codes-right');
+    const safe = el('div', 'nfs5-codes-safe');
+    const canvas = el('canvas');
     const video = el('video');
-    video.muted = true;
-    video.playsInline = true;
-    const codes = el('div', 'nfs5-codes-right');
-    const own = el('textarea');
-    own.readOnly = true;
-    own.addEventListener('focus', () => own.select());
-    const share = typeof navigator.share === 'function';
-    const send = button(share ? 'надіслати' : 'копіювати', () => void sendCode(own, share));
-    const friend = el('textarea');
-    friend.placeholder = 'вставте код';
-    friend.addEventListener('input', () => {
-      const v = friend.value.replace(/\s+/g, '').toUpperCase();
-      if (v.startsWith('NFS5:') && v.length > 60) void gotCode(v);
-    });
-    codes.append(el('label', '', 'ваш код:'), own, send, el('label', '', 'код друга:'), friend);
-    const status = el('div', 'nfs5-codes-status');
-    right.append(video, codes, status);
-    body.append(qrBox, right);
-    const toggle = button('', () => {
-      textMode = !textMode;
-      layout();
-    });
-    const foot = el('div', 'nfs5-codes-foot');
-    foot.append(toggle, button('скасувати', () => done(null)));
-    box.append(title, sub, body, foot);
-    root.append(box);
+    video.hidden = true;
+    const input = el('textarea');
+    input.hidden = true;
+    input.spellcheck = false;
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('aria-label', T.paste);
+    const live = el('div', 'nfs5-codes-live');
+    live.setAttribute('role', 'status');
+    root.append(safe, canvas, video, input, live);
     document.head.append(style);
     document.body.append(root);
-    // Дотики панелі не мають доходити до меню під нею.
-    for (const t of ['pointerdown', 'pointerup', 'click', 'wheel']) root.addEventListener(t, (e) => e.stopPropagation());
-    const onKey = (e: KeyboardEvent) => {
-      e.stopPropagation();
-      if (e.key === 'Escape') done(null);
-    };
-    window.addEventListener('keydown', onKey, true);
 
+    const words = WORDS[mode];
     const camera = cameraAvailable();
+    let step: 'show' | 'scan' = mode === 'host' ? 'show' : 'scan';
     let textMode = !camera;
+    let own = '';
+    /** Що триває: готується код чи встановлюється з'єднання (господар після відповіді друга). */
+    let busy: 'making' | 'connecting' | null = null;
+    let note: { text: string; error: boolean } | null = camera ? null : { text: T.noCamera, error: false };
+    let cameraFailed = false;
+    /** Перший кадр камери вже показано. */
+    let cameraLive = false;
+    /** З'єднання затягнулося чи не почалося: кнопка «почати знову». */
+    let late = false;
     let peer: NetPeer | null = null;
     let scanner: QrScanner | null = null;
-    let busy = false;
     let lastBad = '';
     let timeout = 0;
     let closed = false;
+    let pressed: HTMLButtonElement | null = null;
+    let qr: { code: string; size: number; canvas: HTMLCanvasElement } | null = null;
 
-    const say = (text: string) => (status.textContent = text);
-    const needScan = () => !closed && ((mode === 'host' && !!peer && !busy) || (mode === 'join' && !peer && !busy));
+    // ——— Стан → елементи ———
+
+    const buttons = new Map<string, Btn & { run: () => void }>();
+    const button = (id: string, text: string, run: () => void, look: Btn['look'] = 'on', sfx: number = SFX.press): Btn => {
+      let b = buttons.get(id);
+      if (!b) {
+        const e = el('button');
+        e.type = 'button';
+        e.dataset.id = id;
+        const made = { el: e, text, look, run };
+        b = made;
+        buttons.set(id, made);
+        e.addEventListener('pointerdown', () => {
+          pressed = e;
+          paint();
+        });
+        for (const t of ['pointerup', 'pointerleave', 'pointercancel']) {
+          e.addEventListener(t, () => {
+            if (pressed !== e) return;
+            pressed = null;
+            paint();
+          });
+        }
+        e.addEventListener('click', () => {
+          playSfx(sfx);
+          made.run();
+        });
+        root.append(e);
+      }
+      if (b.text !== text || !b.el.ariaLabel) b.el.setAttribute('aria-label', text);
+      Object.assign(b, { text, look, run });
+      return b;
+    };
+
+    const scanning = () => !closed && step === 'scan' && !busy;
+
     const updateScan = () => {
-      const want = needScan() && !textMode && camera;
+      const want = scanning() && !textMode && camera && !cameraFailed;
       if (want && !scanner) {
-        scanner = new QrScanner(video, (c) => void gotCode(c));
-        scanner.start().catch((e: unknown) => {
-          scanner?.stop();
+        cameraLive = false;
+        const s = new QrScanner(video, (c) => void gotCode(c));
+        scanner = s;
+        s.start().catch((e: unknown) => {
+          s.stop();
+          if (scanner !== s) return;
           scanner = null;
-          textMode = true;
-          layout();
-          say(`${cameraError(e)} — обміняйтеся кодами текстом.`);
+          cameraFailed = true;
+          note = { text: `${cameraError(e)}. Обміняйтеся кодами текстом.`, error: true };
+          update();
         });
       } else if (!want && scanner) {
         scanner.stop();
         scanner = null;
+        cameraLive = false;
       }
     };
-    const layout = () => {
-      qrBox.hidden = !qrBox.firstChild;
-      video.hidden = textMode || !needScan();
-      codes.hidden = !textMode;
-      friend.disabled = !needScan();
-      toggle.hidden = !camera;
-      toggle.textContent = textMode ? 'камера' : 'код текстом';
+    video.addEventListener('playing', () => {
+      cameraLive = true;
+      paint();
+    });
+
+    const update = () => {
+      if (closed) return;
       updateScan();
+      paint();
     };
-    // Дотик до QR-коду — на весь екран (більші клітинки — камера друга читає з більшої відстані).
-    qrBox.title = 'Торкніться — більше';
-    qrBox.addEventListener('click', () => own.value && showBigQr(own.value));
-    const showCode = (code: string) => {
-      qrBox.replaceChildren(qrCanvas(code, 340));
-      own.value = code;
+
+    /** Кнопки цього стану: дії, пара «код QR/камера — код текстом», «назад». */
+    const actions = (): { rows: Btn[]; tabs: Btn[]; back: Btn } => {
+      const rows: Btn[] = [];
+      const go = (to: 'show' | 'scan') => () => {
+        step = to;
+        note = null;
+        lastBad = '';
+        update();
+      };
+      if (busy !== 'connecting') {
+        if (step === 'show') {
+          const share = typeof navigator.share === 'function';
+          if (textMode && own) rows.push(button('send', share ? T.share : T.copy, () => void sendCode(share)));
+          if (mode === 'host') rows.push(button('next', T.next, go('scan'), own ? 'on' : 'off'));
+        } else {
+          if (textMode && typeof navigator.clipboard?.readText === 'function') rows.push(button('paste', T.pasteButton, () => void pasteCode()));
+          if (!textMode && cameraFailed) {
+            rows.push(button('camera', T.cameraOn, () => {
+              cameraFailed = false;
+              note = null;
+              update();
+            }));
+          }
+          if (mode === 'host') rows.push(button('own', T.own, go('show')));
+        }
+      }
+      if (late || (mode === 'join' && step === 'show' && !busy)) rows.push(button('again', T.again, restart));
+      const tabs: Btn[] = [];
+      if (camera && busy !== 'connecting') {
+        const pick = (text: boolean) => () => {
+          if (textMode === text) return;
+          textMode = text;
+          cameraFailed = false;
+          note = null;
+          update();
+        };
+        tabs.push(button('pic', step === 'show' ? T.qr : T.camera, pick(false), textMode ? 'on' : 'hot'));
+        tabs.push(button('text', T.text, pick(true), textMode ? 'hot' : 'on'));
+      }
+      return { rows, tabs, back: button('back', T.back, () => done(null), 'on', SFX.back) };
     };
+
+    // ——— Малювання ———
+
+    const insets = (): Insets => {
+      const cs = getComputedStyle(safe);
+      const v = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((x) => parseFloat(x) || 0) as Insets;
+      // Бік вирізу (app/platform/notch.ts): iOS у ландшафті дає однакові відступи з обох боків.
+      const notch = document.documentElement.dataset.notch;
+      if (notch === 'left') v[1] = 0;
+      else if (notch === 'right') v[3] = 0;
+      return v;
+    };
+    const place = (e: HTMLElement, b: Box) =>
+      Object.assign(e.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+
+    const paint = () => {
+      const w = root.clientWidth;
+      const h = root.clientHeight;
+      if (closed || !w || !h) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const lay = codesLayout(w, h, insets());
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      place(canvas, { x: 0, y: 0, w, h });
+      const g = canvas.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.imageSmoothingQuality = 'high';
+      skin.backdrop(g, w, h);
+      // Написи мають читатися й на світлих частинах підкладки.
+      g.fillStyle = 'rgba(0,0,0,0.62)';
+      g.fillRect(0, 0, w, h);
+
+      const body = skin.font(FONT_BUTTON);
+      const head = skin.font(FONT_HEADER);
+      const text = (f: FeFont, t: string, x: number, y: number, k: number, color: string) => {
+        g.save();
+        g.translate(x, y);
+        g.scale(k, k);
+        f.draw(g, t, 1, 1, 'rgba(0,0,0,0.8)');
+        f.draw(g, t, 0, 0, color);
+        g.restore();
+      };
+
+      // Квадрат кроку: камера, свій QR чи код текстом; інакше — напис посередині.
+      const s = lay.square;
+      const centre = (t: string, color: string) => {
+        const k = Math.max(1.2, Math.min(2, s.w / 260));
+        const lines = wrap(body, t, (s.w - 40) / k);
+        const lh = (body.height + 3) * k;
+        lines.forEach((l, i) => text(body, l, s.x + (s.w - body.measure(l) * k) / 2, s.y + (s.h - lh * lines.length) / 2 + i * lh, k, color));
+      };
+      const codeText = (t: string) => {
+        const c = lay.code;
+        let k = Math.max(1.2, Math.min(2.4, c.w / 220));
+        let lines = wrapCode(body, t, (c.w - 32) / k);
+        while (k > 0.8 && lines.length * (body.height + 4) * k > c.h - 32) {
+          k -= 0.1;
+          lines = wrapCode(body, t, (c.w - 32) / k);
+        }
+        lines.forEach((l, i) => text(body, l, c.x + 16, c.y + 16 + i * (body.height + 4) * k, k, WHITE));
+      };
+      const showQr = step === 'show' && !textMode && !!own && !busy;
+      video.hidden = !scanner;
+      place(video, s);
+      input.hidden = !(scanning() && textMode);
+      place(input, s);
+      g.fillStyle = showQr ? '#fff' : '#000';
+      g.fillRect(s.x, s.y, s.w, s.h);
+      if (busy) centre(busy === 'making' ? T.making : T.connecting, GOLD);
+      else if (showQr) {
+        // Клітинка — ціле число пікселів екрана; біле поле — увесь квадрат.
+        const size = Math.floor(lay.code.w * dpr);
+        if (qr?.code !== own || qr.size !== size) qr = { code: own, size, canvas: qrCanvas(own, size) };
+        const d = qr.canvas.width;
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.imageSmoothingEnabled = false;
+        g.drawImage(qr.canvas, Math.round((lay.code.x + lay.code.w / 2) * dpr - d / 2), Math.round((lay.code.y + lay.code.h / 2) * dpr - d / 2));
+        g.imageSmoothingEnabled = true;
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      } else if (step === 'show') codeText(own);
+      else if (textMode) {
+        if (input.value) codeText(input.value);
+        else centre(T.paste, DIM);
+      } else if (cameraFailed) centre(T.cameraOff, DIM);
+      else if (!cameraLive) centre(T.cameraStart, GOLD);
+
+      // Кнопки — знизу вгору: «назад», пара режимів, дії.
+      const p = lay.side;
+      const { rows, tabs, back } = actions();
+      const used = new Set<HTMLElement>([...rows, ...tabs, back].map((b) => b.el));
+      for (const b of buttons.values()) b.el.hidden = !used.has(b.el);
+      const bw = Math.min(p.w, 420);
+      const bh = Math.round(Math.max(34, Math.min(56, p.h * 0.125)));
+      const gap = Math.round(bh * 0.2);
+      const bk = Math.min(1.7, bh / 28);
+      const ak = bk * 1.1;
+      let y = p.y + p.h - 20 * ak;
+      const size = skin.backButton(g, p.x, y, ak, pressed === back.el);
+      place(back.el, { x: p.x - 6, y: y - 8, w: size.w + 20, h: size.h + 16 });
+      y -= gap + 4;
+      const put = (b: Btn, x: number, w1: number) => {
+        place(b.el, { x, y, w: w1, h: bh });
+        b.el.disabled = b.look === 'off';
+        skin.panelButton(g, x, y, w1, bh, b.text, pressed === b.el && b.look !== 'off' ? 'hot' : b.look, bk);
+      };
+      if (tabs.length) {
+        y -= bh;
+        const half = (bw - gap) / 2;
+        tabs.forEach((b, i) => {
+          put(b, p.x + i * (half + gap), half);
+          b.el.setAttribute('aria-pressed', String(b.look === 'hot'));
+        });
+        y -= gap;
+      }
+      for (const b of [...rows].reverse()) {
+        y -= bh;
+        put(b, p.x, bw);
+        y -= gap;
+      }
+
+      // Заголовок, кроки (поточний — жовтий), підказка чи помилка: найбільший розмір, що вміщається над кнопками.
+      const steps = textMode ? words.stepsText : words.steps;
+      const at = (step === 'show') === (mode === 'host') ? 0 : 1;
+      const hint = busy ? '' : step === 'show' ? (textMode ? words.showText : words.show) : textMode ? words.scanText : words.scan;
+      const blocks: { f: FeFont; t: string; color: string; gap: number; big?: number }[] = [
+        { f: head, t: words.title, color: WHITE, gap: 6, big: 1.1 },
+        ...steps.map((t, i) => ({ f: body, t, color: i === at ? GOLD : DIM, gap: i ? 6 : 1 })),
+      ];
+      if (hint && !note?.error) blocks.push({ f: body, t: hint, color: WHITE, gap: 4 });
+      if (note) blocks.push({ f: body, t: note.text, color: note.error ? ERROR : WHITE, gap: 0 });
+      const flow = (k: number, draw: boolean): number => {
+        let ty = p.y;
+        for (const b of blocks) {
+          const fk = k * (b.big ?? 1);
+          for (const l of wrap(b.f, b.t, p.w / fk)) {
+            if (draw) text(b.f, l, p.x, ty, fk, b.color);
+            ty += (b.f.height + 2) * fk;
+          }
+          ty += b.gap * k;
+        }
+        return ty;
+      };
+      let k = Math.max(1.2, Math.min(1.7, p.w / 250));
+      while (k > 0.75 && flow(k, false) > y) k -= 0.05;
+      flow(k, true);
+      const said = `${steps[at]}. ${note?.text ?? hint}`;
+      if (live.textContent !== said) live.textContent = said;
+    };
+
+    // ——— З'єднання ———
+
     const done = (v: NetPeer | null) => {
       if (closed) return;
       closed = true;
@@ -169,9 +439,33 @@ export function connectPanel(name: string, mode: 'host' | 'join'): Promise<NetPe
       scanner = null;
       if (!v) peer?.close();
       window.removeEventListener('keydown', onKey, true);
+      sizes.disconnect();
+      notch.disconnect();
       root.remove();
       style.remove();
       resolve(v);
+    };
+    /** До першого кроку. */
+    const reset = () => {
+      clearTimeout(timeout);
+      late = false;
+      busy = null;
+      own = '';
+      lastBad = '';
+      input.value = '';
+      step = mode === 'host' ? 'show' : 'scan';
+    };
+    const begin = () => {
+      if (mode === 'host') void startHost();
+      else update();
+    };
+    const restart = () => {
+      const p = peer;
+      peer = null;
+      p?.close();
+      reset();
+      note = null;
+      begin();
     };
     const watch = (p: NetPeer) => {
       p.events = {
@@ -179,93 +473,128 @@ export function connectPanel(name: string, mode: 'host' | 'join'): Promise<NetPe
         onClose: (reason) => {
           if (p !== peer) return;
           peer = null;
-          busy = false;
-          if (reason !== 'local') say(CLOSE_TEXT[reason] || 'З’єднання закрито.');
-          if (mode === 'host') void startHost();
-          else layout();
+          reset();
+          note = { text: CLOSE_TEXT[reason] || 'З’єднання закрито.', error: true };
+          begin();
         },
       };
     };
-    const connecting = () => {
-      say('З’єднуємо…');
-      timeout = window.setTimeout(() => say('Не з’єднується. Перевірте, що обидва пристрої в одній Wi-Fi мережі, і спробуйте ще раз.'), CONNECT_TIMEOUT);
-    };
     const startHost = async () => {
-      busy = true;
-      say('Готуємо запрошення…');
-      layout();
+      busy = 'making';
+      update();
       try {
         const r = await NetPeer.host(name);
         if (closed) return r.peer.close();
         peer = r.peer;
         watch(peer);
-        showCode(r.code);
-        busy = false;
-        say(textMode ? 'Надішліть код другу й вставте його відповідь.' : 'Покажіть код другу (дотик — більше), потім наведіть камеру на його відповідь.');
+        own = r.code;
       } catch (e) {
-        say(`Помилка: ${e instanceof Error ? e.message : String(e)}`);
-        busy = false;
+        late = true;
+        note = { text: `Помилка: ${e instanceof Error ? e.message : String(e)}`, error: true };
       }
-      layout();
+      busy = null;
+      update();
     };
     /** Розпізнаний код (камера чи текст): для господаря — відповідь друга, для гостя — запрошення. */
     const gotCode = async (code: string) => {
-      if (busy || code === lastBad || !needScan()) return;
-      busy = true;
-      layout();
+      if (!scanning() || code === lastBad) return;
+      const bad = codeError(code, mode);
+      if (bad) {
+        // Не той код: камера працює далі.
+        lastBad = code;
+        note = { text: `${bad}.`, error: true };
+        paint();
+        return;
+      }
+      if (mode === 'host' && !peer) return;
+      note = null;
+      busy = mode === 'host' ? 'connecting' : 'making';
+      update();
       try {
-        if (mode === 'host' && peer) {
-          await peer.accept(code);
-          if (closed) return;
-          connecting();
-        } else if (mode === 'join') {
-          say('Готуємо відповідь…');
+        if (mode === 'host') {
+          const p = peer!;
+          await p.accept(code);
+          if (closed || p !== peer) return;
+          timeout = window.setTimeout(() => {
+            late = true;
+            note = { text: T.timeout, error: true };
+            update();
+          }, CONNECT_TIMEOUT);
+        } else {
           const r = await NetPeer.join(name, code);
           if (closed) return r.peer.close();
           peer = r.peer;
           watch(peer);
-          showCode(r.code);
-          say(textMode ? 'Надішліть цей код другу.' : 'Покажіть цей код другу (дотик — більше).');
-          connecting();
+          own = r.code;
+          step = 'show';
+          busy = null;
         }
+        input.value = '';
       } catch (e) {
         if (closed) return;
         lastBad = code;
-        busy = false;
-        say(e instanceof Error ? e.message : String(e));
+        busy = null;
+        note = { text: e instanceof Error ? e.message : String(e), error: true };
       }
-      layout();
+      update();
     };
-    if (mode === 'host') void startHost();
-    else {
-      say(textMode ? 'Вставте код друга, що створив гру.' : 'Наведіть камеру на QR-код друга, що створив гру.');
-      layout();
-    }
-  });
-}
 
-function showBigQr(code: string): void {
-  const back = el('div', 'nfs5-codes-big');
-  const side = Math.floor(Math.min(window.innerWidth, window.innerHeight) * 0.94);
-  const c = qrCanvas(code, side * Math.min(2, window.devicePixelRatio || 1));
-  c.style.width = c.style.height = `${side}px`;
-  back.append(c);
-  const close = () => {
-    window.removeEventListener('keydown', onKey, true);
-    back.remove();
-  };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' && e.key !== 'Enter') return;
-    e.preventDefault();
-    e.stopPropagation();
-    close();
-  };
-  back.addEventListener('click', (e) => {
-    e.stopPropagation();
-    close();
+    // ——— Код текстом ———
+
+    const takeText = (raw: string) => {
+      const v = raw.replace(/\s+/g, '').toUpperCase();
+      input.value = v;
+      lastBad = '';
+      if (v) void gotCode(v);
+      paint();
+    };
+    input.addEventListener('input', () => {
+      // Код вставляють, а не набирають: короткий рядок — ще не код.
+      if (input.value.replace(/\s+/g, '').length > 60) takeText(input.value);
+      else paint();
+    });
+    const pasteCode = async () => {
+      try {
+        takeText(await navigator.clipboard.readText());
+      } catch {
+        input.focus();
+      }
+    };
+    const sendCode = async (share: boolean) => {
+      const code = own;
+      if (share) {
+        await navigator.share({ text: code }).catch(() => {});
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(code);
+      } catch {
+        // Без HTTPS буфера обміну немає — старий спосіб, через поле.
+        const area = el('textarea');
+        area.value = code;
+        root.append(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      note = { text: T.copied, error: false };
+      paint();
+    };
+
+    // Дотики панелі не мають доходити до меню під нею.
+    for (const t of ['pointerdown', 'pointerup', 'click', 'wheel']) root.addEventListener(t, (e) => e.stopPropagation());
+    const onKey = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') done(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    const sizes = new ResizeObserver(() => paint());
+    sizes.observe(root);
+    const notch = new MutationObserver(() => paint());
+    notch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-notch'] });
+
+    begin();
   });
-  window.addEventListener('keydown', onKey, true);
-  document.body.append(back);
 }
 
 /** Помилка камери (getUserMedia) — українською. */
@@ -275,20 +604,4 @@ function cameraError(e: unknown): string {
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'Камеру не знайдено';
   if (name === 'NotReadableError' || name === 'AbortError') return 'Камера зайнята іншою програмою';
   return 'Камера недоступна';
-}
-
-async function sendCode(area: HTMLTextAreaElement, share: boolean): Promise<void> {
-  const text = area.value;
-  if (!text) return;
-  if (share) {
-    await navigator.share({ text }).catch(() => {});
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    area.focus();
-    area.select();
-    document.execCommand('copy');
-  }
 }

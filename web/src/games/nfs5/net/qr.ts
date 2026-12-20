@@ -36,12 +36,17 @@ interface Detector {
 }
 
 /**
- * Розпізнаємо лише квадрат посередині кадру (SCAN_CROP меншої сторони — QR-код друга наводять у центр), зменшений до
- * SCAN_SIZE пікселів: утричі-вчетверо менше роботи, ніж увесь кадр 640 px, а клітинка QR версії 5 у такому квадраті
- * все одно ≥ 4 px, поки код займає хоч половину квадрата.
+ * Розпізнаємо квадрат посередині кадру на всю меншу сторону — рівно те, що показує панель (`object-fit: cover` у
+ * квадраті), зменшений до SCAN_SIZE пікселів. Раніше брали лише 0,8 сторони, зменшеної до 400: густина пікселів та
+ * сама (500 · 0,8), тож дрібний код читається не гірше, а код скраю видимого квадрата — тепер теж.
  */
-const SCAN_SIZE = 400;
-const SCAN_CROP = 0.8;
+const SCAN_SIZE = 500;
+
+/** Квадрат кадру w×h, який видно й сканується: лівий верхній кут, сторона, розмір зменшеного знімка. */
+export function scanSquare(w: number, h: number): { x: number; y: number; side: number; size: number } {
+  const side = Math.min(w, h);
+  return { x: (w - side) / 2, y: (h - side) / 2, side, size: Math.round(Math.min(SCAN_SIZE, side)) };
+}
 /** Пауза між спробами, мс (батарея телефона). */
 const SCAN_EVERY = 150;
 
@@ -72,18 +77,13 @@ export class QrScanner {
       if (this.stopped) return;
       const v = this.video;
       if (v.readyState >= 2 && v.videoWidth) {
-        const side = Math.min(v.videoWidth, v.videoHeight) * SCAN_CROP;
-        const w = Math.round(Math.min(SCAN_SIZE, side));
-        const h = w;
-        if (this.frame.width !== w) {
-          this.frame.width = w;
-          this.frame.height = h;
-        }
+        const { x, y, side, size: w } = scanSquare(v.videoWidth, v.videoHeight);
+        if (this.frame.width !== w) this.frame.width = this.frame.height = w;
         const g = this.frame.getContext('2d', { willReadFrequently: true })!;
-        g.drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, w, h);
+        g.drawImage(v, x, y, side, side, 0, 0, w, w);
         let text: string | null = null;
         if (detector) text = (await detector.detect(this.frame).catch(() => []))[0]?.rawValue ?? null;
-        else if (decode) text = decode(g.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' })?.data ?? null;
+        else if (decode) text = decode(g.getImageData(0, 0, w, w).data, w, w, { inversionAttempts: 'dontInvert' })?.data ?? null;
         if (text && !this.stopped) this.onCode(text);
       }
       if (!this.stopped) this.timer = window.setTimeout(loop, SCAN_EVERY);

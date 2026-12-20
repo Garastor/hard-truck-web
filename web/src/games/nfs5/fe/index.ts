@@ -1477,6 +1477,8 @@ export async function runFrontEnd(
   const stack: ScreenName[] = [];
   let current: ScreenName = 'main';
   let toast: { text: string; until: number } | null = null;
+  /** Малювання поточного екрана (його шрифти, підкладку й кнопки бере панель з'єднання, net/codes.ts). */
+  let painter: ScreenPainter | null = null;
   const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
   /** Імпорт профілю оригіналу: вибір файлу → гравець порту (той самий ім'я — оновлюється). */
   const pickSav = () => {
@@ -1955,6 +1957,7 @@ export async function runFrontEnd(
         menuRoom.destroy();
       },
       view,
+      painter: () => painter,
       text: (id) => strings.get(id),
       fonts: { small: smallFont, tiny: tinyFont, button: listFont },
       openCombo,
@@ -2717,7 +2720,8 @@ export async function runFrontEnd(
         }
       },
     };
-    view.setPainter(new ScreenPainter(prep, strings, net ? net.wrap(name, bind) : bind));
+    painter = new ScreenPainter(prep, strings, net ? net.wrap(name, bind) : bind);
+    view.setPainter(painter);
     if (name === 'newplayer') {
       const box = layout.items.find((i) => i.id === 'NFS5.INPUTBOX');
       const [ix, iy] = (box && layPair(box, 'pos')) ?? [277, 162];

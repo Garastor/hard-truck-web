@@ -90,6 +90,7 @@ export function encodeSignal(s: Signal): string {
 
 export function decodeSignal(code: string): Signal {
   const text = code.replace(/\s+/g, '').toUpperCase();
+  if (/^HT[12]:/.test(text)) throw new SignalError('Це код іншої гри');
   if (!text.startsWith(PREFIX)) throw new SignalError('Це не код мережевої гри');
   const b = fromBase44(text.slice(PREFIX.length));
   let at = 0;
