@@ -143,6 +143,11 @@ export class RemoteView {
     pos.add(this.fade);
   }
 
+  /** Без зіткнень: щойно телепорт чи завелика похибка. */
+  get ghost(): boolean {
+    return this.smooth.ghost;
+  }
+
   /** Зсув показу від ударів, яких пакети ще не підтвердили, м. */
   get pushed(): number {
     let { x, z } = this.fade;

@@ -114,6 +114,13 @@ export class NetSession {
     return (this.links.get(this.host ? id : 0) ?? null)?.rtt ?? null;
   }
 
+  /** Додати до свого годинника — годинник господаря (спільний час сесії), с; null — ще не виміряно. */
+  get clockShift(): number | null {
+    if (this.host) return 0;
+    const c = this.links.get(0)?.clock ?? null;
+    return c === null ? null : c / 1000;
+  }
+
   /** З'єднання з гравцем id (перевірка обриву: `link(1).simulateOutage(9000)`). */
   link(id: number): NetPeer | null {
     return this.links.get(this.host ? id : 0) ?? null;

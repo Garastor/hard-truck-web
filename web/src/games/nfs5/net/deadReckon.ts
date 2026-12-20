@@ -45,6 +45,15 @@ export class RoadGuide implements Guide {
     return i >= 0 ? i : j;
   }
 
+  /** Дорога (`road`) і коло (`lap`) для місця s.pos, куди машина доїхала від стану from. */
+  relocate(from: CarState, s: CarState): void {
+    const { net } = this;
+    if (net.n < 2 || from.road < 0 || from.road >= net.n) return;
+    s.road = from.road;
+    s.road = this.road(s);
+    s.lap = from.lap + this.lapStep(from.road, s.road);
+  }
+
   /** Зміна кола на переході між близькими зрізами i → j: через лінію старту відстань уздовж маршруту перескакує. */
   private lapStep(i: number, j: number): number {
     const { net } = this;

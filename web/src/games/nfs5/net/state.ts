@@ -7,6 +7,7 @@
  * своїми полями машини (ковзання коліс — для слідів і диму).
  */
 import * as THREE from 'three';
+import { emptyMotion, type Car, type CarMotion } from '../physics/car';
 import type { Guide } from './deadReckon';
 
 /** Частота надсилання стану, Гц: щокроку фізики (`STEP` = 1/32 с, physics/car.ts). */
@@ -54,16 +55,21 @@ export interface CarState {
   /** Зріз дороги, якою їде машина (`RoadTracker.at` власника; −1 — невідомо), і коло (`Racer.lap`). */
   road: number;
   lap: number;
+  /** Керування й решта стану фізики: з ними крок рахується далі, як у власника (net/predict.ts). */
+  motion: CarMotion;
+  /** Додати до `time` — спільний час сесії (годинник господаря), с; null — ще не виміряно (net/netRace.ts). */
+  shift: number | null;
 }
 
 /**
  * Пакет кількох машин: тип 3 (1 байт), кількість (1), далі для кожної — номер (1 байт), час її відправника (float64),
  * 12 чисел float32 (позиція, поворот, швидкість, кут коліс, оберти), прапорці й газ (по байту), рискання (int16),
  * на кожне колесо — хід підвіски (int8), ковзання (байт) й оберти (int16), 10 зон пошкоджень (по байту), зріз дороги
- * (uint16, 65535 — невідомо) і коло (int8) — 90 байтів на машину (2,8 КБ/с). Час — у кожної машини свій: господар збирає в один пакет машини різних телефонів (FleetMixer), у кожного —
+ * (uint16, 65535 — невідомо) і коло (int8), далі керування й решта стану фізики (`packMotion`) і зсув до часу сесії
+ * (int32, 0,1 мс) — 128 байтів на машину (4 КБ/с; сім чужих машин — один пакет мережі). Час — у кожної машини свій: господар збирає в один пакет машини різних телефонів (FleetMixer), у кожного —
  * свій годинник. Номер — номер гравця (місце на старті).
  */
-const KIND_FLEET = 3;
+const KIND_FLEET = 4;
 const HEAD = 2;
 const FLOATS = 12;
 const ZONES = 10;
@@ -74,7 +80,11 @@ const AT_SLIP = AT_COMP + 4;
 const AT_OMEGA = AT_SLIP + 4;
 const AT_DAMAGE = AT_OMEGA + 8;
 const AT_ROAD = AT_DAMAGE + ZONES;
-export const CAR_BYTES = AT_ROAD + 3;
+const AT_MOTION = AT_ROAD + 3;
+const AT_SHIFT = AT_MOTION + 34;
+export const CAR_BYTES = AT_SHIFT + 4;
+const NO_SHIFT = -0x80000000;
+const SHIFT_SCALE = 10000;
 const NO_ROAD = 0xffff;
 const CAR = CAR_BYTES;
 /** Масштаби цілих: рискання, рад/с; хід, м; оберти, рад/с. */
@@ -85,6 +95,68 @@ const OMEGA_SCALE = 50;
 /** Ціле з масштабом у межах ±max (не число — 0). */
 function fixed(x: number, scale: number, max: number): number {
   return Math.max(-max, Math.min(max, Math.round(x * scale) || 0));
+}
+
+const NO_ROAD_UNDER = -0x8000;
+/** Прапорці стану фізики (біти 0…11; далі — колеса в повітрі). */
+const MOTION_FLAGS = ['automatic', 'abs', 'traction', 'held', 'finished', 'free', 'stalled', 'fromNeutral', 'shiftUp', 'onGround', 'rearAir'] as const;
+const HANDBRAKE = 1 << 11;
+const WHEEL_AIR = 12;
+
+/** 34 байти: кермо й гальмо (газ — у `CarState.throttle`), коробка, кутові швидкості, прискорення, посадка, навантаження коліс, прапорці. */
+function packMotion(v: DataView, at: number, m: CarMotion): void {
+  const i16 = (o: number, x: number, scale: number) => v.setInt16(at + o, fixed(x, scale, 32767), true);
+  i16(0, m.controls.steer, 32767);
+  i16(2, m.steerUnits, 256);
+  i16(4, m.rates[0], 6000);
+  i16(6, m.rates[1], 6000);
+  i16(8, m.lastLat, 256);
+  i16(10, m.lastLong, 256);
+  i16(12, m.dc4, 16000);
+  i16(14, m.dc8, 16000);
+  i16(16, m.gravityK, 8000);
+  i16(18, m.clearance, 1000);
+  v.setInt16(at + 20, m.road === null || Math.abs(m.road) > 32 ? NO_ROAD_UNDER : fixed(m.road, 1000, 32767), true);
+  let flags = m.controls.handbrake ? HANDBRAKE : 0;
+  MOTION_FLAGS.forEach((k, i) => (flags |= m[k] ? 1 << i : 0));
+  for (let i = 0; i < 4; i++) {
+    flags |= m.wheelAir[i] ? 1 << (WHEEL_AIR + i) : 0;
+    v.setUint8(at + 28 + i, Math.max(0, fixed(m.load[i], 10, 255)));
+  }
+  v.setUint16(at + 22, flags, true);
+  v.setUint8(at + 24, Math.max(0, fixed(m.controls.brake, 255, 255)));
+  v.setInt8(at + 25, fixed(m.gear, 1, 127));
+  v.setUint8(at + 26, Math.max(0, fixed(m.shiftTicks, 1, 255)));
+  v.setUint8(at + 27, Math.max(0, fixed(m.cut, 1, 255)));
+}
+
+function readMotion(v: DataView, at: number, throttle: number, m: CarMotion): void {
+  const i16 = (o: number, scale: number) => v.getInt16(at + o, true) / scale;
+  const c = m.controls;
+  c.steer = i16(0, 32767);
+  c.throttle = throttle;
+  c.brake = v.getUint8(at + 24) / 255;
+  m.steerUnits = i16(2, 256);
+  m.rates[0] = i16(4, 6000);
+  m.rates[1] = i16(6, 6000);
+  m.lastLat = i16(8, 256);
+  m.lastLong = i16(10, 256);
+  m.dc4 = i16(12, 16000);
+  m.dc8 = i16(14, 16000);
+  m.gravityK = i16(16, 8000);
+  m.clearance = i16(18, 1000);
+  const road = v.getInt16(at + 20, true);
+  m.road = road === NO_ROAD_UNDER ? null : road / 1000;
+  const flags = v.getUint16(at + 22, true);
+  c.handbrake = (flags & HANDBRAKE) !== 0;
+  MOTION_FLAGS.forEach((k, i) => (m[k] = (flags & (1 << i)) !== 0));
+  for (let i = 0; i < 4; i++) {
+    m.wheelAir[i] = (flags & (1 << (WHEEL_AIR + i))) !== 0;
+    m.load[i] = v.getUint8(at + 28 + i) / 10;
+  }
+  m.gear = v.getInt8(at + 25);
+  m.shiftTicks = v.getUint8(at + 26);
+  m.cut = v.getUint8(at + 27);
 }
 
 /** Пакет машин; час кожної — s.time (час її відправника). */
@@ -122,6 +194,8 @@ export function packFleet(cars: { id: number; s: CarState }[]): ArrayBuffer {
     for (let i = 0; i < ZONES; i++) v.setUint8(at + AT_DAMAGE + i, Math.max(0, fixed(s.damage[i], 1, 100)));
     v.setUint16(at + AT_ROAD, s.road >= 0 && s.road < NO_ROAD ? s.road : NO_ROAD, true);
     v.setInt8(at + AT_ROAD + 2, fixed(s.lap, 1, 127));
+    packMotion(v, at + AT_MOTION, s.motion);
+    v.setInt32(at + AT_SHIFT, s.shift === null ? NO_SHIFT : fixed(s.shift, SHIFT_SCALE, 0x7fffffff), true);
   }
   return buf;
 }
@@ -160,6 +234,9 @@ export function readFleet(buf: ArrayBuffer, each: (id: number, s: CarState) => v
     const road = v.getUint16(at + AT_ROAD, true);
     s.road = road === NO_ROAD ? -1 : road;
     s.lap = v.getInt8(at + AT_ROAD + 2);
+    readMotion(v, at + AT_MOTION, s.throttle, s.motion);
+    const shift = v.getInt32(at + AT_SHIFT, true);
+    s.shift = shift === NO_SHIFT ? null : shift / SHIFT_SCALE;
     if (Number.isFinite(s.time + s.pos.x + s.pos.y + s.pos.z + s.quat.w + s.vel.x + s.vel.y + s.vel.z + s.steer + s.rpm)) each(v.getUint8(at), s);
   }
   return true;
@@ -227,7 +304,7 @@ export class RemoteTrack {
   private offsetCount = 0;
   private offsetAt = 0;
   /** Місцевий час мінус час відправника (найменший за вікно — найшвидший шлях пакета). */
-  private offset: number | null = null;
+  offset: number | null = null;
   /** Місцевий час останнього пакета. */
   lastHeard = -Infinity;
   /** Скільки секунд показ (останній `sample`) іде далі за останній пакет; 0 — між відомими станами. */
@@ -310,7 +387,28 @@ export class RemoteTrack {
 
 export function emptyState(): CarState {
   return { time: 0, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), vel: new THREE.Vector3(), steer: 0, rpm: 0, yawRate: 0, throttle: 0,
-    comp: new Float32Array(4), slip: new Float32Array(4), omega: new Float32Array(4), damage: new Float32Array(ZONES), flags: 0, road: -1, lap: 0 };
+    comp: new Float32Array(4), slip: new Float32Array(4), omega: new Float32Array(4), damage: new Float32Array(ZONES), flags: 0, road: -1, lap: 0, motion: emptyMotion(), shift: null };
+}
+
+/** Стан машини c для пакета (дорогу, коло й зсув годинника ставить NetRace). */
+export function fillState(s: CarState, c: Car, time: number): void {
+  s.time = time;
+  s.pos.set(c.pos[0], c.pos[1], c.pos[2]);
+  s.quat.set(c.q[0], c.q[1], c.q[2], c.q[3]);
+  s.vel.set(c.vel[0], c.vel[1], c.vel[2]);
+  s.steer = c.steerAngle;
+  s.rpm = c.rpm;
+  s.yawRate = c.yawRate;
+  s.throttle = c.controls.throttle;
+  s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0) | (c.placed & 1 ? FLAG_PLACED : 0);
+  c.wheels.forEach((w, i) => {
+    s.comp[i] = w.compression;
+    s.slip[i] = w.contact ? w.slip : 0;
+    s.omega[i] = w.omega;
+    if (w.contact) s.flags |= FLAG_WHEEL << i;
+  });
+  c.getMotion(s.motion);
+  if (c.damage) s.damage.set(c.damage.visualZones());
 }
 
 export function copyState(out: CarState, s: CarState): void {
@@ -329,6 +427,23 @@ export function copyState(out: CarState, s: CarState): void {
   out.flags = s.flags;
   out.road = s.road;
   out.lap = s.lap;
+  copyMotion(out.motion, s.motion);
+  out.shift = s.shift;
+}
+
+function copyMotion(out: CarMotion, m: CarMotion): void {
+  const { controls, rates, load, wheelAir } = out;
+  Object.assign(out, m);
+  out.controls = Object.assign(controls, m.controls);
+  out.rates = rates;
+  out.load = load;
+  out.wheelAir = wheelAir;
+  for (let i = 0; i < 4; i++) {
+    load[i] = m.load[i];
+    wheelAir[i] = m.wheelAir[i];
+  }
+  rates[0] = m.rates[0];
+  rates[1] = m.rates[1];
 }
 
 /** Зайва відстань між сусідніми станами понад проїхане за цей час — переставлено (двічі за розрив: прапорець той самий), м. */

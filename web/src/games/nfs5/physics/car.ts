@@ -86,6 +86,50 @@ export interface WheelState {
   locked: boolean;
 }
 
+/**
+ * Решта стану руху, крім місця, повороту, швидкості, рискання, обертів двигуна й кута коліс: з нею крок фізики йде далі
+ * так само, як у власника машини (мережева гра: передбачення чужої машини, net/predict.ts).
+ */
+export interface CarMotion {
+  controls: CarControls;
+  steerUnits: number;
+  gear: number;
+  shiftTicks: number;
+  shiftUp: boolean;
+  fromNeutral: boolean;
+  cut: number;
+  /** Кінематика: тангаж і крен, об/с; тверде тіло (`free`): ω навколо x і z світу, рад/с. */
+  rates: [number, number];
+  lastLat: number;
+  lastLong: number;
+  dc4: number;
+  dc8: number;
+  gravityK: number;
+  clearance: number;
+  /** Дорога під машиною минулого тіку відносно `pos.y`, м; null — не було. */
+  road: number | null;
+  load: [number, number, number, number];
+  wheelAir: [boolean, boolean, boolean, boolean];
+  automatic: boolean;
+  abs: boolean;
+  traction: boolean;
+  held: boolean;
+  finished: boolean;
+  free: boolean;
+  stalled: boolean;
+  onGround: boolean;
+  rearAir: boolean;
+}
+
+export function emptyMotion(): CarMotion {
+  return {
+    controls: { steer: 0, throttle: 0, brake: 0, handbrake: false }, steerUnits: 0, gear: 1, shiftTicks: 0, shiftUp: true, fromNeutral: false, cut: 0,
+    rates: [0, 0], lastLat: 0, lastLong: 0, dc4: 0, dc8: 0, gravityK: 1, clearance: 0, road: null, load: [0, 0, 0, 0],
+    wheelAir: [false, false, false, false], automatic: true, abs: true, traction: true, held: false, finished: false, free: false, stalled: false,
+    onGround: true, rearAir: false,
+  };
+}
+
 type Quat = [number, number, number, number];
 
 /** Кватерніон з ортонормованого базису (стовпці — осі x, y, z тіла у світі). */
@@ -1042,6 +1086,86 @@ export class Car {
     this.yaw += this.yawRate * dt;
     this.pitch = this.roll = 0;
     this.orient();
+  }
+
+  /** Записати решту стану руху в m. */
+  getMotion(m: CarMotion): void {
+    Object.assign(m.controls, this.controls);
+    m.steerUnits = this.steerUnits;
+    m.gear = this.gear;
+    m.shiftTicks = this.shiftTicks;
+    m.shiftUp = this.shiftDir > 0;
+    m.fromNeutral = this.fromNeutral;
+    m.cut = this.cut;
+    m.rates[0] = this.free ? this.omega[0] : this.pitchRate;
+    m.rates[1] = this.free ? this.omega[2] : this.rollRate;
+    m.lastLat = this.lastLat;
+    m.lastLong = this.lastLong;
+    m.dc4 = this.dc4;
+    m.dc8 = this.dc8;
+    m.gravityK = this.gravityK;
+    m.clearance = this.clearance;
+    m.road = this.roadPrev === null ? null : this.roadPrev - this.pos[1];
+    for (let i = 0; i < 4; i++) {
+      m.load[i] = this.wheels[i].load;
+      m.wheelAir[i] = this.wheelAir[i];
+    }
+    m.automatic = this.automatic;
+    m.abs = this.abs;
+    m.traction = this.traction;
+    m.held = this.held;
+    m.finished = this.finished;
+    m.free = this.free;
+    m.stalled = this.stalled;
+    m.onGround = this.onGround;
+    m.rearAir = this.rearAir;
+  }
+
+  /**
+   * Продовжити з чужого стану: `pos`, `q`, `vel`, `yawRate`, `rpm`, `steerAngle` уже записано, решта — з m.
+   * `far` — машина не там, де була: грані дороги під колесами шукати заново.
+   */
+  setMotion(m: CarMotion, far: boolean): void {
+    Object.assign(this.controls, m.controls);
+    this.steerUnits = m.steerUnits;
+    this.gear = m.gear;
+    this.shiftTicks = m.shiftTicks;
+    this.shiftDir = m.shiftUp ? 1 : -1;
+    this.fromNeutral = m.fromNeutral;
+    this.cut = m.cut;
+    this.free = m.free;
+    this.pitchRate = m.free ? 0 : m.rates[0];
+    this.rollRate = m.free ? 0 : m.rates[1];
+    this.omega[0] = m.free ? m.rates[0] : 0;
+    this.omega[1] = m.free ? this.yawRate : 0;
+    this.omega[2] = m.free ? m.rates[1] : 0;
+    this.anglesFromQuat();
+    this.lastLat = m.lastLat;
+    this.lastLong = m.lastLong;
+    this.dc4 = m.dc4;
+    this.dc8 = m.dc8;
+    this.gravityK = m.gravityK;
+    this.clearance = m.clearance;
+    this.roadPrev = m.road === null ? null : m.road + this.pos[1];
+    for (let i = 0; i < 4; i++) {
+      this.wheels[i].load = m.load[i];
+      this.wheelAir[i] = m.wheelAir[i];
+    }
+    this.automatic = m.automatic;
+    this.abs = m.abs;
+    this.traction = m.traction;
+    this.held = this.wasHeld = m.held;
+    this.finished = m.finished;
+    this.stalled = m.stalled;
+    this.onGround = m.onGround;
+    this.rearAir = m.rearAir;
+    this.airTime = this.overturnLeft = this.lostTime = 0;
+    this.needsReset = false;
+    if (far) {
+      for (const c of this.surf) c.elem = -1;
+      this.centre.elem = -1;
+      this.base.known = false;
+    }
   }
 
   /** Осі кузова у світі: ліво, вгору, уперед. */
