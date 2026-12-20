@@ -37,6 +37,8 @@ export interface Racer {
   lapsDone: number;
   /** Машина іншого гравця мережевої гри (net/netRace.ts): без водія й кроку фізики — стан ставить мережа. */
   remote?: boolean;
+  /** Місце машини з мережі на маршруті й коло — за даними її власника (null — ще невідомо, рахувати тут). */
+  place?: { at: number; s: number; lap: number } | null;
   /** Без зіткнень з іншими машинами (мережа: «зіткнення — вимк.», гравець вийшов). */
   ghost?: boolean;
 }
@@ -151,6 +153,12 @@ export class Race {
     const c = r.car;
     const p = this.path;
     const prev = r.at;
+    if (r.remote && r.place) {
+      r.at = r.place.at;
+      r.lap = r.place.lap;
+      r.progress = r.lap * this.length + r.place.s - this.s0;
+      return;
+    }
     const road = this.locate?.(r) ?? null;
     r.at = road ? road.at : p.nearest(c.pos[0], c.pos[1], c.pos[2], first ? -1 : r.at, 30);
     if (first && p.loop) {
@@ -208,7 +216,8 @@ export class Race {
         r.lapStart = this.raceTime;
       }
       if (lapNo > r.lapsDone) r.lapsDone = lapNo;
-      if (r.progress >= this.laps * this.length - (this.path.loop ? 0 : 5)) {
+      // Фініш машини з мережі — лише з повідомлення власника (net/netRace.ts): без пакетів її показ міг заїхати за лінію.
+      if (!r.remote && r.progress >= this.laps * this.length - (this.path.loop ? 0 : 5)) {
         r.finish = this.raceTime;
         if (r.player) r.car.finished = true;
       }

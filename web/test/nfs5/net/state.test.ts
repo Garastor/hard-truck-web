@@ -20,11 +20,11 @@ function state(t: number, x: number, vx = 0): CarState {
 }
 
 describe('пакети машин мережевої гри NFS5', () => {
-  it('пакет кількох машин розбирається без втрат (87 байтів на машину, 8 машин — в одному пакеті мережі)', () => {
+  it('пакет кількох машин розбирається без втрат (90 байтів на машину, 8 машин — в одному пакеті мережі)', () => {
     const cars = [{ id: 0, s: state(10.5, 3, 20) }, { id: 5, s: state(10.6, -7, -1) }];
     const buf = packFleet(cars);
     expect(buf.byteLength).toBe(2 + CAR_BYTES * 2);
-    expect(CAR_BYTES).toBe(87);
+    expect(CAR_BYTES).toBe(90);
     expect(2 + CAR_BYTES * 8).toBeLessThan(1200);
     const back = unpackFleet(buf)!;
     expect(back.map((c) => c.id)).toEqual([0, 5]);

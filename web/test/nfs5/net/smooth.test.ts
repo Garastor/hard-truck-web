@@ -1,29 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { Path, type PathPoint } from '../../../src/games/nfs5/race/driver';
-import { PathGuide } from '../../../src/games/nfs5/net/deadReckon';
+import { RoadGuide } from '../../../src/games/nfs5/net/deadReckon';
 import { CORRECT_TIME, Smoother, SNAP_DIST } from '../../../src/games/nfs5/net/smooth';
 import { emptyState, RemoteTrack, type CarState } from '../../../src/games/nfs5/net/state';
+import { lineNet } from './remoteSim';
 import { LAG_DEFAULT, LagSim, parseLag } from '../../../src/games/nfs5/net/lagSim';
 
 const STEP = 1 / 32;
 
 /** Пряма вздовж +z, точка кожні 5 м. */
-function straight(n = 100): Path {
-  const pts: PathPoint[] = [];
-  for (let i = 0; i < n; i++) pts.push({ x: 0, y: 0, z: i * 5, sx: -1, sz: 0, half: 6 });
-  return new Path(pts, false);
-}
+const straight = (n = 100) => lineNet(Array.from({ length: n }, (_, i) => ({ x: 0, y: 0, z: i * 5 })));
 
 /** Коло радіуса R навколо початку, проти годинникової (у площині XZ), замкнене. */
-function circle(R: number, n = 180): Path {
-  const pts: PathPoint[] = [];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    pts.push({ x: R * Math.cos(a), y: 0, z: R * Math.sin(a), sx: Math.cos(a), sz: Math.sin(a), half: 6 });
-  }
-  return new Path(pts, true);
-}
+const circle = (R: number, n = 180) =>
+  lineNet(Array.from({ length: n }, (_, i) => ({ x: R * Math.cos((i / n) * Math.PI * 2), y: 0, z: R * Math.sin((i / n) * Math.PI * 2) })), true);
 
 function car(t: number, x: number, z: number, vx: number, vz: number, yaw = Math.atan2(vx, vz)): CarState {
   const s = emptyState();
@@ -41,7 +31,7 @@ const yawOf = (q: THREE.Quaternion) => {
 
 describe('мережева гра NFS5: машина без пакетів і згладжування', () => {
   it('без пакетів машина їде далі вздовж траси — з тим самим зсувом убік, курс вирівнюється', () => {
-    const g = new PathGuide(straight());
+    const g = new RoadGuide(straight());
     const out = emptyState();
     // 20 м/с уздовж траси, 1,5 м убік, курс скошений на 0,3 рад.
     expect(g.follow(car(0, 1.5, 50, 0, 20, 0.3), 1, out)).toBe(true);
@@ -53,7 +43,7 @@ describe('мережева гра NFS5: машина без пакетів і з
 
   it('у повороті машина повертає разом із трасою', () => {
     const R = 100;
-    const g = new PathGuide(circle(R));
+    const g = new RoadGuide(circle(R));
     const out = emptyState();
     // На колі в точці кута 0 рух проти годинникової — напрямок +z; 25 м/с, 2 с → дуга 50 м.
     expect(g.follow(car(0, R, 0, 0, 25), 2, out)).toBe(true);
@@ -66,16 +56,19 @@ describe('мережева гра NFS5: машина без пакетів і з
   });
 
   it('стоїть, далеко від траси чи розвертається — траса не веде', () => {
-    const g = new PathGuide(straight());
+    const g = new RoadGuide(straight());
     const out = emptyState();
     expect(g.follow(car(0, 0, 50, 0, 0.5), 1, out)).toBe(false);
     expect(g.follow(car(0, 40, 50, 0, 20), 1, out)).toBe(false);
-    expect(g.follow(car(0, 0, 50, 0, -20), 1, out)).toBe(false);
+    expect(g.follow(car(0, 0, 50, 0, -20, 0), 1, out)).toBe(false);
+    // Проти напрямку заїзду — теж їде дорогою.
+    expect(g.follow(car(0, 0, 50, 0, -20), 1, out)).toBe(true);
+    expect(out.pos.z).toBeCloseTo(30, 1);
   });
 
   it('пакети зникли — машина не завмирає через 0,3 с, а їде далі (до 2 с)', () => {
     const tr = new RemoteTrack();
-    const g = new PathGuide(straight());
+    const g = new RoadGuide(straight());
     const out = emptyState();
     for (let i = 0; i <= 32; i++) tr.push(car(i / 32, 0, 10 + i * (20 / 32), 0, 20), 100 + i / 32);
     // Останній пакет: z = 30 на 1 с; місцевий годинник на 100 с попереду, показ запізнюється на 0,1 с →

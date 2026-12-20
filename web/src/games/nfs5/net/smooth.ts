@@ -40,8 +40,11 @@ export class Smoother {
     this.ghostLeft = 0;
   }
 
-  /** Крок dt: target — стан з мережі на цей момент; out — що показати. Повертає true, якщо був телепорт. */
-  step(target: CarState, dt: number, out: CarState): boolean {
+  /**
+   * Крок dt: target — стан з мережі на цей момент; out — що показати; placed — машину щойно переставили (повернення
+   * на дорогу): одразу на нове місце, хоч би й близьке. Повертає true, якщо був телепорт.
+   */
+  step(target: CarState, dt: number, out: CarState, placed = false): boolean {
     let snapped = false;
     if (this.started) {
       // Очікуване — з попереднього місця за швидкістю (середня з двох станів); решта — стрибок. Саме за швидкістю,
@@ -52,7 +55,7 @@ export class Smoother {
       this.tmpQ.copy(target.quat).invert().premultiply(this.lastQ);
       const turn = 2 * Math.acos(Math.min(1, Math.abs(this.tmpQ.w)));
       if (turn > TURN_JUMP) this.qErr.multiply(this.tmpQ);
-      if (this.err.length() > SNAP_DIST) {
+      if (placed || this.err.length() > SNAP_DIST) {
         this.err.set(0, 0, 0);
         this.qErr.identity();
         this.ghostLeft = GHOST_AFTER_SNAP;

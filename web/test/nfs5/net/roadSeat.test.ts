@@ -7,11 +7,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as THREE from 'three';
 import { STEP } from '@nfs5/physics/car';
-import { Path, type PathPoint } from '@nfs5/race/driver';
 import type { RoadUnder } from '@nfs5/net/roadSeat';
 import { RemoteView } from '@nfs5/net/remoteView';
 import { emptyState, type CarState } from '@nfs5/net/state';
-import { GAME, GEO, play, ride, Stat, wheelGaps } from './remoteSim';
+import { GAME, GEO, lineNet, play, ride, Stat, wheelGaps } from './remoteSim';
 
 const R = GEO.wheelRadius;
 
@@ -29,10 +28,8 @@ function road(...layers: ((x: number, z: number) => number)[]): RoadUnder {
 }
 
 /** Вісь траси вздовж +z з висотою axis(z) — навмисно не така, як полотно. */
-function axis(y: (z: number) => number, n = 200): Path {
-  const pts: PathPoint[] = [];
-  for (let i = 0; i < n; i++) pts.push({ x: 0, y: y(i * 10), z: i * 10, sx: -1, sz: 0, half: 6 });
-  return new Path(pts, false);
+function axis(y: (z: number) => number, n = 200) {
+  return lineNet(Array.from({ length: n }, (_, i) => ({ x: 0, y: y(i * 10), z: i * 10 })));
 }
 
 /** Машина на полотні f у (x, z), курс +z, 25 м/с. */
@@ -196,7 +193,7 @@ describe.skipIf(!existsSync(join(GAME, 'Track/alps.crp')))('мережева г�
     r.states.forEach((s, i) => {
       if (!r.air[i]) wheelGaps(r.ground, s).forEach((d) => own.add(d));
     });
-    const view = new RemoteView(r.path, r.ground, GEO);
+    const view = new RemoteView(r.net, r.ground, GEO);
     const st = new Stat();
     let falseAir = 0;
     play(r, { delay: 0.08, jitter: 0.06, drop: 0.1, every: 4, gap: 0.8 }, (s, now) => view.track.push(s, now), (now) => view.step(now, STEP), (s, i) => {
