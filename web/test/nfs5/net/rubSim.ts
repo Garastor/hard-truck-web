@@ -16,7 +16,8 @@ import { SliceDriver, type Path } from '@nfs5/race/driver';
 import type { RoadNet } from '@nfs5/race/roadTracker';
 import { NetHits, type HitMessage } from '@nfs5/net/netHits';
 import { RemoteView } from '@nfs5/net/remoteView';
-import { emptyState, type CarState } from '@nfs5/net/state';
+import { SimView, Trail } from '@nfs5/net/simView';
+import { emptyState, fillState, type CarState } from '@nfs5/net/state';
 import { GAME, GEO, lineNet, rng, Stat, type Net } from './remoteSim';
 
 const HALF = 8;
@@ -94,6 +95,8 @@ export interface Shown {
   got: number;
   same: number;
   x: number; z: number; tx: number; tz: number;
+  /** Похибка проти справжнього місця В ЦЮ МИТЬ, м, і курсу, °; зайвий рух показу за крок, м. */
+  live: number; turn: number; extra: number;
 }
 
 const DEEP = 0.15;
@@ -111,7 +114,8 @@ interface Phone {
   i: number;
   own: RubCar[];
   hits: NetHits;
-  view: Map<number, RemoteView>;
+  view: Map<number, RemoteView | SimView>;
+  trails: Trail[];
   seen: Map<number, Car>;
 }
 
@@ -132,7 +136,8 @@ function makeCar(road: Road, c: { s: number; lat: number; v: number; back?: bool
 
 /** Проїзд sec секунд; from — з якого часу міряти. */
 export function rub(road: Road, cars: RubCar[], sec: number, net: Net | null, from = 1, seed = 11,
-  kick?: (t: number, cars: Map<number, Car>, seen: (who: number, other: number) => Car) => void): RubResult {
+  kick?: (t: number, cars: Map<number, Car>, seen: (who: number, other: number) => Car) => void, mode: 'view' | 'sim' = 'view',
+  each?: (t: number, cars: Map<number, Car>) => void): RubResult {
   const rand = rng(seed);
   let now = 0;
   let mail: { at: number; run: () => void }[] = [];
@@ -141,18 +146,20 @@ export function rub(road: Road, cars: RubCar[], sec: number, net: Net | null, fr
   const history = new Map(cars.map((c) => [c.id, [] as CarState[]]));
   const phones: Phone[] = [...new Set(cars.map((c) => c.phone))].map((i) => ({
     i, own: cars.filter((c) => c.phone === i), view: new Map(), seen: new Map(),
+    trails: cars.filter((c) => c.phone === i).map((c) => new Trail(c.id)),
     hits: new NetHits((m) => {
       const copy = JSON.parse(JSON.stringify(m)) as HitMessage;
       const to = phones.find((p) => p.own.some((c) => c.id === m.to))!;
       mail.push({ at: now + (net?.delay ?? 0.004), run: () => void to.hits.receive(now, copy, real.get(m.to)!) });
-    }),
+    }, mode === 'sim'),
   }));
   for (const p of phones)
     for (const c of cars)
       if (c.phone !== p.i) {
         const car = makeCar(road, c);
         car.damage = new SeenDamage();
-        p.view.set(c.id, new RemoteView(road.net, road.ground, car.p.geo));
+        p.view.set(c.id, mode === 'view' ? new RemoteView(road.net, road.ground, car.p.geo)
+          : new SimView(car.p, new SeenDamage(), { ground: road.ground, walls: road.walls, net: road.net, trails: p.trails }, false));
         p.seen.set(c.id, car);
       }
   const place = (c: Car): Place => {
@@ -170,7 +177,7 @@ export function rub(road: Road, cars: RubCar[], sec: number, net: Net | null, fr
     for (const m of due) m.run();
     for (const p of phones) {
       for (const [id, v] of p.view) {
-        const s = v.step(now, STEP), c = p.seen.get(id)!;
+        const s = v instanceof SimView ? v.step(now, STEP, 0) : v.step(now, STEP), c = p.seen.get(id)!;
         if (!s) continue;
         c.pos[0] = s.pos.x; c.pos[1] = s.pos.y; c.pos[2] = s.pos.z;
         c.q = [s.quat.x, s.quat.y, s.quat.z, s.quat.w];
@@ -211,14 +218,16 @@ export function rub(road: Road, cars: RubCar[], sec: number, net: Net | null, fr
       }
       // Машини одного телефона — як у гонці (еталон: усі машини на одному).
       for (let i = 0; i < p.own.length; i++) for (let j = i + 1; j < p.own.length; j++) collideCarPair(real.get(p.own[i].id)!, real.get(p.own[j].id)!, road.ground, road.walls);
+      for (const t of p.trails) t.push(now + STEP, real.get(t.id)!);
       p.hits.step(now, p.own.map((c) => ({ id: c.id, car: real.get(c.id)! })),
-        [...p.view].filter(([id]) => p.view.get(id)!.track.latest && id >= 0).map(([id, view]) => ({ id, car: p.seen.get(id)!, view, ghost: view.smooth.ghost })));
+        [...p.view].filter(([id]) => p.view.get(id)!.track.latest && id >= 0).map(([id, view]) => ({ id, car: p.seen.get(id)!, view, ghost: view instanceof SimView ? view.ghost : view.smooth.ghost })));
     }
+    each?.(now, real);
     if (now < from) continue;
     for (const p of phones)
       for (const [id, v] of p.view) {
         const c = p.seen.get(id)!, h = history.get(id)!;
-        const f = v.raw.time / STEP, i = Math.max(0, Math.floor(f + 1e-6)), a = h[i], b = h[i + 1] ?? a;
+        const f = v.raw.time / STEP, i = Math.max(0, Math.floor(f + 1e-6)), a = h[i] ?? (v instanceof SimView ? state(real.get(id)!, now + STEP, road) : undefined), b = h[i + 1] ?? a;
         if (!a) continue;
         const u = Math.min(1, Math.max(0, f - i));
         const tx = a.pos.x + (b.pos.x - a.pos.x) * u, tz = a.pos.z + (b.pos.z - a.pos.z) * u;
@@ -232,8 +241,15 @@ export function rub(road: Road, cars: RubCar[], sec: number, net: Net | null, fr
           for (const q of [x, y]) q.half = [q.half[0] - DEEP / 2, q.half[1], q.half[2] - DEEP / 2];
           return !!contact(x, y);
         });
-        const row: Shown = { t: now, phone: p.i, id, err: Math.hypot(ex, ez), along: ex * fx + ez * fz, side: ex * -fz + ez * fx, jump, inside,
-          off: v.pushed, vel: Math.hypot(c.vel[0] - v.raw.vel.x, c.vel[2] - v.raw.vel.z), smooth: v.smooth.error, ahead: v.track.ahead, ghost: v.smooth.ghost,
+        const live = real.get(id)!, key2 = `${key}:live`, w = last.get(key2);
+        // Старий показ порівнюємо з рухом, який він показує (у минулому), новий — з рухом зараз.
+        const mx = v instanceof SimView ? live.pos[0] : tx, mz = v instanceof SimView ? live.pos[2] : tz;
+        const extra = w ? Math.hypot(c.pos[0] - w[0] - (mx - w[2]), c.pos[2] - w[1] - (mz - w[3])) : 0;
+        last.set(key2, [c.pos[0], c.pos[2], mx, mz]);
+        const row: Shown = { live: Math.hypot(c.pos[0] - live.pos[0], c.pos[2] - live.pos[2]), extra,
+          turn: (Math.abs(Math.atan2(Math.sin(c.yaw - live.yaw), Math.cos(c.yaw - live.yaw))) * 180) / Math.PI,
+          t: now, phone: p.i, id, err: Math.hypot(ex, ez), along: ex * fx + ez * fz, side: ex * -fz + ez * fx, jump, inside,
+          off: v instanceof SimView ? 0 : v.pushed, vel: Math.hypot(c.vel[0] - v.raw.vel.x, c.vel[2] - v.raw.vel.z), smooth: v instanceof SimView ? v.error : v.smooth.error, ahead: v instanceof SimView ? v.age : v.track.ahead, ghost: v instanceof SimView ? v.ghost : v.smooth.ghost,
           ...p.hits.stats, x: c.pos[0], z: c.pos[2], tx, tz };
         rows.push(row);
         out.err.add(row.err);
@@ -246,11 +262,8 @@ export function rub(road: Road, cars: RubCar[], sec: number, net: Net | null, fr
 
 function state(c: Car, time: number, road: Road): CarState {
   const s = emptyState();
-  s.time = time;
-  s.pos.set(c.pos[0], c.pos[1], c.pos[2]);
-  s.quat.set(c.q[0], c.q[1], c.q[2], c.q[3]);
-  s.vel.set(c.vel[0], c.vel[1], c.vel[2]);
-  s.yawRate = c.yawRate;
+  fillState(s, c, time);
+  s.shift = 0;
   s.road = road.path.nearest(c.pos[0], c.pos[1], c.pos[2]);
   return s;
 }
@@ -298,4 +311,23 @@ export function scenes(): { name: string; road: Road; cars: RubCar[]; sec: numbe
     rubber(line, { id: 2, phone: 2, other: 1, s: 60, lat: 2.6, push: 1.5, lead: false, sec: 15 })] });
   out.push({ name: 'бот господаря, 15 с', road: line, cars: pair(line, 15, true), sec: 20 });
   return out;
+}
+
+export interface Crash { name: string; road: Road; cars: RubCar[]; sec: number; kick?: Parameters<typeof rub>[6] }
+
+/** Удари й натовп (порівняння показів, net/simView.ts). */
+export function crashes(): Crash[] {
+  const line = flatRoad(0), turn = flatRoad(150);
+  const free = (id: number, s: number, lat: number, v: number, o: Partial<RubCar> = {}): RubCar => ({ id, phone: id, s, lat, v, coast: true, aim: () => ({ lat, v }), ...o });
+  return [
+    { name: 'таран у борт 12 м/с', road: line, sec: 6, cars: [free(0, 60, -3, 30), free(1, 60, 2, 30)],
+      kick: (t, c) => { if (Math.abs(t - 2) < 0.01) c.get(0)!.vel[0] += 12; } },
+    { name: 'таран ззаду 15 м/с', road: line, sec: 6, cars: [free(0, 30, 0, 45), free(1, 72, 0.3, 30)] },
+    { name: 'лобовий 2×25 м/с', road: line, sec: 6, cars: [free(0, 30, 0, 25), free(1, 192, 0.4, 25, { back: true })] },
+    { name: 'натовп, 8 машин', road: turn, sec: 30, cars: Array.from({ length: 8 }, (_, id) => ({
+      id, phone: id, s: 60 + 6 * Math.floor(id / 2), lat: id % 2 ? 1.2 : -1.2, v: 30,
+      // Кожен тісниться до середини дороги, швидкості міняються — удари звідусіль.
+      aim: (_me: Place, _seen: Map<number, Place>, t: number) => ({ lat: 2.5 * Math.sin(t * 0.7 + id * 2.1), v: 30 + 5 * Math.sin(t * 0.9 + id * 1.7) }),
+    })) },
+  ];
 }

@@ -14,7 +14,6 @@ import type { Car } from '../physics/car';
 import { applyHit, collideCars, contact, hitBody, newHitBody, separate, storeBody } from '../physics/carHit';
 import { Damage } from '../physics/damage';
 import type { NetMessage } from './peer';
-import type { RemoteView } from './remoteView';
 
 /** Свій удар об цю машину був не раніше — отриманий той самий, не рахувати, с. */
 export const OWN_WINDOW = 0.7;
@@ -40,7 +39,7 @@ export type HitMessage = Extract<NetMessage, { t: 'hit' }>;
 export interface HitRemote {
   id: number;
   car: Car;
-  view: Pick<RemoteView, 'impulse'>;
+  view: { impulse(dvx: number, dvz: number, dx: number, dz: number, dw?: number): void };
   /** Зараз без зіткнень. */
   ghost: boolean;
 }
@@ -68,7 +67,13 @@ export class NetHits {
   /** Налагодження: свої удари, отримані й відкинуті як ті самі. */
   readonly stats = { own: 0, got: 0, same: 0 };
 
-  constructor(private readonly send: (m: HitMessage) => void) {}
+  /**
+   * live — чужі машини показано там, де вони зараз (net/simView.ts): дотик обидва телефони бачать водночас, і кожен
+   * рахує свою половину сам. Слабкий отриманий дотик тоді зайвий: друг торкнувся, а тут між машинами сантиметри —
+   * застосований із запізненням, він лише розводив би розрахунки двох телефонів. Сильний удар, якого тут не видно,
+   * рахується, як завжди.
+   */
+  constructor(private readonly send: (m: HitMessage) => void, private readonly live = false) {}
 
   private pair(mine: number, other: number): Pair {
     const k = mine * 256 + other;
@@ -140,7 +145,7 @@ export class NetHits {
     b.pos[0] += mx;
     b.pos[2] += mz;
     b.vel[1] = vy;
-    if (mx || mz || h) r.view.impulse(dvx, dvz, mx, mz);
+    if (mx || mz || h) r.view.impulse(dvx, dvz, mx, mz, B.omega[1] - w);
     if (!h) return;
     if (now - p.burstAt >= SEND_EVERY) {
       p.burstAt = now;
@@ -166,6 +171,10 @@ export class NetHits {
     if (!v.every(Number.isFinite)) return false;
     const p = this.pair(m.to, m.from);
     const dv = Math.hypot(v[0], v[1]);
+    if (this.live && dv < NEW_DV) {
+      this.stats.same++;
+      return false;
+    }
     if (now - p.own < OWN_WINDOW && (dv < NEW_DV || dv < NEW_RATIO * p.ownDv)) {
       this.stats.same++;
       return false;

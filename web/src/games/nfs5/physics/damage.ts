@@ -16,8 +16,8 @@ export class Damage {
   readonly zones = new Float32Array(DAMAGE_ZONES);
   private engineMask: number[];
 
-  constructor(engineLayout = 0) {
-    this.engineMask = engineLayout === 2 ? [1] : engineLayout === 1 ? [5] : [4, 5, 6];
+  constructor(readonly layout = 0) {
+    this.engineMask = layout === 2 ? [1] : layout === 1 ? [5] : [4, 5, 6];
   }
 
   /** Зона за нормаллю (nx, nz — від перешкоди до машини, світ), курсом машини yaw і вертикаллю ny (дах). */

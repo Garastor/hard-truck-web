@@ -10,7 +10,7 @@ import { decodeSignal, encodeSignal, sdpFromSignal, sdpMid, signalFromSdp, Signa
 import type { DrivePaint } from '../driveUrl';
 
 /** Версія протоколу: різні версії порту не з'єднуються (повідомлення гравцям). Коди `NFS5:` іншим іграм не підходять. */
-export const NET_VERSION = 3;
+export const NET_VERSION = 4;
 /** Скільки чекати збору адрес (у локальній мережі — частки секунди), мс. */
 const GATHER_TIMEOUT = 4000;
 /**
@@ -19,13 +19,16 @@ const GATHER_TIMEOUT = 4000;
  * короткого провалу Wi-Fi, якщо з'єднання не закрити; після ICE `failed` — лише нові коди.
  */
 const PING_EVERY = 1000;
+/** Стільки останніх пінгів для різниці годинників. */
+const CLOCK_PINGS = 20;
 export const STALL_AFTER = 3000;
 export const LOST_AFTER = 40000;
 
 export type NetMessage =
   | { t: 'hello'; v: number; name: string }
   | { t: 'ping'; at: number }
-  | { t: 'pong'; at: number }
+  /** Відповідь: той самий at і свій годинник now, мс, — різниця годинників (`NetPeer.clock`). */
+  | { t: 'pong'; at: number; now: number }
   | { t: 'bye' }
   /** Господар — усім: вибір заїзду (екрани creategame, locationMP, settingsMP). */
   | { t: 'setup'; setup: NetSetup }
@@ -147,6 +150,12 @@ export class NetPeer {
   peerName: string | null = null;
   /** Час туди й назад, мс (згладжений). */
   rtt: number | null = null;
+  /**
+   * Годинник друга мінус свій, мс: за пінгом з найменшим часом туди й назад серед останніх CLOCK_PINGS (відповідь — на
+   * середині шляху; довгий шлях — черга в один бік, він бреше). null — ще не виміряно.
+   */
+  clock: number | null = null;
+  private readonly pings: { rtt: number; clock: number }[] = [];
   private ev: NetPeerEvents = {};
   /** Повідомлення, що прийшли, поки ніхто не слухав (екран з'єднання вже закрито, сесія ще не підписалась). */
   private readonly pending: NetMessage[] = [];
@@ -312,11 +321,16 @@ export class NetPeer {
         this.ev.onReady?.(this.peerName);
         return;
       case 'ping':
-        this.send({ t: 'pong', at: m.at });
+        this.send({ t: 'pong', at: m.at, now: performance.now() });
         return;
       case 'pong': {
         const rtt = performance.now() - m.at;
         this.rtt = this.rtt === null ? rtt : this.rtt * 0.7 + rtt * 0.3;
+        if (Number.isFinite(m.now)) {
+          this.pings.push({ rtt, clock: m.now - (m.at + rtt / 2) });
+          if (this.pings.length > CLOCK_PINGS) this.pings.shift();
+          this.clock = this.pings.reduce((a, b) => (b.rtt < a.rtt ? b : a)).clock;
+        }
         break;
       }
       case 'bye':
