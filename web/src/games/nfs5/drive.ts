@@ -24,7 +24,7 @@ import { applyParts, applyTuning, parsePartPhysics, sourcePartId, type DriveTuni
 import { trackSliceAxes, trackSlices } from './formats/slices';
 import { buildAtmosphere, type TrackAtmosphere } from './render/sky';
 import { useScreenColors } from './render/screenColors';
-import { articleMeshes, articleTransform, parseCrp, type Crp, type CrpArticle } from './formats/crp';
+import { articleTransform, parseCrp, type Crp, type CrpArticle } from './formats/crp';
 import { parseAnimDefs, type AnimDef } from './formats/animdefs';
 import { SMACK_CLEARANCE, SmackWorld, smackBody, type SmackHitter } from './physics/smack';
 import { PropColliders, collectProps } from './physics/propColliders';
@@ -74,7 +74,7 @@ import { SparkFx } from './render/sparkFx';
 import { buildRainDrops, windshieldPoints } from './render/rainDrops';
 import { buildCarShadow, shadowTexture, type CarShadow } from './render/carShadow';
 import { parseNightMap, SIREN_SPIN } from './render/roadLights';
-import { splitOneSided } from './render/crpScene';
+import { smackMeshes, smackModel, trackMaterials } from './render/smackModels';
 import { parseParticleIni } from './formats/particles';
 import { COP_POOL, Traffic } from './race/traffic';
 import { parseCop } from './formats/cop';
@@ -1126,70 +1126,16 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const smack = new SmackWorld(ground);
   const smackViews: { root: THREE.Group; r: number }[] = [];
   if (smackArts.length) {
-    // Матеріали — з окремої збірки цих статей (ті самі налаштування, що в трасі); її злиті сітки не потрібні.
-    const lib = buildTrack({ ...crp, articles: smackArts.map((o) => o.a) }, trackFsh);
-    const mats = new Map<string, THREE.Material>();
-    lib.group.traverse((o) => {
-      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !mats.has(m.name)) mats.set(m.name, m);
-      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
-    });
-    // Знаки: лице й окремий зворот (той самий квад навпаки) у двобічному матеріалі билися глибиною — знак мерехтів;
-    // такі трикутники — однобічною копією матеріалу (render/crpScene.ts splitOneSided).
-    const doubleSided = (mi: number) => { const mat = crp.materials[mi]; return !!mat && mats.get(`${mat.name} ${mat.texture}`)?.side === THREE.DoubleSide; };
-    const frontCopies = new Map<THREE.Material, THREE.Material>();
+    // Матеріали — з окремої збірки цих статей (ті самі налаштування, що в трасі); модель — render/smackModels.ts.
+    const materials = trackMaterials(crp, buildTrack({ ...crp, articles: smackArts.map((o) => o.a) }, trackFsh).group);
     for (const { a, def, tr } of smackArts) {
-      const oneSided = new Set<ReturnType<typeof articleMeshes>[number]>();
-      const meshes = splitOneSided(articleMeshes(crp, a, 0), doubleSided, oneSided);
-      const body = smackBody(meshes, tr);
+      const parts = smackMeshes(crp, a, materials);
+      const body = smackBody(parts.meshes, tr);
       if (!body) continue;
-      const M = new THREE.Matrix4().fromArray(tr);
-      const center = body.center;
-      const v = new THREE.Vector3();
-      const it = smack.add(def.tag, def.audio, def.mass, center, body.quat, body.half);
+      const it = smack.add(def.tag, def.audio, def.mass, body.center, body.quat, body.half);
       // Сітки — у світі порту відносно центру: модель = позиція·(обертання відносно старту).
-      const byMat = new Map<number, typeof meshes>();
-      for (const m of meshes) { const key = oneSided.has(m) ? -1 - m.material : m.material; byMat.set(key, [...(byMat.get(key) ?? []), m]); }
-      const root = new THREE.Group();
+      const root = smackModel(parts, tr, body.center, materials);
       root.position.copy(it.pos);
-      for (const [key, list] of byMat) {
-        const mat = crp.materials[key < 0 ? -1 - key : key];
-        let material = mat ? mats.get(`${mat.name} ${mat.texture}`) : undefined;
-        if (!material) continue;
-        if (key < 0) {
-          const base = material;
-          material = frontCopies.get(base) ?? base.clone();
-          material.side = THREE.FrontSide;
-          frontCopies.set(base, material);
-        }
-        const n = list.reduce((k, m) => k + m.positions.length / 3, 0);
-        const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2);
-        const withN = list.every((m) => m.normals), withC = list.every((m) => m.colors);
-        const nor = withN ? new Float32Array(n * 3) : null;
-        const col = withC ? new Uint8Array(n * 4) : null;
-        const nm = new THREE.Matrix3().getNormalMatrix(M);
-        let k = 0;
-        for (const m of list)
-          for (let i = 0; i < m.positions.length / 3; i++, k++) {
-            v.fromArray(m.positions, i * 3).applyMatrix4(M);
-            pos.set([v.x - center.x, v.y - center.y, -v.z - center.z], k * 3);
-            uv.set([m.uvs[i * 2], m.uvs[i * 2 + 1]], k * 2);
-            if (nor && m.normals) {
-              v.fromArray(m.normals, i * 3).applyMatrix3(nm).normalize();
-              nor.set([v.x, v.y, -v.z], k * 3);
-            }
-            if (col && m.colors) col.set(m.colors.subarray(i * 4, i * 4 + 4), k * 4);
-          }
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-        g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-        if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-        if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
-        g.computeBoundingSphere();
-        const mesh = new THREE.Mesh(g, material);
-        if ((material as THREE.MeshBasicMaterial).transparent) mesh.renderOrder = 1;
-        root.add(mesh);
-      }
       scene.add(root);
       smackViews.push({ root, r: body.half.length() });
     }
@@ -1206,16 +1152,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       trackFsh,
       [...codes].map((code) => ({ code, scale: [1, 1, 1] as [number, number, number], pos: { x: 0, y: -1e4, z: 0 }, rows: [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }] as [{ x: number; y: number; z: number }, { x: number; y: number; z: number }, { x: number; y: number; z: number }] })),
     );
-    const mats = new Map<string, THREE.Material>();
-    lib.group.traverse((o) => {
-      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !mats.has(m.name)) mats.set(m.name, m);
-      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
-    });
-    const material = (mi: number) => {
-      const mat = crp.materials[mi];
-      return mat ? mats.get(`${mat.name} ${mat.texture}`) ?? mats.get(`${mat.name} ${mat.texture} (1 бік)`) : undefined;
-    };
+    const materials = trackMaterials(crp, lib.group);
+    const material = (mi: number) => materials.get(mi);
     if (animSites.length) scene.add((propAnims = new PropAnims(crp, animSites, material)).root);
     if (people.length) scene.add((propPeople = new PropPeople(crp, people, material)).root);
   }
@@ -2577,8 +2515,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   };
   /** Кадр: вода й анімації траси, небо (купол за камерою, туман), світ. */
   // Тіні машин на дорозі (render/carShadow.ts, рецепт «Вигляду»): гравець, суперники, трафік; не для машини камери
-  // з кабіни. `floor` — низ моделі в осях кореня (модель — y = 0 на землі, корінь — центр мас/коліс; ГІПОТЕЗА для
-  // машин гонки), трафік — 0 (модель зсунута низом на корінь). Вимкнути — `&shadows=0` чи `nfs5drive.shadows = false`.
+  // з кабіни. Лежать на дорозі під центром машини, хоч би як її крутило (`floor` діє лише без дороги, у меню).
+  // Вимкнути — `&shadows=0` чи `nfs5drive.shadows = false`.
   const shadowTex = commonFsh ? shadowTexture(commonFsh, 'SHAD') : null;
   let shadowsOn = params.get('shadows') !== '0';
   interface ShadowSlot { shadow: CarShadow; root: THREE.Object3D; hw: number; hl: number; floor: number; player: boolean }
@@ -2592,7 +2530,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   for (const o of opponents) addShadow(o.root, o.car.p.geo.size[0] / 2, o.car.p.geo.size[2] / 2, (o.root.children[0]?.position.y ?? 0));
   if (traffic) traffic.cars.forEach((c, i) => addShadow(trafficViews[i].root, c.halfWid, c.halfLen, 0));
   const shadowHit: GroundHit = { y: 0, nx: 0, ny: 1, nz: 0, material: 0 };
-  const shadowGround = (x: number, z: number, y: number) => ground.height(x, z, y, shadowHit)?.y ?? null;
+  const shadowGround = (x: number, z: number, y: number) => ground.height(x, z, y, shadowHit);
   const updateShadows = () => {
     const inside = !flyover && (camMode === 'cockpit' || camMode === 'hood');
     for (const sl of shadowSlots) {
