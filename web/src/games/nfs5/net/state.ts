@@ -26,6 +26,8 @@ export const FLAG_BRAKE = 2;
 export const FLAG_REVERSE = 4;
 /** Колесо i торкається дороги: `FLAG_WHEEL << i` (порядок `Car.wheels`). */
 export const FLAG_WHEEL = 8;
+/** Міняється щоразу, коли машину переставили (повернення на дорогу, `Car.placed`): показ стрибає, а не ковзає. */
+export const FLAG_PLACED = 128;
 
 export interface CarState {
   /** Час відправника, с (його performance.now). */
@@ -49,13 +51,16 @@ export interface CarState {
   /** Зони пошкоджень 0…100 (`Damage.visualZones`). */
   damage: Float32Array;
   flags: number;
+  /** Зріз дороги, якою їде машина (`RoadTracker.at` власника; −1 — невідомо), і коло (`Racer.lap`). */
+  road: number;
+  lap: number;
 }
 
 /**
  * Пакет кількох машин: тип 3 (1 байт), кількість (1), далі для кожної — номер (1 байт), час її відправника (float64),
  * 12 чисел float32 (позиція, поворот, швидкість, кут коліс, оберти), прапорці й газ (по байту), рискання (int16),
- * на кожне колесо — хід підвіски (int8), ковзання (байт) й оберти (int16), 10 зон пошкоджень (по байту) — 87 байтів
- * на машину (2,7 КБ/с). Час — у кожної машини свій: господар збирає в один пакет машини різних телефонів (FleetMixer), у кожного —
+ * на кожне колесо — хід підвіски (int8), ковзання (байт) й оберти (int16), 10 зон пошкоджень (по байту), зріз дороги
+ * (uint16, 65535 — невідомо) і коло (int8) — 90 байтів на машину (2,8 КБ/с). Час — у кожної машини свій: господар збирає в один пакет машини різних телефонів (FleetMixer), у кожного —
  * свій годинник. Номер — номер гравця (місце на старті).
  */
 const KIND_FLEET = 3;
@@ -68,7 +73,9 @@ const AT_COMP = TAIL + 4;
 const AT_SLIP = AT_COMP + 4;
 const AT_OMEGA = AT_SLIP + 4;
 const AT_DAMAGE = AT_OMEGA + 8;
-export const CAR_BYTES = AT_DAMAGE + ZONES;
+const AT_ROAD = AT_DAMAGE + ZONES;
+export const CAR_BYTES = AT_ROAD + 3;
+const NO_ROAD = 0xffff;
 const CAR = CAR_BYTES;
 /** Масштаби цілих: рискання, рад/с; хід, м; оберти, рад/с. */
 const YAW_SCALE = 1000;
@@ -113,6 +120,8 @@ export function packFleet(cars: { id: number; s: CarState }[]): ArrayBuffer {
       v.setInt16(at + AT_OMEGA + i * 2, fixed(s.omega[i], OMEGA_SCALE, 32767), true);
     }
     for (let i = 0; i < ZONES; i++) v.setUint8(at + AT_DAMAGE + i, Math.max(0, fixed(s.damage[i], 1, 100)));
+    v.setUint16(at + AT_ROAD, s.road >= 0 && s.road < NO_ROAD ? s.road : NO_ROAD, true);
+    v.setInt8(at + AT_ROAD + 2, fixed(s.lap, 1, 127));
   }
   return buf;
 }
@@ -148,6 +157,9 @@ export function readFleet(buf: ArrayBuffer, each: (id: number, s: CarState) => v
       s.omega[i] = v.getInt16(at + AT_OMEGA + i * 2, true) / OMEGA_SCALE;
     }
     for (let i = 0; i < ZONES; i++) s.damage[i] = v.getUint8(at + AT_DAMAGE + i);
+    const road = v.getUint16(at + AT_ROAD, true);
+    s.road = road === NO_ROAD ? -1 : road;
+    s.lap = v.getInt8(at + AT_ROAD + 2);
     if (Number.isFinite(s.time + s.pos.x + s.pos.y + s.pos.z + s.quat.w + s.vel.x + s.vel.y + s.vel.z + s.steer + s.rpm)) each(v.getUint8(at), s);
   }
   return true;
@@ -220,6 +232,8 @@ export class RemoteTrack {
   lastHeard = -Infinity;
   /** Скільки секунд показ (останній `sample`) іде далі за останній пакет; 0 — між відомими станами. */
   ahead = 0;
+  /** Відомий стан, від якого ведемо далі (`ahead` > 0). */
+  anchor: CarState | null = null;
 
   /** Останній пакет. */
   get latest(): CarState | null {
@@ -248,9 +262,15 @@ export class RemoteTrack {
     const t = localNow - this.offset - INTERP_DELAY;
     let i = n - 1;
     while (i > 0 && this.states[i - 1].time > t) i--;
-    const b = this.states[i];
-    const a = i > 0 ? this.states[i - 1] : null;
-    this.ahead = Math.max(0, t - this.states[n - 1].time);
+    let b = this.states[i];
+    let a = i > 0 ? this.states[i - 1] : null;
+    // Між станами машину переставили: до другого — так, ніби його ще немає (не ковзати між місцями крізь світ).
+    if (a && t < b.time && jumped(a, b)) {
+      b = a;
+      a = null;
+    }
+    this.anchor = b;
+    this.ahead = Math.max(0, t - b.time);
     if (!a || t >= b.time) {
       // Новіших пакетів немає — далі вздовж траси, інакше трохи вперед за швидкістю (не далі за MAX_EXTRAPOLATE).
       const ahead = Math.max(0, t - b.time);
@@ -277,6 +297,8 @@ export class RemoteTrack {
     out.slip.set(near.slip);
     out.damage.set(near.damage);
     out.flags = near.flags;
+    out.road = near.road;
+    out.lap = near.lap;
     for (let k = 0; k < 4; k++) {
       out.comp[k] = a.comp[k] + (b.comp[k] - a.comp[k]) * u;
       out.omega[k] = a.omega[k] + (b.omega[k] - a.omega[k]) * u;
@@ -288,7 +310,7 @@ export class RemoteTrack {
 
 export function emptyState(): CarState {
   return { time: 0, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), vel: new THREE.Vector3(), steer: 0, rpm: 0, yawRate: 0, throttle: 0,
-    comp: new Float32Array(4), slip: new Float32Array(4), omega: new Float32Array(4), damage: new Float32Array(ZONES), flags: 0 };
+    comp: new Float32Array(4), slip: new Float32Array(4), omega: new Float32Array(4), damage: new Float32Array(ZONES), flags: 0, road: -1, lap: 0 };
 }
 
 export function copyState(out: CarState, s: CarState): void {
@@ -305,6 +327,17 @@ export function copyState(out: CarState, s: CarState): void {
   out.omega.set(s.omega);
   out.damage.set(s.damage);
   out.flags = s.flags;
+  out.road = s.road;
+  out.lap = s.lap;
+}
+
+/** Зайва відстань між сусідніми станами понад проїхане за цей час — переставлено (двічі за розрив: прапорець той самий), м. */
+const JUMP_DIST = 12;
+
+/** Машину переставили між станами a і b. */
+export function jumped(a: CarState, b: CarState): boolean {
+  if ((a.flags ^ b.flags) & FLAG_PLACED) return true;
+  return a.pos.distanceTo(b.pos) > Math.max(a.vel.length(), b.vel.length()) * (b.time - a.time) * 1.5 + JUMP_DIST;
 }
 
 /** Кубічна крива Ерміта між p0 і p1 зі швидкостями v0, v1 (м/с) на відрізку span секунд, u — 0…1. */

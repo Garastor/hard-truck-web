@@ -10,7 +10,7 @@ import { decodeSignal, encodeSignal, sdpFromSignal, sdpMid, signalFromSdp, Signa
 import type { DrivePaint } from '../driveUrl';
 
 /** Версія протоколу: різні версії порту не з'єднуються (повідомлення гравцям). Коди `NFS5:` іншим іграм не підходять. */
-export const NET_VERSION = 2;
+export const NET_VERSION = 3;
 /** Скільки чекати збору адрес (у локальній мережі — частки секунди), мс. */
 const GATHER_TIMEOUT = 4000;
 /**

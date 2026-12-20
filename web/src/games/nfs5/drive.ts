@@ -1365,7 +1365,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   let camInit = false;
   /** Машину — на її дорогу, курсом до фінішу, повз інші машини (вилетіла, перекинулась, R). */
   const resetOnRoad = (c: Car) => roads!.reset(c, [
-    ...(race ? race.racers.filter((r) => r.car !== c && !r.ghost).map((r) => r.car.pos) : []),
+    ...(race ? race.racers.filter((r) => r.car !== c && (r.remote || !r.ghost)).map((r) => r.car.pos) : []),
     ...(traffic ? traffic.cars.filter((o) => !o.hidden).map((o) => [o.x, o.y, o.z]) : []),
   ]);
   const resetCar = () => {
@@ -1426,7 +1426,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       : null,
   }, volumes().sound);
   // Мережа: заїзд зібрано — машини інших гравців стають машинами з мережі (net/netRace.ts).
-  if (opts.net && race) opts.net.attach({ race, car, opponents, ground, scene, exit });
+  if (opts.net && race) opts.net.attach({ race, car, opponents, ground, roads, scene, exit });
   const viewReplay = async () => {
     if (!recorder || replay) return exit();
     if ((race || missionRun) && !resultWritten && !testDrive) writeResult(false);

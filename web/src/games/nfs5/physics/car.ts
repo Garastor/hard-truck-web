@@ -171,6 +171,8 @@ export class Car {
   /** Передача: −1 — задня, 0 — нейтраль, 1…n. */
   gear = 1;
   rpm = 0;
+  /** Скільки разів машину переставляли (`place`): мережа показує це стрибком (net/state.ts `FLAG_PLACED`). */
+  placed = 0;
   /** Кермо в одиницях гри (±127, додатне — уліво) і кут передніх коліс, рад (додатний — уліво). */
   steerUnits = 0;
   steerAngle = 0;
@@ -467,6 +469,7 @@ export class Car {
   }
 
   place(ground: Ground, x: number, y: number, z: number, dirX: number, dirZ: number): void {
+    this.placed++;
     this.pos[0] = x;
     this.pos[1] = y + 1;
     this.pos[2] = z;

@@ -1,7 +1,7 @@
 /**
  * Мережевий заїзд (Docs/nfs5/multiplayer.md §3): машини інших гравців — суперники їзди (`DriveOptions.net`), позначені
  * `Racer.remote`: без водія й фізики, стан щокроку — з `RemoteTrack` (запізнення 0,1 с, Ерміт, slerp; без пакетів —
- * далі вздовж траси до 2 с, `PathGuide`), стрибки згладжує `Smoother` (0,4 с, телепорт понад 18 м, без зіткнень,
+ * далі вздовж її дороги до 2 с, `RoadGuide`; переставлена — стрибком), стрибки згладжує `Smoother` (0,4 с, телепорт понад 18 м, без зіткнень,
  * поки похибка велика), висоту й нахил дає полотно під показаним місцем (`RoadSeat`). Перевірка поганої мережі — `?netlag=…` (`LagSim`). Своя машина — щокроку в мережу (`packFleet`). Відлік чекає, поки трасу завантажать усі (`loaded` → `go`).
  * Фініш — `finish` усім; результати — таблиця їзди, кнопка «до лобі» — назад у лобі тієї самої сесії.
  * Боти (`NetBot`) — суперники після машин гравців: у господаря їх веде водій гонки, як у швидких перегонах, і їхній
@@ -14,7 +14,7 @@ import { formatTime } from '../fe/records';
 import type { DriveNet, DriveNetCars } from './hooks';
 import { BOT_ID, type NetBot, type NetMessage, type NetPlayer } from './peer';
 import type { NetSession } from './session';
-import { emptyState, FLAG_BRAKE, FLAG_REVERSE, FLAG_WHEEL, packFleet, readFleet, type CarState } from './state';
+import { emptyState, FLAG_BRAKE, FLAG_PLACED, FLAG_REVERSE, FLAG_WHEEL, packFleet, readFleet, type CarState } from './state';
 import { RemoteView } from './remoteView';
 import { LagSim } from './lagSim';
 import { NetHits, type HitMessage } from './netHits';
@@ -195,14 +195,14 @@ export class NetRace implements DriveNet {
     // Час у пакеті — годинник кроків (рівно STEP між пакетами), не настінний: кроки йдуть пачками по кадрах, і два
     // кроки одного кадру мали б майже один час при різних місцях — інтерполяція в інших смикалася б.
     for (const b of this.hostBots) {
-      fill(b.s, b.car, this.clock);
+      this.fill(b.s, b.car, b.racer);
       if (b.racer.finish !== null && !b.finishSent) {
         b.finishSent = true;
         this.session.send({ t: 'finish', time: b.racer.finish, id: b.id });
       }
     }
-    this.send(d.car, this.clock);
     const me = d.race.racers.find((x) => x.player);
+    this.send(d.car, me);
     if (me && me.finish !== null && !this.finishSent) {
       this.finishSent = true;
       this.session.send({ t: 'finish', time: me.finish, id: this.session.myId });
@@ -268,7 +268,7 @@ export class NetRace implements DriveNet {
 
   private remote(id: number, racer: Racer, car: Car, root: THREE.Object3D): Remote {
     if (car.damage) car.damage = new RemoteDamage();
-    return { id, racer, car, root, view: new RemoteView(this.d?.race.path, this.d?.ground, car.p.geo), gone: false, ghost: true };
+    return { id, racer, car, root, view: new RemoteView(this.d?.roads?.net, this.d?.ground, car.p.geo), gone: false, ghost: true };
   }
 
   private apply(r: Remote): void {
@@ -316,12 +316,23 @@ export class NetRace implements DriveNet {
       w.surface = seat.surface[i];
     });
     if (c.damage) c.damage.zones.set(s.damage);
+    // Місце на маршруті й коло — за дорогою й колом власника: однакові в усіх, і після розриву теж.
+    const net = this.d?.roads?.net;
+    const road = net && s.road >= 0 && s.road < net.n ? net.along(s.road, s.pos.x, s.pos.z) : null;
+    r.racer.place = road ? { ...road, lap: s.lap } : null;
   }
 
   /** Свій стан (у господаря — разом з ботами) — у мережу. */
-  private send(c: Car, time: number): void {
-    fill(this.own, c, time);
+  private send(c: Car, me: Racer | undefined): void {
+    this.fill(this.own, c, me);
     this.session.sendFast(packFleet(this.ownList));
+  }
+
+  /** Стан своєї машини для пакета: рух, дорога під нею, коло. */
+  private fill(s: CarState, c: Car, r: Racer | undefined): void {
+    fill(s, c, this.clock);
+    s.road = this.d?.roads?.of(c).at ?? -1;
+    s.lap = r?.lap ?? 0;
   }
 
   /** Машина гравця, що вийшов чи зійшов: схована, без зіткнень, на місці. */
@@ -366,7 +377,7 @@ function fill(s: CarState, c: Car, time: number): void {
   s.rpm = c.rpm;
   s.yawRate = c.yawRate;
   s.throttle = c.controls.throttle;
-  s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0);
+  s.flags = (c.controls.brake > 0.1 ? FLAG_BRAKE : 0) | (c.gear === -1 ? FLAG_REVERSE : 0) | (c.placed & 1 ? FLAG_PLACED : 0);
   c.wheels.forEach((w, i) => {
     s.comp[i] = w.compression;
     s.slip[i] = w.contact ? w.slip : 0;
