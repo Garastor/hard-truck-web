@@ -58,13 +58,16 @@ export function alphaKind(im: FshImage): { cut: boolean; blend: boolean } {
  *   запечене світло кутів (у грі `LayerFullAmbient`);
  * - `UVAnimate`, `S_UVAnimate`, `FA_UVAnim*` — текстура рухається (вода; швидкість — гіпотеза, див. `UV_SCROLL`).
  */
-export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: boolean } | null) {
+export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: boolean } | null, cull?: number) {
   const fullAmbient = /^(FullAmb|FA_)/.test(name);
   const uvAnim = /UVAn/.test(name);
   const opaque = name === 'Opaque' || !alpha;
   const blend = !opaque && (name === 'FakeSort' || alpha!.blend);
   const cut = !opaque && !blend && alpha!.cut;
-  return { fullAmbient, uvAnim, blend, cut, opaque };
+  // Обидва боки: блок стану матеріалу каже «не відсікати» (`cull` = 0) — навіть з непрозорою текстурою (маркізи Монако
+  // `awn*`, NormMatState), або шар з альфою (без блоку — ГІПОТЕЗА, див. `trackSide`).
+  const twoSided = cull === 0 || cut || blend;
+  return { fullAmbient, uvAnim, blend, cut, opaque, twoSided };
 }
 
 /**
@@ -100,14 +103,15 @@ export function uvAxesInUnit(meshes: CrpMesh[]): [boolean, boolean] {
 }
 
 /**
- * Бік граней траси. Непрозорі — лише лицьовий (зворотні копії стін, де треба, є в даних). Вирізання й змішування
- * (кущі, листя, дерева, огорожі, сітки) — обидва: у даних у них зворотних копій немає зовсім (Alps 0 з 17 489
- * трикутників, Autobahn 0 з 16 587, Farmland 22 з 22 817), а в оригіналі кущ видно з будь-якого боку (кадр
- * 20261211-225954, Alps: кущ BUSH біля скелі, у порту з лицьовим боком — невидимий). ГІПОТЕЗА щодо механізму
- * (відсікання вимкнене для шарів з альфою) — у коді не знайдено.
+ * Бік граней траси. Матеріали з блоком стану (`*MatState`, `FakeSort`; `CrpMaterial.cull` = 0 на всіх трасах) —
+ * обидва боки, як велить блок (0x53f780: +0x110 → D3DRS_CULLMODE): маркізи Монако `awn*` з непрозорою текстурою
+ * знизу були прозорі (скарга 2026-12-21). Решта непрозорих — лише лицьовий (зворотні копії стін, де треба, є в даних).
+ * Вирізання й змішування без блоку (`Normal`, `FullAmbient`, `UVAnimate` з альфою) — теж обидва: у даних зворотних
+ * копій у них немає, а в оригіналі кущ видно з будь-якого боку (кадр 20261211-225954, Alps). ГІПОТЕЗА для цих
+ * (відсікання для матеріалів без блоку) — у коді не знайдено.
  */
-function trackSide(mode: { cut: boolean; blend: boolean }): THREE.Side {
-  return mode.cut || mode.blend ? THREE.DoubleSide : THREE.FrontSide;
+function trackSide(mode: { twoSided: boolean }): THREE.Side {
+  return mode.twoSided ? THREE.DoubleSide : THREE.FrontSide;
 }
 
 /**
@@ -404,11 +408,11 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     if (!mat || !im) continue;
     let a = alpha.get(mat.texture);
     if (!a) alpha.set(mat.texture, (a = alphaKind(im)));
-    const mode = trackMaterialMode(mat.name, a);
+    const mode = trackMaterialMode(mat.name, a, mat.cull);
     if (mode.uvAnim) continue;
     const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
     const [clampS, clampT] = mode.opaque ? [false, false] : uvAxesInUnit(meshes);
-    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''}${oneSided ? '1' : ''} ${im.width}x${im.height}`;
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${mode.twoSided ? 'd' : ''}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''}${oneSided ? '1' : ''} ${im.width}x${im.height}`;
     let b = buckets.get(key);
     if (!b) buckets.set(key, (b = { key, mode, oneSided, colors, clampS, clampT, w: im.width, h: im.height, images: [], keys: new Set(), meshes: [] }));
     b.keys.add(mi);
@@ -599,6 +603,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     }
     return v;
   };
+  // Двобічні матеріали (альфа чи блок стану без відсікання) — трикутники зі зворотною парою лише лицьовим боком,
+  // інакше лице б'ється глибиною з власним зворотом (`splitOneSided`, 53008e7).
+  const isTwoSided = (mi: number) => isAlpha(mi) || crp.materials[mi]?.cull === 0;
   const oneSided = new Set<CrpMesh>();
   const addMesh = (m: CrpMesh, flag = 0) => {
     const key = m.material | flag | (oneSided.has(m) ? ONE_SIDED : 0);
@@ -642,7 +649,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
         continue;
       }
       for (const m of placed) bake(m, place);
-      for (const m of splitOneSided(placed, isAlpha, oneSided)) addMesh(m);
+      for (const m of splitOneSided(placed, isTwoSided, oneSided)) addMesh(m);
     }
   }
   for (const a of crp.articles) {
@@ -667,7 +674,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     for (const t of tiles)
       if (t.center.x + t.radius > x0 && t.center.x - t.radius < x1 && t.center.z + t.radius > z0 && t.center.z - t.radius < z1)
         t.surfaces.push(...meshes.filter((m) => !isAlpha(m.material)));
-    for (const m of splitOneSided(meshes, isAlpha, oneSided)) {
+    for (const m of splitOneSided(meshes, isTwoSided, oneSided)) {
       artOf.set(m, art);
       addMesh(m);
     }
@@ -704,7 +711,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       t = { tex: fshTexture(im), alpha: alphaKind(im) };
       textures.set(mat.texture, t);
     }
-    const mode = trackMaterialMode(mat?.name ?? '', t?.alpha ?? null);
+    const mode = trackMaterialMode(mat?.name ?? '', t?.alpha ?? null, mat?.cull);
     let map = t?.tex ?? null;
     if (map && mode.uvAnim) {
       map = map.clone();
@@ -1593,6 +1600,9 @@ function addCarLod(
   group.children.unshift(group.children.pop()!);
 }
 
+/** Поріг альфи сіток машини в оригіналі (ALPHAREF 10, GREATER; 0x43c830). */
+const CAR_ALPHA_REF = 10 / 255;
+
 /** Статті, що рухаються чи ховаються окремо (колеса й протектор крутить «Їзда»). */
 const SEPARATE = /^(Wheel(Front|Rear)|Tread(Front|Rear))$/;
 
@@ -1846,20 +1856,20 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
   // Матеріали — за тим, що їх розрізняє (сторінка, скло/тінь, салон, env), а не за номером у .crp: у машини
   // ≈30 номерів на ≈6 різних матеріалів, і злиття статей (mergeNodes) дає одну сітку на матеріал.
   const byKey = new Map<string, THREE.Material>();
-  const materialFor = (mi: number, shade = false, bias = 0) => {
-    const own = `${shade ? -1 - mi : mi}|${bias}`;
+  const materialFor = (mi: number, shade = false, bias = 0, wheel = false) => {
+    const own = `${shade ? -1 - mi : mi}|${bias}|${wheel}`;
     let m = materials.get(own);
     if (!m) {
       const def = crp.materials[mi];
       const key = def
-        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${def.cull === 0}|${look.room ? `${def.blendMode}|${def.lightMul?.join('/')}` : ''}`
+        ? `${def.page}|${def.name === 'CarWindow' || shade}|${shade}|${def.name === 'CarInt'}|${def.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${def.cull === 0}|${look.room ? `${def.blendMode}|${def.lightMul?.join('/')}` : ''}|${wheel}`
         : `#${mi}|${bias}`;
       const same = byKey.get(key);
       if (same) {
         materials.set(own, same);
         return same;
       }
-      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade, bias);
+      m = makeMaterial(def ? pages[def.page] ?? null : null, def, shade, bias, wheel);
       m.name = def ? `${def.name} p${def.page}` : `#${mi}`;
       if (shade) m.name += ' shadow';
       if (bias) m.name += ` z${bias}`;
@@ -1869,7 +1879,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     return m;
   };
   /** Матеріал за описом .crp з довільною текстурою (сторінка чи атлас). */
-  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean, bias = 0): THREE.Material {
+  function makeMaterial(tex: THREE.Texture | null, def: CrpMaterial | undefined, shade: boolean, bias = 0, wheelPart = false): THREE.Material {
     // Альфа текстур кузова — маска фарби (77…230), не прозорість: вирізаємо лише нульову. Скло (`CarWindow`) —
     // напівпрозоре змішування. Тіні коліс (`WheelShadow*`, текстура `Shadow.fsh`: сіра, альфа — півкруг) —
     // теж змішування (ГІПОТЕЗА: режим задає опис матеріалу, не з'ясовано), інакше — сіра непрозора пляма.
@@ -1877,14 +1887,19 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // Адитивне змішування блоку стану (`mt`+0x10C = 1, SRCALPHA/ONE): плями й смуги світла гаража (`GarageSpot`,
     // `Lightcast`). Запис глибини вимкнено (ВІДСТУП: оригінал, імовірно, пише глибину; адитивне не залежить від порядку).
     const additive = !!look.room && def?.blendMode === 1 && !!tex;
+    // Колеса (статті `WheelFront`/`WheelRear`): круги диска й задньої боковини шини вирізані двозначною альфою
+    // (на внутрішньому боці колеса — квад з кругом ≈ 31 текселя). Оригінал малює всі сітки машини з ALPHAREF 10 разом зі змішуванням SRCALPHA/INVSRCALPHA і
+    // білінійною вибіркою (0x43c830) — край круга м'який. Лише вирізання давало зубчастий «шести-восьмикутник»
+    // (скарга 2026-12-20). Кузову змішування не вмикаємо: альфа його сторінок — маска фарби.
+    const wheel = wheelPart && !shade && !!tex;
     const basic = new THREE.MeshBasicMaterial({
       map: tex,
       color: tex ? 0xffffff : 0x888888,
-      alphaTest: glass || additive ? 0 : 0.03,
-      transparent: glass || additive,
+      alphaTest: glass || additive ? 0 : wheel ? CAR_ALPHA_REF : 0.03,
+      transparent: glass || additive || wheel,
       // Скло (`CarWindow`) пише глибину: блок стану оригіналу запису глибини не вимикає, а без нього всі вікна (одна злита
       // сітка) змішувались у довільному порядку — непрозора рамка дальнього вікна лягала поверх ближнього скла (кадр 75).
-      depthWrite: def?.name === 'CarWindow' || (!glass && !additive),
+      depthWrite: def?.name === 'CarWindow' || wheel || (!glass && !additive),
       // Обидва боки — за блоком стану матеріалу (`cull` = 0): скло, рамки й салон кабріолета видно й зсередини, зокрема
       // з опущеним дахом (скарга 2026-12-13, 356 Speedster).
       side: def?.cull === 0 ? THREE.DoubleSide : THREE.FrontSide,
@@ -1894,9 +1909,10 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
     // видно весь квад картинки (сіре тло сторінки під альфа-тестом), а краї рвуться сходинками.
     litCarMaterial(basic, light, def?.name === 'CarInt', def?.name === 'CarExtEnv', sphereLevel(def), bias < 0 && !glass && !!tex, (look.room && def?.lightMul) || [1, 1], def?.name === 'CarWindow');
     basic.userData.page = def && tex ? def.page : undefined;
-    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${def?.cull === 0}|${additive}|${look.room ? def?.lightMul?.join('/') : ''}`;
+    basic.userData.kind = `${glass}|${shade}|${def?.name === 'CarInt'}|${def?.name === 'CarExtEnv'}|${sphereLevel(def)}|${bias}|${def?.cull === 0}|${additive}|${look.room ? def?.lightMul?.join('/') : ''}|${wheel}`;
     basic.userData.def = def;
     basic.userData.shade = shade;
+    basic.userData.wheel = wheel;
     basic.userData.bias = bias;
     // Зсув глибини статті (`Base+0x4A`): фари, наліпки й номер (−3) лежать у площині кузова і мають бути перед
     // ним, ручки (−10) — ще ближче, салон (+3) — за кузовом. Одиниця зсуву — ГІПОТЕЗА (у D3D — ZBIAS).
@@ -1933,7 +1949,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       const byMat = new Map<number, CrpMesh[]>();
       for (const m of meshes) byMat.set(m.material, [...(byMat.get(m.material) ?? []), m]);
       const node = new THREE.Group();
-      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias)));
+      for (const [mi, list] of byMat) node.add(new THREE.Mesh(mergeGeometry(list, matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias, /^Wheel(Front|Rear)/i.test(a.name))));
       out.push(node);
     }
     return out;
@@ -1978,7 +1994,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
       joints.push({ joint, name: a.name.trim(), node, base });
     }
     for (const [mi, list] of byMat) {
-      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias));
+      const mesh = new THREE.Mesh(mergeGeometry(list, movable ? null : matrix), materialFor(mi, /^WheelShadow/i.test(a.name), bias, /^Wheel(Front|Rear)/i.test(a.name)));
       node.add(mesh);
       triangles += list.reduce((s, m) => s + m.positions.length / 9, 0);
     }
@@ -2012,7 +2028,7 @@ export function buildCar(crp: Crp, tpg: Tpg, style: TpgStyle | null, shared: Map
         const kind = m.userData.kind as string;
         let a = atlasMaterials.get(kind);
         if (!a) {
-          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean, (m.userData.bias as number) ?? 0);
+          a = makeMaterial(atlas!.texture, m.userData.def as CrpMaterial | undefined, m.userData.shade as boolean, (m.userData.bias as number) ?? 0, !!m.userData.wheel);
           a.name = `атлас ${(m.userData.def as CrpMaterial | undefined)?.name ?? ''}${m.userData.shade ? ' shadow' : ''}`;
           atlasMaterials.set(kind, a);
         }

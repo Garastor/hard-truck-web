@@ -62,7 +62,8 @@ export interface CrpMaterial {
   blendMode?: number;
   /**
    * Відсікання блоку стану EAGL (`mt`+0x110, re/notes/nfs5/look.md §6щ): 1 — відсікати зворотні грані,
-   * 0 — малювати обидва боки (скло, рамки й обідки кабріолетів, частина кузова й салону).
+   * 0 — малювати обидва боки (скло, рамки й обідки кабріолетів, частина кузова й салону). Траси — з таблиці шарів
+   * (`trackState`): у всіх матеріалів `*MatState` і `FakeSort` 0 (маркізи Монако `awn*`, огорожі, кущі).
    */
   cull?: number;
   /** Множники фону й сонця вершинного освітлення `R3DLightLayer` (`mt`+0x12C/+0x130; трубки ламп гаража — 20). */
@@ -149,12 +150,40 @@ export function parseCrp(raw: Uint8Array): Crp {
               cull: v.getInt32(m.offset + 0x110, true),
               lightMul: [v.getFloat32(m.offset + 0x12c, true), v.getFloat32(m.offset + 0x130, true)] as [number, number],
             }
-          : {}),
+          : kind === 'Trak'
+            ? trackState(v, m.offset, m.length)
+            : {}),
       };
     });
   const fsh = new Map<number, Uint8Array>();
   for (const m of misc) if (m.tag === 'sf') fsh.set(m.index, d.subarray(m.offset, m.offset + m.length));
   return { kind, data: d, articles, misc, materials, fsh };
+}
+
+/**
+ * Блок стану матеріалу траси (`*MatState`, `FakeSort`): після 0x4C — таблиця записів по 16 Б {шар, зсув, розмір, 0},
+ * дані — одразу за таблицею (довжину таблиці видно з того, що останні дані закінчуються з кінцем `mt`). Блок стану —
+ * запис розміром 0x18, розкладка як у машин (re/notes/nfs5/look.md §6щ): +4 змішування увімк., +8 режим, +0xC
+ * відсікання. На всіх 15 трасах відсікання = 0 (обидва боки), режим 0. Матеріали без таблиці (`Opaque`, `Normal`,
+ * `FullAmbient`, `UVAnimate`) — без блоку, `cull` не задано.
+ */
+function trackState(v: DataView, offset: number, length: number): { cull?: number } {
+  for (let n = 1; 0x4c + 16 * n <= length; n++) {
+    const base = 0x4c + 16 * n;
+    let end = 0;
+    let state = -1;
+    let ok = true;
+    for (let e = 0; e < n && ok; e++) {
+      const o = offset + 0x4c + 16 * e;
+      const at = v.getInt32(o + 4, true);
+      const size = v.getInt32(o + 8, true);
+      ok = v.getInt32(o + 12, true) === 0 && at >= 0 && size > 0;
+      end = Math.max(end, at + size);
+      if (size === 0x18) state = base + at;
+    }
+    if (ok && base + end === length) return state < 0 ? {} : { cull: v.getInt32(offset + state + 0xc, true) };
+  }
+  return {};
 }
 
 /** Сітка однієї підсітки (`pr`): трикутники без спільних вершин (кути йдуть підряд, по 3 на трикутник). */
