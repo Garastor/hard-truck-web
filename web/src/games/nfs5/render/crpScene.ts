@@ -58,13 +58,16 @@ export function alphaKind(im: FshImage): { cut: boolean; blend: boolean } {
  *   запечене світло кутів (у грі `LayerFullAmbient`);
  * - `UVAnimate`, `S_UVAnimate`, `FA_UVAnim*` — текстура рухається (вода; швидкість — гіпотеза, див. `UV_SCROLL`).
  */
-export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: boolean } | null) {
+export function trackMaterialMode(name: string, alpha: { cut: boolean; blend: boolean } | null, cull?: number) {
   const fullAmbient = /^(FullAmb|FA_)/.test(name);
   const uvAnim = /UVAn/.test(name);
   const opaque = name === 'Opaque' || !alpha;
   const blend = !opaque && (name === 'FakeSort' || alpha!.blend);
   const cut = !opaque && !blend && alpha!.cut;
-  return { fullAmbient, uvAnim, blend, cut, opaque };
+  // Обидва боки: блок стану матеріалу каже «не відсікати» (`cull` = 0) — навіть з непрозорою текстурою (маркізи Монако
+  // `awn*`, NormMatState), або шар з альфою (без блоку — ГІПОТЕЗА, див. `trackSide`).
+  const twoSided = cull === 0 || cut || blend;
+  return { fullAmbient, uvAnim, blend, cut, opaque, twoSided };
 }
 
 /**
@@ -100,14 +103,15 @@ export function uvAxesInUnit(meshes: CrpMesh[]): [boolean, boolean] {
 }
 
 /**
- * Бік граней траси. Непрозорі — лише лицьовий (зворотні копії стін, де треба, є в даних). Вирізання й змішування
- * (кущі, листя, дерева, огорожі, сітки) — обидва: у даних у них зворотних копій немає зовсім (Alps 0 з 17 489
- * трикутників, Autobahn 0 з 16 587, Farmland 22 з 22 817), а в оригіналі кущ видно з будь-якого боку (кадр
- * 20261211-225954, Alps: кущ BUSH біля скелі, у порту з лицьовим боком — невидимий). ГІПОТЕЗА щодо механізму
- * (відсікання вимкнене для шарів з альфою) — у коді не знайдено.
+ * Бік граней траси. Матеріали з блоком стану (`*MatState`, `FakeSort`; `CrpMaterial.cull` = 0 на всіх трасах) —
+ * обидва боки, як велить блок (0x53f780: +0x110 → D3DRS_CULLMODE): маркізи Монако `awn*` з непрозорою текстурою
+ * знизу були прозорі (скарга 2026-12-21). Решта непрозорих — лише лицьовий (зворотні копії стін, де треба, є в даних).
+ * Вирізання й змішування без блоку (`Normal`, `FullAmbient`, `UVAnimate` з альфою) — теж обидва: у даних зворотних
+ * копій у них немає, а в оригіналі кущ видно з будь-якого боку (кадр 20261211-225954, Alps). ГІПОТЕЗА для цих
+ * (відсікання для матеріалів без блоку) — у коді не знайдено.
  */
-function trackSide(mode: { cut: boolean; blend: boolean }): THREE.Side {
-  return mode.cut || mode.blend ? THREE.DoubleSide : THREE.FrontSide;
+function trackSide(mode: { twoSided: boolean }): THREE.Side {
+  return mode.twoSided ? THREE.DoubleSide : THREE.FrontSide;
 }
 
 /**
@@ -404,11 +408,11 @@ function layeredMaterials(crp: Crp, fsh: Fsh, byMaterial: Map<number, CrpMesh[]>
     if (!mat || !im) continue;
     let a = alpha.get(mat.texture);
     if (!a) alpha.set(mat.texture, (a = alphaKind(im)));
-    const mode = trackMaterialMode(mat.name, a);
+    const mode = trackMaterialMode(mat.name, a, mat.cull);
     if (mode.uvAnim) continue;
     const colors = !mode.fullAmbient && meshes.every((m) => m.colors);
     const [clampS, clampT] = mode.opaque ? [false, false] : uvAxesInUnit(meshes);
-    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''}${oneSided ? '1' : ''} ${im.width}x${im.height}`;
+    const key = `${mode.blend ? 'b' : mode.cut ? 'c' : 'o'}${mode.twoSided ? 'd' : ''}${colors ? 'v' : ''}${clampS ? 'k' : ''}${clampT ? 'q' : ''}${oneSided ? '1' : ''} ${im.width}x${im.height}`;
     let b = buckets.get(key);
     if (!b) buckets.set(key, (b = { key, mode, oneSided, colors, clampS, clampT, w: im.width, h: im.height, images: [], keys: new Set(), meshes: [] }));
     b.keys.add(mi);
@@ -599,6 +603,9 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     }
     return v;
   };
+  // Двобічні матеріали (альфа чи блок стану без відсікання) — трикутники зі зворотною парою лише лицьовим боком,
+  // інакше лице б'ється глибиною з власним зворотом (`splitOneSided`, 53008e7).
+  const isTwoSided = (mi: number) => isAlpha(mi) || crp.materials[mi]?.cull === 0;
   const oneSided = new Set<CrpMesh>();
   const addMesh = (m: CrpMesh, flag = 0) => {
     const key = m.material | flag | (oneSided.has(m) ? ONE_SIDED : 0);
@@ -642,7 +649,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
         continue;
       }
       for (const m of placed) bake(m, place);
-      for (const m of splitOneSided(placed, isAlpha, oneSided)) addMesh(m);
+      for (const m of splitOneSided(placed, isTwoSided, oneSided)) addMesh(m);
     }
   }
   for (const a of crp.articles) {
@@ -667,7 +674,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
     for (const t of tiles)
       if (t.center.x + t.radius > x0 && t.center.x - t.radius < x1 && t.center.z + t.radius > z0 && t.center.z - t.radius < z1)
         t.surfaces.push(...meshes.filter((m) => !isAlpha(m.material)));
-    for (const m of splitOneSided(meshes, isAlpha, oneSided)) {
+    for (const m of splitOneSided(meshes, isTwoSided, oneSided)) {
       artOf.set(m, art);
       addMesh(m);
     }
@@ -704,7 +711,7 @@ export function buildTrack(crp: Crp, fsh: Fsh, objects: TrackObject[] = [], opts
       t = { tex: fshTexture(im), alpha: alphaKind(im) };
       textures.set(mat.texture, t);
     }
-    const mode = trackMaterialMode(mat?.name ?? '', t?.alpha ?? null);
+    const mode = trackMaterialMode(mat?.name ?? '', t?.alpha ?? null, mat?.cull);
     let map = t?.tex ?? null;
     if (map && mode.uvAnim) {
       map = map.clone();
