@@ -71,6 +71,12 @@ export class Race {
   /** Нове коло машини (суперникам — новий вибір гілок розвилок). */
   onLap?: (r: Racer) => void;
 
+  /**
+   * Місце машини на маршруті за дорогою під нею (race/roadTracker.ts): на бічній гілці прогрес росте рівно, а найближча
+   * точка основного маршруту стояла на місці й стрибала (до 600 м). Без неї (чи null) — найближча точка маршруту.
+   */
+  locate?: (r: Racer) => { at: number; s: number } | null;
+
   constructor(readonly path: Path, private readonly opts: RaceOptions, private readonly random: () => number = Math.random) {
     this.laps = path.loop ? Math.max(1, opts.laps) : 1;
     this.s0 = path.loop ? 0 : path.dist[opts.start ?? 0];
@@ -145,7 +151,8 @@ export class Race {
     const c = r.car;
     const p = this.path;
     const prev = r.at;
-    r.at = p.nearest(c.pos[0], c.pos[1], c.pos[2], first ? -1 : r.at, 30);
+    const road = this.locate?.(r) ?? null;
+    r.at = road ? road.at : p.nearest(c.pos[0], c.pos[1], c.pos[2], first ? -1 : r.at, 30);
     if (first && p.loop) {
       // На решітці (позаду лінії старту) — ще «нульове» коло.
       const s = p.dist[r.at];
@@ -159,7 +166,7 @@ export class Race {
       }
       else if (prev < n * 0.2 && r.at > n * 0.8) r.lap--;
     }
-    const { s } = p.project(r.at, c.pos[0], c.pos[2]);
+    const s = road ? road.s : p.project(r.at, c.pos[0], c.pos[2]).s;
     r.progress = r.lap * this.length + s - this.s0;
   }
 
