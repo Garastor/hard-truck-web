@@ -10,7 +10,7 @@ import { Damage } from '@nfs5/physics/damage';
 import { NetHits, type HitMessage } from '@nfs5/net/netHits';
 import { SimView } from '@nfs5/net/simView';
 import { emptyState, fillState, FLAG_PLACED, packFleet, unpackFleet } from '@nfs5/net/state';
-import { compare, lap, NETS, spec } from './predictSim';
+import { compare, jumps, lap, NETS, spec } from './predictSim';
 import { GAME } from './remoteSim';
 import { crashes, flatRoad, rub, scenes } from './rubSim';
 
@@ -74,6 +74,16 @@ describe.skipIf(!existsSync(join(GAME, 'Track/alps.crp')))('мережева г�
     const r = compare(ride(), 'sim', NETS['50±10'], { clockErr: 0.01 });
     expect(r.err.p(0.95)).toBeLessThan(0.6);
     expect(r.extra.p(0.95)).toBeLessThan(0.05);
+  });
+
+  it('стрибки з трамплінів: політ і приземлення — там само', () => {
+    const s = jumps();
+    expect(s.air, 'у повітрі, с').toBeGreaterThan(0.5);
+    for (const n of ['50±10', '100±80']) {
+      const r = compare(s, 'sim', NETS[n]);
+      expect(r.err.p(0.95), `${n}: ${r.err}`).toBeLessThan(0.2);
+      expect(r.err.max, `${n}: ${r.err}`).toBeLessThan(0.6);
+    }
   });
 
   it('переставлена машина — одразу на новому місці, пів секунди без зіткнень', () => {

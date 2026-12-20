@@ -10,13 +10,14 @@ import * as THREE from 'three';
 import { parseSim } from '@nfs5/formats/sim';
 import { Car, STEP } from '@nfs5/physics/car';
 import { Damage } from '@nfs5/physics/damage';
-import type { Ground, Walls } from '@nfs5/physics/ground';
+import type { Ground, GroundHit, SurfaceCache, Walls } from '@nfs5/physics/ground';
 import { carSpec, type CarSpec } from '@nfs5/physics/params';
 import { Path, SliceDriver } from '@nfs5/race/driver';
 import { Roads, type RoadNet } from '@nfs5/race/roadTracker';
 import { RemoteView } from '@nfs5/net/remoteView';
 import { SimView } from '@nfs5/net/simView';
 import { emptyState, fillState, packFleet, readFleet, type CarState } from '@nfs5/net/state';
+import { flatRoad } from './rubSim';
 import { GAME, GEO, loadTrack, rng, Stat, type Net } from './remoteSim';
 
 export type Mode = 'view' | 'sim';
@@ -78,6 +79,41 @@ export function lap(name: string, track: string, sec: number, human: boolean, vm
     roads.track(car);
   }
   return { name, ground: t.ground, walls: t.walls, net: t.net, states, from: 1 };
+}
+
+/** Стрибки: рівна дорога з трамплінами (15 м, підйом 1,2 м) щосто метрів, кермо — повне щодві секунди. */
+export function jumps(sec = 40): Scene & { air: number } {
+  const road = flatRoad(0), up = 0.08, at0 = (z: number) => ((z % 100) + 100) % 100;
+  const lift = (z: number, h: GroundHit | null) => {
+    const k = at0(z);
+    if (h && z > 50 && k < 15) Object.assign(h, { y: k * up, ny: 1 / Math.hypot(1, up), nz: -up / Math.hypot(1, up) });
+    return h;
+  };
+  const ground = {
+    height: (x: number, z: number, top: number, out: GroundHit) => lift(z, road.ground.height(x, z, top, out)),
+    wheel: (x: number, z: number, y: number, out: GroundHit, cache: SurfaceCache) => lift(z, road.ground.wheel(x, z, y, out, cache)),
+    ceiling: () => false,
+  } as unknown as Ground;
+  const car = new Car(spec());
+  car.random = rng(5);
+  car.damage = new Damage();
+  car.place(ground, 0, 0, 20, 0, 1);
+  const d = new SliceDriver(road.path as Path, { lane: 0, latAcc: 9, pace: 1, vmax: 38 });
+  const press = buttons();
+  const states: CarState[] = [];
+  let air = 0;
+  for (let i = 0; i < sec / STEP; i++) {
+    const s = emptyState();
+    fillState(s, car, i * STEP);
+    states.push(s);
+    d.drive(car, car.controls);
+    press(car, i);
+    // Кермо ворушиться й у повітрі: приземлення — не рівно.
+    if (i % 64 < 4) car.controls.steer = i % 128 < 64 ? 1 : -1;
+    car.step(ground, null);
+    if (car.wheels.every((w) => !(w.compression > 0))) air++;
+  }
+  return { name: 'стрибки', ground, walls: null, net: road.net, states, from: 1, air: air * STEP };
 }
 
 export interface Row {
