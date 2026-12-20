@@ -99,6 +99,7 @@ import { DriveInput, type DriveCommand, type InputOptions } from './input/contro
 import { Path, SliceDriver } from './race/driver';
 import { buildRoute, routePath, withRunUp } from './race/route';
 import { branchRoute, buildJunctions, type BranchChoice } from './race/junctions';
+import { RoadNet, Roads } from './race/roadTracker';
 import { parseJnc } from './formats/jnc';
 import { leavePage } from './audio/unlock';
 
@@ -606,6 +607,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const path = routePath(slices, route.slices, route.loop);
   // Розвилки (race/junctions.ts): вузли з кінців сегментів, ваги гілок — `.jnc`; маршрут суперника — з гілками.
   const junctions = slices.length ? buildJunctions(slices, branches, jncRaw ? parseJnc(jncRaw) : null) : null;
+  // Дорога, якою їде кожна машина (race/roadTracker.ts): «Невірний шлях», повернення на дорогу, прогрес.
+  const roads = junctions && path.pts.length > 1 ? new Roads(new RoadNet(slices, junctions, route.slices, path, !!opts.reverse), ground, walls) : null;
   const branchChoices: BranchChoice[][] = [];
   const opponentPath = (i: number) => {
     if (!junctions || route.slices.length < 2) return path;
@@ -815,6 +818,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const race = (oppWanted > 0 || missionRace || testDrive || soloRace) && path.pts.length > 1
     ? new Race(path, { laps: missionRace && mission!.laps ? mission!.laps : opts.laps ?? 2, start: route.start ?? 0, difficulty: opts.difficulty ?? 1 })
     : null;
+  if (race && roads) race.locate = (r) => roads.track(r.car);
   const playerAi = aisRaw ? parseAis(aisRaw) : null;
   const difficulty = opts.difficulty ?? 1;
   // Модель суперника: та сама, що в гравця (інші кольори), чи інший запис nfs5.car — свої .crp/.tpg/.clr/.sim/.ais.
@@ -1359,17 +1363,14 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   const camEye = new THREE.Vector3();
   let camSettle = 0;
   let camInit = false;
-  /** Машину — на найближчу точку маршруту, курсом уздовж нього (вилетіла, перекинулась, R). */
-  const resetOnPath = (c: Car) => {
-    const k = path.nearest(c.pos[0], c.pos[1], c.pos[2], -1);
-    const a = path.pts[k], b = path.pts[path.ahead(k, 1)];
-    const dx = b.x - a.x, dz = b.z - a.z;
-    const l = Math.hypot(dx, dz) || 1;
-    c.place(ground, a.x, a.y, a.z, dx / l, dz / l);
-  };
+  /** Машину — на її дорогу, курсом до фінішу, повз інші машини (вилетіла, перекинулась, R). */
+  const resetOnRoad = (c: Car) => roads!.reset(c, [
+    ...(race ? race.racers.filter((r) => r.car !== c && !r.ghost).map((r) => r.car.pos) : []),
+    ...(traffic ? traffic.cars.filter((o) => !o.hidden).map((o) => [o.x, o.y, o.z]) : []),
+  ]);
   const resetCar = () => {
     if (!slices.length) return;
-    if (path.pts.length > 1) resetOnPath(car);
+    if (roads) resetOnRoad(car);
     else placeOnSlice(nearestSlice(car.pos[0], car.pos[1], car.pos[2]));
     camInit = false;
     playerSkids?.reset();
@@ -1863,7 +1864,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         const t = stuckable && Math.abs(r.car.forwardSpeed) < 1 ? (stuck.get(r) ?? 0) + STEP : 0;
         stuck.set(r, t);
         if (r.car.airTime > 2.5 || r.car.pos[1] < -500 || t > 5 || r.car.needsReset) {
-          resetOnPath(r.car);
+          if (roads) resetOnRoad(r.car);
           stuck.set(r, 0);
         }
       }
@@ -1882,6 +1883,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
       car.held = holdStart();
       car.step(ground, walls);
       simTime += STEP;
+      roads?.track(car);
       // Перекинулась і не встала сама (`0x40f740`) — на дорогу.
       if (car.airTime > 2.5 || car.pos[1] < -500 || car.needsReset) resetCar();
       if (missionRun) stepMission();
@@ -1904,6 +1906,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     car.held = holdStart();
     car.step(ground, walls);
     simTime += STEP;
+    roads?.track(car);
     if (car.airTime > 2.5 || car.pos[1] < -500 || car.needsReset) resetCar();
     if (missionRun) stepMission();
   };
@@ -2228,7 +2231,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         target: missionRun && !missionRun.finished && missionRun.course.gates[missionRun.next]
           ? ((g) => ({ x: (g.ax + g.bx) / 2, z: (g.az + g.bz) / 2 }))(missionRun.course.gates[missionRun.next])
           : undefined,
-        banner: wrongWay > 1.5 ? hudText(18159) : undefined,
+        banner: wrongWay ? hudText(18159) : undefined,
         // Схема пошкоджень є завжди (в оригіналі — і без пошкоджень, зеленою).
         damage: hudDamage ? car.damage?.zones ?? NO_DAMAGE : undefined,
       });
@@ -2267,7 +2270,7 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
   /** Табло гонки: місце, коло, час; відлік; таблиця після фінішу гравця. */
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
   let shownResults = false;
-  let wrongWay = 0;
+  let wrongWay = false;
   const said = { count: 99, lap: 0, best: null as number | null, finished: false };
   const updateRaceHud = (r: Race) => {
     const st = r.standings();
@@ -2294,14 +2297,11 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
         commentator.finish(place, st.length);
       }
     }
-    // Невірний шлях: рух проти маршруту понад 1,5 с (власна умова, ГІПОТЕЗА).
-    const k = r.path.nearest(car.pos[0], car.pos[1], car.pos[2]);
-    const a0 = r.path.pts[k], a1 = r.path.pts[r.path.ahead(k, 1)];
-    const along = (car.vel[0] * (a1.x - a0.x) + car.vel[2] * (a1.z - a0.z)) / (Math.hypot(a1.x - a0.x, a1.z - a0.z) || 1);
-    wrongWay = r.started && me.finish === null && along < -3 ? wrongWay + 1 / 30 : 0;
+    // Невірний шлях: ніс і рух проти напрямку дороги, якою їде машина, понад секунду (race/roadTracker.ts).
+    wrongWay = r.started && me.finish === null && !!roads?.of(car).wrongWay;
     // «Невірний шлях» — напис табла в кутиках (ui/hud.ts `banner`); без табла — повідомленням.
-    if (wrongWay > 1.5 && !lookHud) msg.textContent = hudText(18159);
-    else if (wrongWay > 1.5) msg.textContent = '';
+    if (wrongWay && !lookHud) msg.textContent = hudText(18159);
+    else if (wrongWay) msg.textContent = '';
     else if (!r.started) msg.textContent = countdown ? '' : String(Math.ceil(COUNTDOWN - r.time));
     else if (r.raceTime < 1) msg.textContent = 'Старт!';
     else if (me.finish !== null && r.raceTime - me.finish < 3) msg.textContent = testDrive ? `Фініш: ${fmt(me.finish)}` : `Фініш: ${place}-е місце`;
@@ -2733,6 +2733,8 @@ export async function runDrive(ctx: GameContext, source: FileSource, opts: Drive
     missionPilot,
     // Розвилки: вузли й вибір гілок суперників (race/junctions.ts).
     junctions,
+    // Дорога під кожною машиною (race/roadTracker.ts).
+    roads,
     branchChoices,
     precip,
     rainDrops,
