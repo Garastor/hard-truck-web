@@ -19,7 +19,10 @@ describe.skipIf(!existsSync(MUSIC))('NFS5: музика й мовлення', ()
     const into = decodeAsf(d, (info) => (given = Array.from({ length: info.channels }, () => new Float32Array(info.samples))));
     expect(into.data).toBe(given);
     expect(into.data.length).toBe(plain.length);
-    into.data.forEach((ch, k) => expect(ch).toEqual(plain[k]));
+    // Побайтово: `toEqual` на мільйонах відліків триває пів хвилини й під навантаженням не вкладається в ліміт.
+    const bytes = (f: Float32Array) => Buffer.from(f.buffer, f.byteOffset, f.byteLength);
+    expect(plain[0].length).toBeGreaterThan(0);
+    into.data.forEach((ch, k) => expect(bytes(ch).equals(bytes(plain[k]))).toBe(true));
   });
 
   it('ASF: усі 28 треків — стерео 32 кГц, EA-XA R1, довжина як у заголовку, без перевантажень', () => {
