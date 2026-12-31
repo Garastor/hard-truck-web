@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { parsePrt } from '@nfs5/formats/prt';
 import { parseCarDb } from '@nfs5/formats/carDb';
 import {
-  applyDeal, driveParts, fitsCar, groupRows, install, installedParts, installSpare, isRequired, partLabel, partSellPrice, partTitle, shopParts, slotOf,
+  applyDeal, driveParts, fitsCar, groupRows, install, installedParts, installSpare, isBodyStub, isRequired, partLabel, partOrder, partSellPrice, partTitle, shopParts, slotOf,
   uninstallPart,
 } from '@nfs5/fe/upgrades';
 import { PART_UK } from '@nfs5/fe/partStrings';
@@ -26,14 +26,18 @@ describe.skipIf(!has)('NFS5 покращення', () => {
     for (const p of parts) expect(partLabel(p), slotOf(p)).toMatch(/^[а-яіїєґ' ()]+$/i);
   });
 
-  it('крамниця — деталі моделі машини, не новіші за рік; куплена деталь заміняє слот', () => {
+  it('крамниця — деталі зі списку сумісних машини, не новіші за рік, без «Body»; куплена деталь заміняє слот', () => {
     const car = cars.find((c) => c.id === 97)!; // '56 356 A 1300
     const shop = shopParts(car, parts, 1956);
-    expect(shop.length).toBeGreaterThan(10);
-    expect(shop.every((p) => p.model === '356A' && p.year <= 1956)).toBe(true);
+    expect(shop.length).toBe(31);
+    expect(shop.every((p) => car.compatParts.includes(p.id) && p.year <= 1956 && !isBodyStub(p))).toBe(true);
+    // Деталі 356 (1950) теж підходять 356 A — як у записі машини.
+    expect(shop.filter((p) => p.model === '356').length).toBe(17);
     const own = installedParts(car, undefined, parts);
-    const engine = own.find((p) => slotOf(p) === '1|Engine')!;
-    const better = shop.find((p) => slotOf(p) === '1|Engine' && p.id !== engine.id)!;
+    // Заводський набір — із запису машини (+0x3BC).
+    expect(own.map((p) => p.id)).toEqual(car.stockParts);
+    const better = shop.find((p) => !own.includes(p) && own.some((o) => slotOf(o) === slotOf(p)))!;
+    const engine = own.find((p) => slotOf(p) === slotOf(better))!;
     const ids = install(own, [better]);
     expect(ids).toContain(better.id);
     expect(ids).not.toContain(engine.id);
@@ -75,8 +79,8 @@ describe.skipIf(!has)('NFS5 покращення', () => {
     const byId = new Map(parts.map((p) => [p.id, p]));
     const car = cars.find((c) => c.id === 97)!;
     const own = installedParts(car, undefined, parts);
-    const engine = own.find((p) => slotOf(p) === '1|Engine')!;
-    const better = shopParts(car, parts, 1960).find((p) => slotOf(p) === '1|Engine' && p.id !== engine.id)!;
+    const better = shopParts(car, parts, 1960).find((p) => isRequired(p) && !own.includes(p) && own.some((o) => slotOf(o) === slotOf(p)))!;
+    const engine = own.find((p) => slotOf(p) === slotOf(better))!;
     let st = applyDeal({ installed: own.map((p) => p.id), spare: [] }, [better], []);
     expect(st.installed).not.toContain(better.id);
     expect(st.spare).toEqual([better.id]);
@@ -97,6 +101,17 @@ describe.skipIf(!has)('NFS5 покращення', () => {
     const off = uninstallPart(st, extra);
     expect(off.installed).not.toContain(extra.id);
     expect(off.spare).toContain(extra.id);
+  });
+
+  it('порядок усіх списків — тип, ціна, номер (0x49c350); заводський набір — серед сумісних', () => {
+    for (const c of cars) {
+      expect(c.stockParts.every((id) => c.compatParts.includes(id)), c.name).toBe(true);
+      const shop = shopParts(c, parts, 2000);
+      for (let i = 1; i < shop.length; i++) expect(partOrder(shop[i - 1], shop[i]), c.name).toBeLessThan(0);
+    }
+    // Склад списків у кількох машин різних ер (рік кар'єри): кількість деталей у крамниці.
+    const n = (name: string, y: number) => shopParts(cars.find((c) => c.name === name && c.group < 2)!, parts, y).length;
+    expect([n("'56 356 A 1300 Coupé", 1956), n("'67 911 S Coupé", 1969), n("'82 944 Coupé", 1988), n("'97 Boxster", 2000)]).toEqual([31, 47, 48, 29]);
   });
 
   it('дерево: групи в порядку оригіналу, заголовок перед деталями групи', () => {

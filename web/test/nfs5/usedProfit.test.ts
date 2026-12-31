@@ -124,12 +124,13 @@ describe.skipIf(!has)('NFS5 вживана: купити → відремонт�
 
   it('скарга 2026-12-13: \'60 356 B 1600 Cabriolet у 2000 — ціна ринку = вартість у гаражі, ремонт окуповується', () => {
     // Ринок з імпортованою (з .sav оригіналу) ціною $128 592: в гаражі після купівлі машина коштувала $45 425.
+    // Заводський набір — із запису машини (nfs5.car +0x3BC, 2026-12-31): ціна з ремонтом +$533, ремонт −$532.
     const u: UsedCar = {
       carId: 108, color: 0, asking: 128592, mileage: 24779, wins: 1,
       wear: { ENGINE: 39, BRAKES: 35, TRANSMISSION: 28, SUSPENSION: 28, SHOCKS: 33, BODYWORK: 38, TIRES: 10, COSMETIC: 30 },
     };
     const r = menuDeal(u, 2000);
-    expect(r).toMatchObject({ asking: 45425, bought: 45425, repair: 7161, sold: 81809, profit: 29223 });
+    expect(r).toMatchObject({ asking: 45958, bought: 45958, repair: 6629, sold: 81809, profit: 29222 });
   });
 
   it('усі машини гравця, 1950–2000: ціна ринку = вартість після купівлі; побита — продаж після ремонту дорожчий', () => {

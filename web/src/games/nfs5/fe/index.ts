@@ -53,7 +53,7 @@ import {
   type Tuning,
 } from './tuning';
 import {
-  applyDeal, driveParts, GROUP_TITLE, groupRows, installedParts, installSpare, valueParts, isRequired, partGroup,
+  applyDeal, driveParts, GROUP_TITLE, groupRows, installedParts, installSpare, valueParts, isBodyStub, isRequired, partGroup, partOrder,
   fitsCar, partSellPrice, partTitle, shopParts, slotOf, uninstallPart, type PartStock,
 } from './upgrades';
 import { inflatedPrice } from './repair';
@@ -643,20 +643,22 @@ export async function runFrontEnd(
   let partSel: { src: 'shop' | 'inv'; id: number } | null = null;
   let cart: Deal[] = [];
   let cartSel = -1;
-  let shopOpen = true;
+  let shopOpen = false;
   let invOpen = false;
   /** Вибрана деталь у списку налаштувань (`Parts.InstallList`). */
   let setupSel: number | null = null;
   let partMapC: Map<number, PartRecord> | null = null;
   const partMap = () => (partMapC ??= new Map(assets.parts.map((p) => [p.id, p])));
   const sget = (id: number) => strings.get(id);
-  /** Склад гравця — деталі, сумісні з вибраною машиною. */
+  /** Увесь склад гравця без «Body» (гілка «склад деталей» крамниці, `0x518b80`: без фільтра за машиною). */
+  const storeParts = () => (cs?.parts ?? []).map((id) => partMap().get(id)).filter((p): p is PartRecord => !!p && !isBodyStub(p));
+  /** Склад гравця — деталі зі списку сумісних вибраної машини (налаштування, `0x517f70`). */
   const spareParts = () => {
     const c = ownedRec();
-    return c ? (cs?.parts ?? []).map((id) => partMap().get(id)).filter((p): p is PartRecord => !!p && fitsCar(c, p)) : [];
+    return c ? storeParts().filter((p) => fitsCar(c, p)) : [];
   };
   const pstock = (): PartStock => ({ installed: ownedParts().map((p) => p.id), spare: cs?.parts ?? [] });
-  const isSpare = (id: number) => spareParts().some((p) => p.id === id);
+  const isSpare = (id: number) => (cs?.parts ?? []).includes(id);
   const ownsPart = (id: number) => isSpare(id) || ownedParts().some((p) => p.id === id);
   const selPart = () => (partSel ? partMap().get(partSel.id) ?? null : null);
   const setupPart = () => (setupSel !== null && ownsPart(setupSel) ? partMap().get(setupSel) ?? null : null);
@@ -670,7 +672,7 @@ export async function runFrontEnd(
   };
   const partShop = () => {
     const c = ownedRec();
-    return c ? shopParts(c, assets.parts, repairYear()).sort((a, b) => a.price - b.price || a.id - b.id) : [];
+    return c ? shopParts(c, assets.parts, repairYear()) : [];
   };
   const partPrice = (p: PartRecord) => inflatedPrice(p, repairYear());
   const partSell = (p: PartRecord) => partSellPrice(partPrice(p));
@@ -2172,7 +2174,8 @@ export async function runFrontEnd(
       partSel = null;
       cart = [];
       cartSel = -1;
-      shopOpen = true;
+      // Обидві гілки дерева спершу згорнуті, як в оригіналі (`0x515ca0`).
+      shopOpen = false;
       invOpen = false;
       return void show('parts');
     }
@@ -2968,7 +2971,7 @@ export async function runFrontEnd(
     rows.push({ kind: 'head', text: strings.get(2550).replace('%s', ownedRec()?.name ?? ''), open: shopOpen, toggle: () => (shopOpen = !shopOpen) });
     if (shopOpen) focus = Math.max(focus, treeItems(rows, partShop(), (p) => p, item('shop', partPrice)));
     rows.push({ kind: 'head', text: strings.get(2551), open: invOpen, toggle: () => (invOpen = !invOpen) });
-    if (invOpen) focus = Math.max(focus, treeItems(rows, spareParts(), (p) => p, item('inv', partSell)));
+    if (invOpen) focus = Math.max(focus, treeItems(rows, storeParts(), (p) => p, item('inv', partSell)));
     drawTree(g, it, x, y, hits, 'shop', rows, focus);
   };
   /** Список угод (`Parts.ShoppingList`): купівля — мінус, продаж — плюс, за групами. */
@@ -2980,18 +2983,21 @@ export async function runFrontEnd(
     });
     drawTree(g, it, x, y, hits, 'cart', rows, focus);
   };
-  /** Налаштування (`Parts.InstallList`): встановлені й зняті деталі машини, якість праворуч. */
+  /**
+   * Налаштування (`Parts.InstallList`, `0x5166e0`): один список — встановлені деталі й сумісні зі складу разом, без
+   * «Body», за групами, у групі — за типом, ціною й номером; праворуч «ВСТАНОВЛЕНО» чи притушене «ЗНЯТО» (`0x516960`).
+   */
   const drawInstallTree = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
     const rows: TreeRow[] = [];
-    let focus = -1;
-    const item = (p: PartRecord) => ({ text: partTitle(p, sget), value: `${Math.round(p.quality)}%`, on: setupSel === p.id, pick: () => (setupSel = p.id) });
-    rows.push({ kind: 'head', text: strings.get(2552), open: setupOpen.inst, toggle: () => (setupOpen.inst = !setupOpen.inst) });
-    if (setupOpen.inst) focus = Math.max(focus, treeItems(rows, shownParts(), (p) => p, item));
-    rows.push({ kind: 'head', text: strings.get(2565), open: setupOpen.spare, toggle: () => (setupOpen.spare = !setupOpen.spare) });
-    if (setupOpen.spare) focus = Math.max(focus, treeItems(rows, spareParts(), (p) => p, item));
+    const list = [
+      ...shownParts().filter((p) => !isBodyStub(p)).map((p) => ({ p, on: true })),
+      ...spareParts().map((p) => ({ p, on: false })),
+    ].sort((a, b) => partOrder(a.p, b.p));
+    const focus = treeItems(rows, list, (x) => x.p, ({ p, on }) => ({
+      text: partTitle(p, sget), value: strings.get(on ? 2552 : 2565), dim: !on, on: setupSel === p.id, pick: () => (setupSel = p.id),
+    }));
     drawTree(g, it, x, y, hits, 'setup', rows, focus);
   };
-  const setupOpen = { inst: true, spare: true };
   /** Вживані, панель «деталі» (`Parts.UsedDamageList`): деталі машини ринку й пошкодження їхньої групи. */
   const drawUsedParts = (g: CanvasRenderingContext2D, it: LayItem, x: number, y: number, hits: Hit[]) => {
     const u = usedCar();
