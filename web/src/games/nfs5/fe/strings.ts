@@ -123,6 +123,8 @@ const UK: Record<number, string> = {
   // Редактор власного кольору (ColorBox) і номер машини (paintshop).
   610: 'РЕДАКТОР КОЛЬОРУ',
   611: 'свій колір...',
+  700: 'так',
+  701: 'ні',
   702: 'гаразд',
   703: 'скасувати',
   251: 'Номер машини (0…99, порожньо — без номера)',
@@ -278,6 +280,8 @@ export const OWN = {
   setupNoSaved: 'збережених налаштувань немає',
   careerBought: 'машину куплено',
   careerSold: 'машину продано',
+  confirmBuy: (car: string, price: string) => `Купити ${car} за ${price}?`,
+  confirmSell: (car: string, price: string) => `Продати ${car} за ${price}?`,
   repairDone: 'машину відремонтовано',
   repairNoCash: 'на вибраний ремонт бракує грошей',
   careerInProgress: 'триває',

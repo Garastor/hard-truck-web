@@ -18,6 +18,8 @@ export interface Modal {
   move(x: number, y: number): void;
   up(x: number, y: number): void;
   cancel(): void;
+  /** Бічні кнопки телефона лишаються намальованими під вікном (натиснути їх не можна). */
+  readonly keepRails?: boolean;
 }
 
 export interface ColorEditorOptions {

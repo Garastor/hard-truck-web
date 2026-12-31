@@ -37,6 +37,7 @@ import { marketOrder, repriceMarket, usedZones } from './usedCars';
 import { MIX_LABELS, isRaceChannel, mixLevels, mixRows, setRaceLevel } from '../audio/mixer';
 import type { CarPaint } from '../render/carPaint';
 import { FONT_BUTTON, FONT_SMALL, FONT_TINY, ScreenPainter, prepare, type Bindings, type Choice, type DrawState, type Hit } from './screen';
+import { ConfirmBox } from './confirmBox';
 import { FeStrings, OWN } from './strings';
 import { FeView } from './view';
 import type { FeNet, FeNetFactory } from '../net/hooks';
@@ -373,6 +374,8 @@ export async function runFrontEnd(
   const strings = new FeStrings(assets.loc);
   const listFont = await assets.font(FONT_BUTTON);
   const smallFont = await assets.font(FONT_SMALL);
+  // Вікно «так / ні» (0x5121b0): текст і кнопки.
+  const [dialogFont, dialogButtonFont] = await Promise.all([assets.font('Univers10b.ffn'), assets.font('UniversC11m.ffn')]);
   /** Заголовки груп випадного списку (ера, клас) — Univers7b. */
   const tinyFont = await assets.font(FONT_TINY);
   /**
@@ -1480,6 +1483,19 @@ export async function runFrontEnd(
   /** Малювання поточного екрана (його шрифти, підкладку й кнопки бере панель з'єднання, net/codes.ts). */
   let painter: ScreenPainter | null = null;
   const say = (text: string, ms = 1800) => (toast = { text, until: performance.now() + ms });
+  /**
+   * Вікно «так / ні» (fe/confirmBox.ts). Купівлю машини оригінал не перепитує, а продаж оформлює ціною й згодою на
+   * пропозицію (рядки 800, 807); порт перепитує обидві дії (відступ, на прохання користувача).
+   */
+  const confirm = (text: string, yes: () => void): void => {
+    view.openModal(new ConfirmBox({
+      text, yes: strings.get(700), no: strings.get(701), textFont: dialogFont, buttonFont: dialogButtonFont,
+      scale: view.railsWanted() ? 1.6 : 1,
+      answer: (ok) => ok && yes(),
+      close: () => view.closeModal(),
+      sound: (k) => playSfx(k === 'press' ? SFX.press : SFX.hover),
+    }));
+  };
   /** Імпорт профілю оригіналу: вибір файлу → гравець порту (той самий ім'я — оновлюється). */
   const pickSav = () => {
     const input = document.createElement('input');
@@ -2270,27 +2286,40 @@ export async function runFrontEnd(
       if (!rec) return void say(OWN.usedEmpty);
       // Ціна — поточна вартість (як показано), куплена машина в гаражі коштує стільки ж.
       refreshMarket();
-      if (!buyUsed(cs, Math.min(usedIdx, usedList().length - 1))) return void say(OWN.careerNoCash);
-      playSfx(SFX.buy);
-      usedIdx = Math.max(0, Math.min(usedIdx, usedList().length - 1));
-      saveCareer(cs);
-      return void say(`${OWN.careerBought}: ${rec.name}`);
+      const s = cs, u = usedCar();
+      if (s.cash < u.asking) return void say(OWN.careerNoCash);
+      return confirm(OWN.confirmBuy(rec.name, money(u.asking)), () => {
+        if (!buyUsed(s, usedList().indexOf(u))) return void say(OWN.careerNoCash);
+        playSfx(SFX.buy);
+        usedIdx = Math.max(0, Math.min(usedIdx, usedList().length - 1));
+        saveCareer(s);
+        say(`${OWN.careerBought}: ${rec.name}`);
+      });
     }
     if (cb === 'BUYCAR' && cs) {
       const c = dealerCar();
       if (!c) return;
-      if (!buyCar(cs, c, dealerColor, dealerInt)) return void say(OWN.careerNoCash);
-      playSfx(SFX.buy);
-      saveCareer(cs);
-      say(`${OWN.careerBought}: ${c.name}`);
-      return;
+      if (cs.cash < c.price) return void say(OWN.careerNoCash);
+      const s = cs, color = dealerColor, interior = dealerInt;
+      return confirm(OWN.confirmBuy(c.name, money(c.price)), () => {
+        if (!buyCar(s, c, color, interior)) return void say(OWN.careerNoCash);
+        playSfx(SFX.buy);
+        saveCareer(s);
+        say(`${OWN.careerBought}: ${c.name}`);
+      });
     }
     if (cb === 'SELLCAR' && cs) {
-      const so = cs.garage[cs.current];
-      if (!sellCar(cs, cs.current, so ? sellValue(so, carById(so.carId), repairYear(), carPartsOf(so)) : 0)) return void say(cs.garage.length ? OWN.careerInProgress : OWN.careerEmptyGarage);
-      playSfx(SFX.sell);
-      saveCareer(cs);
-      return void say(OWN.careerSold);
+      const s = cs, so = s.garage[s.current];
+      if (!so) return void say(OWN.careerEmptyGarage);
+      if (s.active?.car === s.current) return void say(OWN.careerInProgress);
+      const rec = carById(so.carId);
+      const value = sellValue(so, rec, repairYear(), carPartsOf(so));
+      return confirm(OWN.confirmSell(rec?.name ?? '', money(value)), () => {
+        if (!sellCar(s, s.garage.indexOf(so), value)) return void say(OWN.careerInProgress);
+        playSfx(SFX.sell);
+        saveCareer(s);
+        say(OWN.careerSold);
+      });
     }
     if (cb === 'TOURNREMAININC' || cb === 'TOURNREMAINDEC') {
       const e = selEvent();

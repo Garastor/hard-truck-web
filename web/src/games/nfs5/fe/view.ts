@@ -379,7 +379,7 @@ export class FeView {
     fg.clearRect(0, 0, W, H);
     const m = this.tipMouse;
     const mouse = m ? { x: m.x, y: m.y, still: (performance.now() - m.t) / 1000 } : null;
-    const rails = this.painter?.drawRails && !this.list && !this.modal ? this.railArea() : null;
+    const rails = this.painter?.drawRails && !this.list && (!this.modal || this.modal.keepRails) ? this.railArea() : null;
     if (!this.list && !this.modal) {
       this.plates = !!rails;
       this.railsAt = rails;
