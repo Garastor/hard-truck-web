@@ -61,6 +61,13 @@ export interface CarRecord {
   palette: { body: CarRgb; s1: CarRgb; s2: CarRgb }[];
   /** Кольори салону: +0x528 i16 M, +0x52C M × 16 Б (колір @+4). */
   interior: CarRgb[];
+  /**
+   * Деталі, що підходять машині: +0x32E i16 N, +0x330 N × i16 номер `nfs5.prt` (у пам'яті гри запис зсунуто на 4 Б —
+   * `+0x332`/`+0x334`; фільтр складу `0x517f70`). Порядок — як у файлі.
+   */
+  compatParts: number[];
+  /** Заводський набір деталей: +0x3BC i16 N, +0x3BE N × i16 (усі — серед `compatParts`). */
+  stockParts: number[];
 }
 
 export interface CarRgb {
@@ -85,6 +92,12 @@ function str(d: Uint8Array, o: number, n: number): string {
 /** Колір з чотирьох байтів A R G B. */
 function argb(d: Uint8Array, o: number): CarRgb {
   return { r: d[o + 1], g: d[o + 2], b: d[o + 3] };
+}
+
+/** Список i16: лічильник у `o`, номери з `o + 2` (не більше `max`). */
+function i16s(v: DataView, o: number, max: number): number[] {
+  const n = Math.max(0, Math.min(max, v.getInt16(o, true)));
+  return Array.from({ length: n }, (_, k) => v.getInt16(o + 2 + 2 * k, true));
 }
 
 export function parseCarDb(d: Uint8Array): CarRecord[] {
@@ -120,6 +133,8 @@ export function parseCarDb(d: Uint8Array): CarRecord[] {
         const e = o + 0x3e8 + 16 * k;
         return { body: argb(d, e + 4), s1: argb(d, e + 8), s2: argb(d, e + 12) };
       }),
+      compatParts: i16s(v, o + 0x32e, 70),
+      stockParts: i16s(v, o + 0x3bc, 20),
       interior: Array.from({ length: Math.max(0, Math.min(16, v.getInt16(o + 0x528, true))) }, (_, k) => argb(d, o + 0x52c + 16 * k + 4)),
     });
   }

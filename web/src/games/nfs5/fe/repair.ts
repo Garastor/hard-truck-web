@@ -118,6 +118,12 @@ export function stockParts(events: TrnEvent[]): Map<number, number[]> {
  */
 export function carParts(car: CarRecord, parts: PartRecord[], stock?: Map<number, number[]>): PartRecord[] {
   if (isDonorCar(car)) return donorStock(car, parts);
+  // Заводський набір із запису машини (`nfs5.car` +0x3BC; `0x4ee9a0` кладе його в машину при появі в гравця).
+  if (car.stockParts.length) {
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    const own = car.stockParts.map((i) => byId.get(i)).filter((p): p is PartRecord => !!p);
+    if (own.length) return own;
+  }
   const ids = stock?.get(car.id);
   if (ids) {
     const byId = new Map(parts.map((p) => [p.id, p]));

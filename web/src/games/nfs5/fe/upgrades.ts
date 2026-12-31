@@ -4,7 +4,9 @@
  * - Слот деталі — тип + назва (`1|Turbo`, `3|Gear Box`, шини — `9|`): на машині в слоті одна деталь; куплена деталь
  *   заміняє встановлену в тому ж слоті (*гіпотеза*: правила оригіналу не розібрано).
  * - Встановлені деталі — `OwnedCar.parts` (номери `nfs5.prt`); немає — заводський набір (`carParts`).
- * - Продаються деталі моделі машини (`FAMILY_MODEL`), не новіші за рік кар'єри; ціна — з інфляцією (`inflatedPrice`).
+ * - Продаються деталі зі списку сумісних машини (`CarRecord.compatParts`, `nfs5.car` +0x32E), не новіші за рік кар'єри,
+ *   без службового кузова «Body» (`0x517d10`); ціна — з інфляцією (`inflatedPrice`). Усі списки — за типом, ціною й
+ *   номером (`0x49c350`). 959 і 928 (копії деталей донора, відступ) — за моделлю.
  * - Як деталі змінюють їзду — на боці «Їзди» (поле `DriveOptions.parts`, погоджується).
  */
 import type { CarRecord } from '../formats/carDb';
@@ -83,13 +85,20 @@ export function driveParts(car: CarRecord, ids: number[] | undefined, parts: Par
   return own.slice(0, 20).map((p) => p.id);
 }
 
-/** Що продається для машини в рік `year`: деталі її моделі, не новіші за рік; за типом, назвою, ціною. */
+/** Службовий запис кузова (тип 10, назва «Body»): оригінал не показує його ні в крамниці, ні на складі, ні в налаштуванні. */
+export const isBodyStub = (p: PartRecord) => p.type === 10 && p.name === 'Body';
+
+/** Порядок усіх списків деталей (`0x49c350`): тип, ціна (`nfs5.prt` +0x5C, без інфляції), номер. */
+export const partOrder = (a: PartRecord, b: PartRecord) => a.type - b.type || a.price - b.price || a.id - b.id;
+
+/**
+ * Що продається для машини в рік `year` (`Parts.AllParts`, гілка каталогу, `0x517d10`): деталі зі списку сумісних машини
+ * (`compatParts`), не новіші за рік, без «Body»; уже встановлене й куплене не ховається. 959 і 928 — копії деталей своєї
+ * моделі (відступ).
+ */
 export function shopParts(car: CarRecord, parts: PartRecord[], year: number): PartRecord[] {
-  const model = modelOf(car);
-  const donor = isDonorCar(car);
-  return parts
-    .filter((p) => p.model === model && p.year <= year && (!donor || !donorStockOnly(p)))
-    .sort((a, b) => a.type - b.type || a.name.localeCompare(b.name) || a.price - b.price || a.id - b.id);
+  const ok = (p: PartRecord) => fitsCar(car, p) && p.year <= year && !isBodyStub(p) && !(isDonorCar(car) && donorStockOnly(p));
+  return parts.filter(ok).sort(partOrder);
 }
 
 /** Встановити куплені деталі: кожна заміняє деталь того ж слоту. Повертає номери деталей машини. */
@@ -152,7 +161,7 @@ export const isRequired = (p: PartRecord) => REQUIRED_TYPES.has(p.type) && (p.ty
 export const partSellPrice = (pinf: number, damage = 0) => Math.trunc((pinf * (100 - damage)) / 100);
 
 /** Чи підходить деталь машині (оригінал — список сумісних у записі машини `+0x332`; порт — модель, як крамниця). */
-export const fitsCar = (car: CarRecord, p: PartRecord) => p.model === modelOf(car);
+export const fitsCar = (car: CarRecord, p: PartRecord) => (isDonorCar(car) ? p.model === modelOf(car) : car.compatParts.includes(p.id));
 
 /** Деталі машини (`installed`) і склад гравця (`spare`, спільний для всіх машин). */
 export interface PartStock {
